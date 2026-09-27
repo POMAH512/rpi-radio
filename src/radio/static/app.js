@@ -18,7 +18,10 @@
     now: { state: "stop", volume: SAFE_DEFAULT_VOLUME, source: null, station_id: null, title: "", subtitle: "", has_next: false },
     loaded: { radio: false },
     volumeTimer: null,
+    library: { selectMode: false, selected: new Set() },
   };
+
+  const CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
   /* ---------- Сеть ---------- */
 
@@ -174,7 +177,8 @@
 
   /* ---------- Списки треков (заказы / библиотека) ---------- */
 
-  function renderTracks(listEl, items, source) {
+  function renderTracks(listEl, items, source, options = {}) {
+    const selectable = !!options.selectable && state.library.selectMode;
     listEl.innerHTML = "";
     items.forEach((item, index) => {
       const li = document.createElement("li");
@@ -182,6 +186,16 @@
       btn.type = "button";
       btn.className = "track-item";
       btn.dataset.title = item.title || "";
+      btn.dataset.id = item.id || "";
+
+      if (selectable) {
+        const on = state.library.selected.has(item.id);
+        if (on) btn.classList.add("selected");
+        const check = document.createElement("span");
+        check.className = "track-check";
+        check.innerHTML = on ? CHECK_SVG : "";
+        btn.appendChild(check);
+      }
 
       const body = document.createElement("div");
       body.className = "track-body";
@@ -198,7 +212,10 @@
       dur.textContent = formatDuration(item.duration);
 
       btn.append(body, dur);
-      btn.addEventListener("click", () => playTrack(source, index, item));
+      btn.addEventListener("click", () => {
+        if (selectable) toggleLibrarySelection(item.id, btn);
+        else playTrack(source, index, item);
+      });
       li.appendChild(btn);
       listEl.appendChild(li);
     });
@@ -250,9 +267,15 @@
       const items = data.items || [];
       if (items.length === 0) {
         empty.classList.remove("hidden");
+        // пусто — режим выбора не нужен
+        state.library.selectMode = false;
+        state.library.selected.clear();
+        $("btn-library-select").classList.add("hidden");
+        $("library-edit-actions").classList.add("hidden");
       } else {
-        renderTracks($("library-list"), items, "library");
+        renderTracks($("library-list"), items, "library", { selectable: true });
         wrap.classList.remove("hidden");
+        $("btn-library-select").classList.remove("hidden");
       }
     } catch (_e) {
       toast("Не удалось загрузить библиотеку", "error");
@@ -260,6 +283,80 @@
       loader.classList.add("hidden");
       highlightPlaying();
     }
+  }
+
+  /* ---------- Библиотека: режим выбора и удаление ---------- */
+
+  function updateLibraryActions() {
+    const btn = $("btn-library-delete-selected");
+    if (!btn) return;
+    const count = state.library.selected.size;
+    btn.textContent = `Удалить (${count})`;
+    btn.disabled = count === 0;
+  }
+
+  function setLibrarySelectMode(on) {
+    state.library.selectMode = on;
+    state.library.selected.clear();
+    $("btn-library-select").textContent = on ? "Отмена" : "Выбрать";
+    $("library-edit-actions").classList.toggle("hidden", !on);
+    updateLibraryActions();
+    loadLibrary();
+  }
+
+  function toggleLibrarySelection(id, btn) {
+    const check = btn.querySelector(".track-check");
+    if (state.library.selected.has(id)) {
+      state.library.selected.delete(id);
+      btn.classList.remove("selected");
+      if (check) check.innerHTML = "";
+    } else {
+      state.library.selected.add(id);
+      btn.classList.add("selected");
+      if (check) check.innerHTML = CHECK_SVG;
+    }
+    updateLibraryActions();
+  }
+
+  function setAllLibrarySelection(selected) {
+    state.library.selected.clear();
+    document.querySelectorAll("#library-list .track-item").forEach((btn) => {
+      const check = btn.querySelector(".track-check");
+      if (selected) {
+        state.library.selected.add(btn.dataset.id);
+        btn.classList.add("selected");
+        if (check) check.innerHTML = CHECK_SVG;
+      } else {
+        btn.classList.remove("selected");
+        if (check) check.innerHTML = "";
+      }
+    });
+    updateLibraryActions();
+  }
+
+  async function deleteSelectedLibrary() {
+    const ids = [...state.library.selected];
+    if (ids.length === 0) return;
+    if (!window.confirm(`Удалить выбранные треки (${ids.length})? Это необратимо.`)) return;
+
+    const btn = $("btn-library-delete-selected");
+    btn.disabled = true;
+    try {
+      const res = await apiPost("/api/library/delete", { items: ids });
+      toast(`Удалено: ${res.deleted != null ? res.deleted : ids.length}`, "success");
+      state.library.selected.clear();
+      setLibrarySelectMode(false);
+    } catch (_e) {
+      toast("Не удалось удалить треки", "error");
+      updateLibraryActions();
+    }
+  }
+
+  function initLibraryToolbar() {
+    $("btn-library-select").addEventListener("click", () => setLibrarySelectMode(!state.library.selectMode));
+    $("btn-library-select-all").addEventListener("click", () => setAllLibrarySelection(true));
+    $("btn-library-deselect-all").addEventListener("click", () => setAllLibrarySelection(false));
+    $("btn-library-delete-selected").addEventListener("click", deleteSelectedLibrary);
   }
 
   /* ---------- Подсветка активного ---------- */
@@ -365,6 +462,7 @@
     initControls();
     initVolume();
     initOrderForm();
+    initLibraryToolbar();
 
     loadRadio();
     pollNow();

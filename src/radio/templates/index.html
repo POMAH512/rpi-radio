@@ -120,6 +120,16 @@
     <section id="tab-content-library" class="tab-content">
       <div class="section-header">
         <h2>Локальная библиотека</h2>
+        <button id="btn-library-select" class="btn-select-mode hidden" type="button">Выбрать</button>
+      </div>
+
+      <!-- Панель массовых действий в режиме редактирования -->
+      <div id="library-edit-actions" class="edit-actions-bar hidden">
+        <div class="edit-actions-left">
+          <button id="btn-library-select-all" class="btn-sub-action" type="button">Выбрать все</button>
+          <button id="btn-library-deselect-all" class="btn-sub-action" type="button">Снять всё</button>
+        </div>
+        <button id="btn-library-delete-selected" class="btn-delete-action" type="button" disabled>Удалить (0)</button>
       </div>
 
       <div id="library-loading" class="tab-loader">

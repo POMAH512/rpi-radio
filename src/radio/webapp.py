@@ -11,11 +11,13 @@ API (контракт зафиксирован, UI в `templates/index.html` + `
     POST /api/control      → play/pause/toggle/stop/next/prev
     POST /api/volume       → установить громкость
     POST /api/order        → отправить заказ на внешний сервер
+    POST /api/library/delete → удалить выбранные треки из библиотеки
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import contextmanager
 
 from flask import Flask, jsonify, render_template, request
@@ -68,6 +70,40 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
             if path.lower().endswith(_AUDIO_EXT):
                 files.append(path)
         return files
+
+    def _library_path(rel) -> str | None:
+        """Безопасно превратить id трека в путь внутри ``library/``.
+
+        Отклоняем пустое, абсолютное, с ``..``, не-аудио и всё, что выходит за
+        пределы каталога библиотеки (защита от path traversal).
+        """
+        name = str(rel or "").strip().replace("\\", "/")
+        if not name or name.startswith("/") or ".." in name.split("/"):
+            return None
+        if not name.lower().endswith(_AUDIO_EXT):
+            return None
+        base = os.path.realpath(cfg.paths.library)
+        full = os.path.realpath(os.path.join(base, name))
+        if full != base and not full.startswith(base + os.sep):
+            return None
+        return full
+
+    def _remove_cover(audio_path: str) -> None:
+        cover = os.path.splitext(audio_path)[0] + ".jpg"
+        if os.path.isfile(cover):
+            try:
+                os.remove(cover)
+            except OSError:
+                logger.debug("library delete: не удалось удалить обложку %s", cover, exc_info=True)
+
+    def _rebuild_orders(client: MPDClient) -> None:
+        """Пересобрать плейлист заказов из оставшихся файлов библиотеки."""
+        try:
+            client.playlist_clear(cfg.mpd.orders_playlist)
+        except MPDError:
+            logger.debug("library delete: плейлиста %s ещё нет", cfg.mpd.orders_playlist)
+        for uri in _library_files(client):
+            client.playlist_add(cfg.mpd.orders_playlist, uri)
 
     def _now(client: MPDClient) -> dict:
         status = client.status()
@@ -236,6 +272,48 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         except Exception as exc:  # noqa: BLE001 — сервер внешний, любые ошибки наружу
             logger.warning("order: %s", exc)
             return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/library/delete")
+    def api_library_delete():
+        data = _payload()
+        raw = data.get("items")
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list) or not raw:
+            return jsonify({"ok": False, "error": "Не выбраны треки"}), 400
+
+        deleted: list[str] = []
+        for rel in raw:
+            path = _library_path(rel)
+            if path is None:
+                logger.warning("library delete: отклонён путь %r", rel)
+                continue
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass  # уже нет — считаем удалённым
+            except OSError as exc:
+                logger.warning("library delete: не удалось удалить %s: %s", rel, exc)
+                continue
+            _remove_cover(path)
+            deleted.append(str(rel))
+
+        if not deleted:
+            return jsonify({"ok": False, "error": "Нечего удалять"}), 400
+
+        try:
+            with mpd() as client:
+                current = client.currentsong().get("file", "")
+                if current and current in deleted:
+                    client.stop()
+                client.update("")
+                client.wait_update()
+                _rebuild_orders(client)
+        except (MPDError, OSError) as exc:
+            logger.warning("library delete: MPD не обновился: %s", exc)
+            return jsonify({"ok": True, "deleted": len(deleted)})
+
+        return jsonify({"ok": True, "deleted": len(deleted)})
 
     return app
 

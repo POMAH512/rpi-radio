@@ -70,6 +70,24 @@ class FakeMPD:
     def playlist_load(self, name):
         self.calls.append(("load", name))
 
+    def playlist_clear(self, name):
+        self.calls.append(("playlistclear", name))
+        if not self._playlist:
+            from radio.mpd import MPDError
+
+            raise MPDError("ACK [50@0] No such playlist")
+
+    def playlist_add(self, name, uri):
+        self.calls.append(("playlistadd", name, uri))
+
+    def update(self, path=""):
+        self.calls.append(("update", path))
+        return 1
+
+    def wait_update(self, timeout=15.0):
+        self.calls.append("wait_update")
+        return True
+
 
 class FakeServer:
     def __init__(self, cfg):
@@ -225,3 +243,49 @@ def test_api_order_sends_request(cfg):
     assert client.post("/api/order", json={"query": "Dire Straits"}).get_json() == {"ok": True}
     assert server.requests == ["Dire Straits"]
     assert client.post("/api/order", json={"query": "   "}).status_code == 400
+
+
+def test_api_library_delete_removes_files(cfg):
+    from pathlib import Path
+
+    lib = Path(cfg.paths.library)
+    (lib / "a.ogg").write_bytes(b"a")
+    (lib / "a.jpg").write_bytes(b"cover")
+    (lib / "b.ogg").write_bytes(b"b")
+    mpd = FakeMPD(lsinfo=[("file", "a.ogg"), ("file", "b.ogg")])
+    client, _, _ = _client(cfg, mpd)
+
+    resp = client.post("/api/library/delete", json={"items": ["a.ogg", "b.ogg"]})
+    assert resp.get_json() == {"ok": True, "deleted": 2}
+    assert not (lib / "a.ogg").exists()
+    assert not (lib / "b.ogg").exists()
+    assert not (lib / "a.jpg").exists()  # парная обложка тоже удалена
+    assert ("update", "") in mpd.calls
+    assert "wait_update" in mpd.calls
+
+
+def test_api_library_delete_rejects_traversal(cfg):
+    from pathlib import Path
+
+    outside = Path(cfg.paths.base) / "evil.ogg"
+    outside.write_bytes(b"x")
+    client, _, _ = _client(cfg, FakeMPD())
+    resp = client.post("/api/library/delete", json={"items": ["../evil.ogg"]})
+    assert resp.status_code == 400
+    assert outside.exists()
+
+
+def test_api_library_delete_empty_400(cfg):
+    client, _, _ = _client(cfg, FakeMPD())
+    assert client.post("/api/library/delete", json={"items": []}).status_code == 400
+
+
+def test_api_library_delete_stops_current(cfg):
+    from pathlib import Path
+
+    lib = Path(cfg.paths.library)
+    (lib / "a.ogg").write_bytes(b"a")
+    mpd = FakeMPD(song={"file": "a.ogg"}, lsinfo=[("file", "a.ogg")])
+    client, _, _ = _client(cfg, mpd)
+    assert client.post("/api/library/delete", json={"items": ["a.ogg"]}).get_json()["deleted"] == 1
+    assert "stop" in mpd.calls

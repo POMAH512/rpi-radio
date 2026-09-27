@@ -1,0 +1,65 @@
+# Пример конфигурации радио. Скопировать в config.yaml и заполнить секреты.
+# Секреты можно задавать через env (перекрывают YAML):
+#   RADIO_OWM_KEY        -> weather.owm_api_key
+#   RADIO_SERVER_PASSWORD-> music_server.password (нужен только для установки ключа)
+paths:
+  base: /home/pi/radio
+  library: /home/pi/radio/library
+  playlists: /home/pi/radio/playlists
+  sounds: /home/pi/radio/sounds
+  tts_cache: /home/pi/radio/tts_cache
+  data: /home/pi/radio/data
+  schedule_file: /home/pi/radio/schedule.txt
+  holiday_file: /home/pi/radio/holiday.txt
+  birthday_file: /home/pi/radio/birthday.txt
+
+mpd:
+  host: 127.0.0.1
+  port: 6600
+  # unix-сокет имеет приоритет над TCP (нужен для myMPD и локальных клиентов)
+  socket: /run/user/1000/mpd/socket
+  orders_playlist: "Заказы (с сервера)"
+  volume_default: 60
+  connect_timeout: 5
+
+music_server:
+  host: music.example.com     # адрес сервера, отдающего заказы (задайте свой)
+  port: 22
+  user: user
+  key: /home/pi/.ssh/id_ed25519_music
+  remote_dir: /home/user/youtubot/downloads/pi
+  request_name: request.txt
+  playlist_name: playlist.txt
+  poll_interval: 30          # сек между проверками папки сервера
+  request_timeout: 180       # сек ожидания playlist.txt после request.txt
+
+library:
+  cap: 500
+  keep_favorites: true       # избранное (MPD sticker) не удаляем при переполнении
+
+weather:
+  providers: [owm, wttr, metno]   # порядок фолбэка
+  latitude: 55.7558               # задайте свои координаты
+  longitude: 37.6173
+  owm_api_key: ""            # или env RADIO_OWM_KEY
+  timeout: 10
+  cache_ttl: 1800            # сек
+
+tts:
+  lang: ru
+  slow: false
+  retries: 3
+  backoff: 2.0
+
+schedule:
+  cooldown_seconds: 61
+
+announcements:
+  player: pw-play             # PipeWire-плеер для наложения поверх музыки
+  volume: 100
+  match_mpd_volume: true      # подгонять sink под громкость музыки (MPD × sink)
+  sink: ""                    # явный sink; пусто → default sink
+
+webapp:
+  host: 0.0.0.0
+  port: 8081                  # LAN-only. myMPD занимает 8080 — не конфликтовать.

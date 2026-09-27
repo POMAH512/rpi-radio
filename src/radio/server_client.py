@@ -1,0 +1,209 @@
+"""SFTP-клиент к внешнему серверу музыки (paramiko).
+
+Обмен только файлами в ``cfg.music_server.remote_dir``. Запросы (``request.txt``)
+с текстом поискового запроса кладёт веб-форма/Telegram, а наш фетчер — только
+«забиратель»: он обнаруживает появившиеся ``.ogg`` (+ парные ``.jpg``), скачивает
+их и **сам** удаляет забранное на сервере (сервер не чистит).
+
+Класс :class:`MusicServer` — контекстный менеджер: соединение устанавливается в
+``__enter__`` и гарантированно закрывается в ``__exit__``. Аутентификация — по ключу
+``cfg.music_server.key``; пароль используется только если ключ не сработал.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import posixpath
+import time
+
+import paramiko
+
+from .config import Config
+
+log = logging.getLogger(__name__)
+
+#: Таймаут установления SSH-соединения, с.
+CONNECT_TIMEOUT = 15.0
+#: Таймаут операций SFTP (чтение/запись/передача), с.
+OP_TIMEOUT = 30.0
+
+
+class MusicServer:
+    """Контекстный SFTP-клиент обменной папки внешнего сервера."""
+
+    def __init__(self, cfg: Config):
+        self._cfg = cfg.music_server
+        self._ssh: paramiko.SSHClient | None = None
+        self._sftp: paramiko.SFTPClient | None = None
+
+    # --- соединение -------------------------------------------------------
+    def connect(self) -> "MusicServer":
+        """Установить SSH/SFTP-соединение (строго по ключу, пароль — фолбэк)."""
+        ssh = paramiko.SSHClient()
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+
+        password = self._cfg.password or None
+        last_err: Exception | None = None
+        connected = False
+
+        if self._cfg.key:
+            try:
+                ssh.connect(
+                    hostname=self._cfg.host,
+                    port=self._cfg.port,
+                    username=self._cfg.user,
+                    timeout=CONNECT_TIMEOUT,
+                    banner_timeout=CONNECT_TIMEOUT,
+                    auth_timeout=CONNECT_TIMEOUT,
+                    key_filename=self._cfg.key,
+                    look_for_keys=False,
+                    allow_agent=False,
+                    password=password,
+                )
+                connected = True
+            except (paramiko.SSHException, OSError) as exc:  # ключ не сработал
+                last_err = exc
+                log.warning("music server: key auth failed: %s", exc)
+
+        if not connected and password:
+            try:
+                ssh.connect(
+                    hostname=self._cfg.host,
+                    port=self._cfg.port,
+                    username=self._cfg.user,
+                    timeout=CONNECT_TIMEOUT,
+                    banner_timeout=CONNECT_TIMEOUT,
+                    auth_timeout=CONNECT_TIMEOUT,
+                    password=password,
+                    look_for_keys=False,
+                    allow_agent=False,
+                )
+                connected = True
+            except (paramiko.SSHException, OSError) as exc:
+                last_err = exc
+                log.warning("music server: password auth failed: %s", exc)
+
+        if not connected:
+            raise ConnectionError(
+                f"Не удалось подключиться к music server {self._cfg.host}:{self._cfg.port}"
+            ) from last_err
+
+        sftp = ssh.open_sftp()
+        channel = sftp.get_channel()
+        try:
+            if channel is not None:
+                channel.settimeout(OP_TIMEOUT)
+        except Exception:  # канал может не поддерживать settimeout — не критично
+            log.debug("music server: cannot set sftp channel timeout", exc_info=True)
+
+        self._ssh = ssh
+        self._sftp = sftp
+        return self
+
+    def close(self) -> None:
+        """Аккуратно закрыть SFTP и SSH."""
+        try:
+            if self._sftp is not None:
+                try:
+                    self._sftp.close()
+                except Exception:
+                    log.debug("music server: sftp close failed", exc_info=True)
+        finally:
+            self._sftp = None
+            if self._ssh is not None:
+                try:
+                    self._ssh.close()
+                except Exception:
+                    log.debug("music server: ssh close failed", exc_info=True)
+                self._ssh = None
+
+    def __enter__(self) -> "MusicServer":
+        return self.connect()
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    # --- вспомогательное --------------------------------------------------
+    def _require_sftp(self) -> paramiko.SFTPClient:
+        if self._sftp is None:
+            raise RuntimeError("MusicServer не подключён (вызовите connect/context manager)")
+        return self._sftp
+
+    def _remote(self, name: str) -> str:
+        return posixpath.join(self._cfg.remote_dir, name)
+
+    # --- публичный API ----------------------------------------------------
+    def put_request(self, text: str) -> None:
+        """Записать текстовый поисковый запрос в remote ``request.txt``.
+
+        ``request.txt`` содержит именно текст запроса; пустой/пробельный запрос
+        сервер отбрасывает, поэтому такой вызов считается ошибкой — возбуждаем
+        :class:`ValueError`, ничего не отправляя.
+        """
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("Пустой поисковый запрос: request.txt не отправлен")
+        sftp = self._require_sftp()
+        remote = self._remote(self._cfg.request_name)
+        fh = sftp.open(remote, "wb")
+        try:
+            fh.write(text.encode("utf-8"))
+        finally:
+            fh.close()
+        log.info("music server: request file created: %s", remote)
+
+    def exists(self, name: str) -> bool:
+        """Есть ли файл ``name`` в обменной папке на сервере."""
+        sftp = self._require_sftp()
+        try:
+            sftp.stat(self._remote(name))
+            return True
+        except (IOError, OSError):
+            return False
+
+    def wait_playlist(self, timeout: float | None = None) -> str | None:
+        """Дождаться появления ``playlist.txt`` и вернуть его содержимое.
+
+        ``None`` — если за ``timeout`` секунд файл так и не появился.
+        """
+        sftp = self._require_sftp()
+        remote = self._remote(self._cfg.playlist_name)
+        deadline = time.monotonic() + (self._cfg.request_timeout if timeout is None else timeout)
+        poll = max(0.2, float(self._cfg.poll_interval or 1))
+
+        while True:
+            try:
+                fh = sftp.open(remote, "rb")
+            except (IOError, OSError):
+                fh = None
+            if fh is not None:
+                try:
+                    data = fh.read()
+                finally:
+                    fh.close()
+                return data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
+
+    def list_files(self) -> list[str]:
+        """Имена файлов в обменной папке (без путей)."""
+        sftp = self._require_sftp()
+        return list(sftp.listdir(self._cfg.remote_dir))
+
+    def download(self, name: str, dest_dir: str) -> str:
+        """Скачать файл ``name`` в ``dest_dir``; вернуть локальный путь."""
+        sftp = self._require_sftp()
+        os.makedirs(dest_dir, exist_ok=True)
+        local = os.path.join(dest_dir, name)
+        sftp.get(self._remote(name), local)
+        log.info("music server: downloaded %s -> %s", name, local)
+        return local
+
+    def delete(self, name: str) -> None:
+        """Удалить файл ``name`` на сервере (мы чистим за собой сами)."""
+        sftp = self._require_sftp()
+        sftp.remove(self._remote(name))
+        log.info("music server: deleted remote %s", name)

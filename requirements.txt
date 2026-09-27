@@ -1,0 +1,6 @@
+# Runtime dependencies (installed on Pi into a venv, and in dev on Windows)
+PyYAML>=6.0
+requests>=2.31
+gTTS>=2.5
+paramiko>=3.4
+Flask>=3.0

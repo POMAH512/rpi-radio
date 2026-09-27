@@ -1,0 +1,20 @@
+[Unit]
+Description=Radio orchestrator (MPD fetcher, scheduler, jingles, web order form)
+After=pipewire.service wireplumber.service radio-mpd.service
+Wants=radio-mpd.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/pi/radio/src
+Environment=PYTHONPATH=/home/pi/radio/src
+Environment=PYTHONUNBUFFERED=1
+# секреты — в /home/pi/radio/config.yaml (или override через EnvironmentFile)
+ExecStart=/home/pi/radio/.venv/bin/python -m radio.service
+Restart=on-failure
+RestartSec=5
+# корректная остановка потоков по SIGTERM
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,256 @@
+"""Офлайн-тесты server_client.MusicServer (paramiko полностью замокан)."""
+
+from __future__ import annotations
+
+import types
+from pathlib import Path
+from typing import Callable
+
+import pytest
+
+from radio import server_client
+from radio.config import Config
+from radio.server_client import MusicServer
+
+
+class FakeSSHException(Exception):
+    pass
+
+
+class FakeChannel:
+    def __init__(self) -> None:
+        self.timeout = None
+
+    def settimeout(self, value) -> None:
+        self.timeout = value
+
+
+class FakeSFTPFile:
+    def __init__(self, data: bytes = b"") -> None:
+        self._data = data
+        self.written = b""
+        self.closed = False
+        self._on_close: Callable[[], None] | None = None
+
+    def write(self, data: bytes) -> None:
+        self.written += data
+
+    def read(self) -> bytes:
+        return self._data
+
+    def close(self) -> None:
+        self.closed = True
+        if self._on_close is not None:
+            self._on_close()
+
+
+class FakeSFTP:
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.calls: list[tuple] = []
+        self.removed: list[str] = []
+        self.closed = False
+        self.channel = FakeChannel()
+
+    def listdir(self, path: str) -> list[str]:
+        self.calls.append(("listdir", path))
+        return list(self.files)
+
+    def open(self, path: str, mode: str) -> FakeSFTPFile:
+        self.calls.append(("open", path, mode))
+        name = path.rsplit("/", 1)[-1]
+        if "r" in mode:
+            if name not in self.files:
+                raise IOError(f"no such file: {path}")
+            return FakeSFTPFile(self.files[name])
+        fh = FakeSFTPFile()
+        fh._on_close = lambda n=name, f=fh: self.files.__setitem__(n, f.written)
+        return fh
+
+    def get(self, remote: str, local: str) -> None:
+        self.calls.append(("get", remote, local))
+        name = remote.rsplit("/", 1)[-1]
+        with open(local, "wb") as out:
+            out.write(self.files.get(name, b""))
+
+    def remove(self, path: str) -> None:
+        self.calls.append(("remove", path))
+        name = path.rsplit("/", 1)[-1]
+        self.removed.append(name)
+        self.files.pop(name, None)
+
+    def stat(self, path: str):
+        self.calls.append(("stat", path))
+        name = path.rsplit("/", 1)[-1]
+        if name not in self.files:
+            raise IOError(f"no such file: {path}")
+        return object()
+
+    def close(self) -> None:
+        self.closed = True
+
+    def get_channel(self) -> FakeChannel:
+        return self.channel
+
+
+class FakeSSH:
+    def __init__(self) -> None:
+        self.connect_kwargs: dict | None = None
+        self.sftp = FakeSFTP()
+        self.closed = False
+        self.policy = None
+
+    def set_missing_host_key_policy(self, policy) -> None:
+        self.policy = policy
+
+    def connect(self, **kwargs) -> None:
+        self.connect_kwargs = kwargs
+
+    def open_sftp(self) -> FakeSFTP:
+        return self.sftp
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def fake_ssh(monkeypatch) -> FakeSSH:
+    ssh = FakeSSH()
+    fake_paramiko = types.SimpleNamespace(
+        SSHClient=lambda: ssh,
+        AutoAddPolicy=lambda: "auto-add-policy",
+        SSHException=FakeSSHException,
+    )
+    monkeypatch.setattr(server_client, "paramiko", fake_paramiko)
+    return ssh
+
+
+def _cfg(tmp_path: Path) -> Config:
+    cfg = Config()
+    cfg.music_server.remote_dir = "/home/user/youtubot/downloads/pi"
+    cfg.music_server.key = str(tmp_path / "id_key")
+    cfg.music_server.password = ""
+    cfg.music_server.poll_interval = 1
+    return cfg
+
+
+def test_connect_uses_key_and_sets_timeout(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    with MusicServer(cfg) as srv:
+        assert srv is not None
+        assert fake_ssh.connect_kwargs["key_filename"] == cfg.music_server.key
+        assert fake_ssh.connect_kwargs["look_for_keys"] is False
+        assert fake_ssh.sftp.channel.timeout == server_client.OP_TIMEOUT
+    # контекстный менеджер аккуратно всё закрыл
+    assert fake_ssh.sftp.closed is True
+    assert fake_ssh.closed is True
+
+
+def test_put_request_writes_text(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    with MusicServer(cfg) as srv:
+        srv.put_request("Кино группа крови")
+    remote = cfg.music_server.remote_dir + "/request.txt"
+    assert ("open", remote, "wb") in fake_ssh.sftp.calls
+    assert fake_ssh.sftp.files["request.txt"] == "Кино группа крови".encode("utf-8")
+
+
+def test_put_request_blank_is_rejected(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    with MusicServer(cfg) as srv:
+        with pytest.raises(ValueError):
+            srv.put_request("")
+        with pytest.raises(ValueError):
+            srv.put_request("   ")
+    assert "request.txt" not in fake_ssh.sftp.files
+
+
+def test_exists(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    fake_ssh.sftp.files["song.ogg"] = b"x"
+    with MusicServer(cfg) as srv:
+        assert srv.exists("song.ogg") is True
+        assert srv.exists("missing.ogg") is False
+
+
+def test_wait_playlist_returns_content(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    fake_ssh.sftp.files["playlist.txt"] = "a.ogg\nb.jpg\n".encode("utf-8")
+    with MusicServer(cfg) as srv:
+        assert srv.wait_playlist(timeout=0) == "a.ogg\nb.jpg\n"
+
+
+def test_wait_playlist_timeout_returns_none(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    with MusicServer(cfg) as srv:
+        assert srv.wait_playlist(timeout=0) is None
+
+
+def test_list_files(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    fake_ssh.sftp.files.update({"x.ogg": b"1", "y.jpg": b"2"})
+    with MusicServer(cfg) as srv:
+        assert sorted(srv.list_files()) == ["x.ogg", "y.jpg"]
+
+
+def test_download_and_delete(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    fake_ssh.sftp.files["song.ogg"] = b"OGGDATA"
+    dest = tmp_path / "library"
+    with MusicServer(cfg) as srv:
+        local = srv.download("song.ogg", str(dest))
+        assert local == str(dest / "song.ogg")
+        assert Path(local).read_bytes() == b"OGGDATA"
+        srv.delete("song.ogg")
+    assert "song.ogg" in fake_ssh.sftp.removed
+    assert "song.ogg" not in fake_ssh.sftp.files
+
+
+def test_password_used_only_as_fallback(tmp_path, monkeypatch):
+    """Если ключ отклонён — повторный connect идёт по паролю."""
+    ssh = FakeSSH()
+    attempts: list[dict] = []
+
+    def connect(**kwargs):
+        attempts.append(kwargs)
+        if "key_filename" in kwargs:
+            raise FakeSSHException("key rejected")
+
+    ssh.connect = connect  # type: ignore[assignment]
+    fake_paramiko = types.SimpleNamespace(
+        SSHClient=lambda: ssh,
+        AutoAddPolicy=lambda: "auto-add-policy",
+        SSHException=FakeSSHException,
+    )
+    monkeypatch.setattr(server_client, "paramiko", fake_paramiko)
+
+    cfg = _cfg(tmp_path)
+    cfg.music_server.password = "secret"
+    with MusicServer(cfg):
+        pass
+
+    assert len(attempts) == 2
+    assert attempts[0]["key_filename"] == cfg.music_server.key
+    assert "key_filename" not in attempts[1]
+    assert attempts[1]["password"] == "secret"
+
+
+def test_connect_without_credentials_raises(tmp_path, monkeypatch):
+    ssh = FakeSSH()
+
+    def connect(**kwargs):
+        raise FakeSSHException("denied")
+
+    ssh.connect = connect  # type: ignore[assignment]
+    monkeypatch.setattr(
+        server_client,
+        "paramiko",
+        types.SimpleNamespace(
+            SSHClient=lambda: ssh,
+            AutoAddPolicy=lambda: "auto-add-policy",
+            SSHException=FakeSSHException,
+        ),
+    )
+    cfg = _cfg(tmp_path)
+    with pytest.raises(ConnectionError):
+        MusicServer(cfg).connect()

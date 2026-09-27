@@ -1,0 +1,295 @@
+"""Flask-приложение мини-радио: мобильный UI + JSON API.
+
+API (контракт зафиксирован, UI в `templates/index.html` + `static/`):
+
+    GET  /                 → страница приложения
+    GET  /api/now          → что играет сейчас + состояние
+    GET  /api/radio        → каталог станций по жанрам
+    GET  /api/library      → локальная библиотека (заказы)
+    GET  /api/orders       → плейлист «Заказы (с сервера)»
+    POST /api/play         → играть станцию / трек библиотеки / заказ
+    POST /api/control      → play/pause/toggle/stop/next/prev
+    POST /api/volume       → установить громкость
+    POST /api/order        → отправить заказ на внешний сервер
+"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import contextmanager
+
+from flask import Flask, jsonify, render_template, request
+
+from . import stations as stations_mod
+from .config import Config
+from .mpd import MPDClient, MPDError
+from .server_client import MusicServer
+
+logger = logging.getLogger(__name__)
+
+_AUDIO_EXT = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
+
+
+def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -> Flask:
+    app = Flask(__name__)
+    app.config["RADIO_CFG"] = cfg
+
+    # --- helpers ---------------------------------------------------------
+    @contextmanager
+    def mpd():
+        client = mpd_factory(cfg.mpd)
+        client.connect()
+        try:
+            yield client
+        finally:
+            client.close()
+
+    def _songs(rows, key: str = "file") -> list[dict]:
+        items: list[dict] = []
+        cur: dict | None = None
+        for k, v in rows:
+            if k == key:
+                cur = {key: v}
+                items.append(cur)
+            elif cur is not None:
+                cur[k] = v
+        return items
+
+    def _song_view(entry: dict) -> dict:
+        path = entry.get("file", "")
+        title = entry.get("Title") or entry.get("Name") or _basename(path)
+        extra = entry.get("Artist", "")
+        return {"id": path, "title": title, "subtitle": extra, "duration": _secs(entry)}
+
+    def _library_files(client: MPDClient) -> list[str]:
+        files = []
+        for entry in _songs(client.command("lsinfo")):
+            path = entry.get("file", "")
+            if path.lower().endswith(_AUDIO_EXT):
+                files.append(path)
+        return files
+
+    def _now(client: MPDClient) -> dict:
+        status = client.status()
+        song = client.currentsong()
+        file = song.get("file", "")
+        state = status.get("state", "stop")
+        volume = _int(status.get("volume"), -1)
+        length = _int(status.get("playlistlength"), 0)
+        pos = _int(status.get("song"), -1)
+        station = stations_mod.by_url(file) if file else None
+        if station is not None:
+            return {
+                "state": state,
+                "volume": volume,
+                "source": "radio",
+                "station_id": station.id,
+                "title": station.name,
+                "subtitle": stations_mod.GENRE_NAMES.get(station.genre, ""),
+                "has_next": length - 1 > pos,
+            }
+        if file:
+            return {
+                "state": state,
+                "volume": volume,
+                "source": "song",
+                "station_id": None,
+                "title": song.get("Title") or _basename(file),
+                "subtitle": song.get("Artist", ""),
+                "has_next": length - 1 > pos,
+            }
+        return {
+            "state": state,
+            "volume": volume,
+            "source": None,
+            "station_id": None,
+            "title": "",
+            "subtitle": "",
+            "has_next": length - 1 > pos,
+        }
+
+    # --- страница --------------------------------------------------------
+    @app.get("/")
+    def index():
+        return render_template("index.html")
+
+    # --- чтение ----------------------------------------------------------
+    @app.get("/api/now")
+    def api_now():
+        try:
+            with mpd() as client:
+                return jsonify(_now(client))
+        except (MPDError, OSError) as exc:
+            logger.warning("now: MPD недоступен: %s", exc)
+            return jsonify(_offline())
+
+    @app.get("/api/radio")
+    def api_radio():
+        return jsonify({"genres": stations_mod.genres_payload()})
+
+    @app.get("/api/library")
+    def api_library():
+        try:
+            with mpd() as client:
+                items = [_song_view(e) for e in _songs(client.command("lsinfo"))
+                         if e.get("file", "").lower().endswith(_AUDIO_EXT)]
+            return jsonify({"items": items})
+        except (MPDError, OSError) as exc:
+            return jsonify({"items": [], "error": str(exc)})
+
+    @app.get("/api/orders")
+    def api_orders():
+        try:
+            with mpd() as client:
+                rows = client.command("listplaylistinfo", cfg.mpd.orders_playlist)
+                items = [_song_view(e) for e in _songs(rows)]
+            return jsonify({"items": items})
+        except MPDError:
+            # плейлиста ещё нет — это не ошибка
+            return jsonify({"items": []})
+        except OSError as exc:
+            return jsonify({"items": [], "error": str(exc)})
+
+    # --- управление ------------------------------------------------------
+    @app.post("/api/play")
+    def api_play():
+        data = _payload()
+        try:
+            with mpd() as client:
+                source = data.get("source")
+                if source == "radio" or data.get("station_id"):
+                    station = stations_mod.by_id(str(data.get("station_id", "")))
+                    if station is None:
+                        return jsonify({"ok": False, "error": "Неизвестная станция"}), 400
+                    client.clear()
+                    client.add(station.url)
+                    client.play()
+                elif source == "orders":
+                    index = _int(data.get("index"), 0)
+                    client.clear()
+                    client.playlist_load(cfg.mpd.orders_playlist)
+                    client.play(index)
+                elif source == "library":
+                    index = _int(data.get("index"), 0)
+                    files = _library_files(client)
+                    if not files:
+                        return jsonify({"ok": False, "error": "Библиотека пуста"}), 400
+                    index = max(0, min(index, len(files) - 1))
+                    client.clear()
+                    for uri in files:
+                        client.add(uri)
+                    client.play(index)
+                else:
+                    return jsonify({"ok": False, "error": "Не указан источник"}), 400
+            return jsonify({"ok": True})
+        except (MPDError, OSError) as exc:
+            logger.warning("play: %s", exc)
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/control")
+    def api_control():
+        action = str(_payload().get("action", ""))
+        try:
+            with mpd() as client:
+                if action == "play":
+                    client.play()
+                elif action == "pause":
+                    client.pause(True)
+                elif action == "toggle":
+                    if client.state() == "play":
+                        client.pause(True)
+                    else:
+                        client.play()
+                elif action == "stop":
+                    client.stop()
+                elif action == "next":
+                    client.next()
+                elif action == "prev":
+                    client.previous()
+                else:
+                    return jsonify({"ok": False, "error": f"Неизвестное действие: {action}"}), 400
+            return jsonify({"ok": True})
+        except (MPDError, OSError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/volume")
+    def api_volume():
+        volume = _int(_payload().get("volume"), -1)
+        if not 0 <= volume <= 100:
+            return jsonify({"ok": False, "error": "Громкость 0..100"}), 400
+        try:
+            with mpd() as client:
+                client.set_volume(volume)
+            return jsonify({"ok": True, "volume": volume})
+        except (MPDError, OSError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/order")
+    def api_order():
+        query = str(_payload().get("query", "")).strip()
+        if not query:
+            return jsonify({"ok": False, "error": "Пустой запрос"}), 400
+        try:
+            with server_factory(cfg) as server:
+                server.put_request(query)
+            return jsonify({"ok": True})
+        except Exception as exc:  # noqa: BLE001 — сервер внешний, любые ошибки наружу
+            logger.warning("order: %s", exc)
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    return app
+
+
+def run(cfg: Config) -> None:
+    """Запустить dev/standalone-сервер (используется сервисом)."""
+    app = create_app(cfg)
+    app.run(host=cfg.webapp.host, port=cfg.webapp.port, threaded=True)
+
+
+# --- утилиты -------------------------------------------------------------
+def _payload() -> dict:
+    data = request.get_json(silent=True)
+    if isinstance(data, dict):
+        return data
+    return request.form.to_dict()
+
+
+def _basename(path: str) -> str:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    for ext in _AUDIO_EXT:
+        if name.lower().endswith(ext):
+            return name[: -len(ext)]
+    return name
+
+
+def _int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _secs(entry: dict) -> int:
+    for key in ("duration", "Time"):
+        if key in entry:
+            raw = entry[key]
+            if isinstance(raw, str) and "." in raw:
+                try:
+                    return int(float(raw))
+                except ValueError:
+                    continue
+            return _int(raw, 0)
+    return 0
+
+
+def _offline() -> dict:
+    return {
+        "state": "stop",
+        "volume": 0,
+        "source": None,
+        "station_id": None,
+        "title": "",
+        "subtitle": "",
+        "has_next": False,
+        "error": "MPD недоступен",
+    }

@@ -1,0 +1,17 @@
+[Unit]
+Description=Keep JBL GO Bluetooth sink connected and default (radio)
+Documentation=file:///home/pi/radio/<notes-file>
+After=pipewire.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+Environment=JBL_MAC=AA:BB:CC:DD:EE:FF
+Environment=JBL_SINK_PREFIX=bluez_output.AA_BB_CC_DD_EE_FF
+Environment=JBL_VOLUME=70%
+ExecStart=/home/pi/radio/bin/ensure-jbl.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

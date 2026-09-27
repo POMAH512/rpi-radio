@@ -1,0 +1,189 @@
+"""Цикл наполнения ``library/`` и плейлиста «Заказы (с сервера)».
+
+Наш фетчер — **только «забиратель»**: он не пишет ``request.txt`` (это делает
+веб-форма/Telegram) и не ориентируется на ``playlist.txt`` (он человекочитаемый,
+не список имён файлов). Один :meth:`MusicFetcher.tick`:
+- листит обменную папку и выбирает появившиеся ``.ogg`` (+ парные ``.jpg``);
+- если выбирать нечего — выходит, ничего не трогая;
+- скачивает выбранное в ``cfg.paths.library``, ``mpd.update("")``, удаляет
+  скачанное на сервере;
+- пересобирает плейлист заказов из всех ``.ogg`` библиотеки (чтобы не было
+  висячих записей после чистки по cap);
+- держит cap ``cfg.library.cap``: удаляет самые старые треки по mtime, не трогая
+  избранное при ``cfg.library.keep_favorites``.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+
+from .config import Config
+from .mpd import MPDClient, MPDError
+from .server_client import MusicServer
+
+log = logging.getLogger(__name__)
+
+AUDIO_EXT = ".ogg"
+COVER_EXT = ".jpg"
+
+
+class MusicFetcher:
+    """Забирает готовые заказы с внешнего сервера в локальную библиотеку."""
+
+    def __init__(self, cfg: Config, mpd: MPDClient):
+        self._cfg = cfg
+        self._mpd = mpd
+        self._stop = False
+
+    # --- одна итерация ----------------------------------------------------
+    def tick(self) -> None:
+        """Одна попытка забрать появившиеся на сервере медиафайлы."""
+        with MusicServer(self._cfg) as srv:
+            wanted = self._select_files(srv.list_files())
+            if not wanted:
+                return  # забирать нечего — выходим, ничего не трогая
+
+            fetched: list[str] = []
+            for name in wanted:
+                try:
+                    srv.download(name, self._cfg.paths.library)
+                except Exception:
+                    log.exception("music fetch: download failed for %s", name)
+                    continue
+                fetched.append(name)
+
+            if not fetched:
+                return
+
+            self._mpd.update("")
+            # Дождаться индексации БД, иначе playlistadd упадёт на новом файле.
+            self._mpd.wait_update()
+            # Мы сами чистим сервер после забора.
+            for name in fetched:
+                srv.delete(name)
+
+        # Сначала держим cap, затем пересобираем плейлист — иначе cap удалит
+        # файлы и оставит висячие записи в плейлисте.
+        self.enforce_cap()
+        self._rebuild_playlist()
+
+    def run_forever(self) -> None:
+        """Бесконечно крутить :meth:`tick` с паузой ``poll_interval``."""
+        self._stop = False
+        interval = max(1, int(self._cfg.music_server.poll_interval or 30))
+        while not self._stop:
+            try:
+                self.tick()
+            except Exception:
+                log.exception("music fetch tick failed")
+            for _ in range(interval):
+                if self._stop:
+                    break
+                time.sleep(1)
+
+    def stop(self) -> None:
+        """Попросить :meth:`run_forever` завершиться после текущего цикла."""
+        self._stop = True
+
+    # --- выбор файлов -----------------------------------------------------
+    @staticmethod
+    def _select_files(available: list[str]) -> list[str]:
+        """Выбрать ``.ogg`` и парные им ``.jpg`` из листинга обменной папки."""
+        names = set(available)
+        audios = sorted(
+            n for n in available if n.lower().endswith(AUDIO_EXT)
+        )
+        result: list[str] = []
+        for name in audios:
+            result.append(name)
+            cover = os.path.splitext(name)[0] + COVER_EXT
+            if cover in names and cover not in result:
+                result.append(cover)
+        return result
+
+    # --- плейлист заказов -------------------------------------------------
+    def _rebuild_playlist(self) -> None:
+        """Пересобрать ``orders_playlist`` из всех ``.ogg`` библиотеки."""
+        library = self._cfg.paths.library
+        tracks: list[str] = []
+        if os.path.isdir(library):
+            tracks = sorted(
+                n
+                for n in os.listdir(library)
+                if n.lower().endswith(AUDIO_EXT)
+                and os.path.isfile(os.path.join(library, n))
+            )
+        orders = self._cfg.mpd.orders_playlist
+        try:
+            self._mpd.playlist_clear(orders)
+        except MPDError:
+            # Плейлиста ещё нет (первый запуск) — MPD ответит «No such playlist».
+            log.debug("music fetch: playlist %s not present yet", orders)
+        for name in tracks:
+            self._mpd.playlist_add(orders, name)
+
+    # --- cap --------------------------------------------------------------
+    def enforce_cap(self) -> None:
+        """Удалить самые старые треки, если превышен ``cfg.library.cap``."""
+        cap = int(self._cfg.library.cap or 0)
+        if cap <= 0:
+            return
+
+        library = self._cfg.paths.library
+        if not os.path.isdir(library):
+            return
+
+        entries: list[tuple[float, str, str]] = []
+        for name in os.listdir(library):
+            path = os.path.join(library, name)
+            if os.path.isfile(path) and name.lower().endswith(AUDIO_EXT):
+                entries.append((os.path.getmtime(path), path, name))
+
+        overflow = len(entries) - cap
+        if overflow <= 0:
+            return
+
+        favorites = self._favorites() if self._cfg.library.keep_favorites else set()
+        entries.sort(key=lambda item: item[0])
+        for _, path, name in entries:
+            if overflow <= 0:
+                break
+            if name in favorites:
+                continue
+            os.remove(path)
+            self._remove_cover(library, name)
+            overflow -= 1
+            log.info("music fetch: removed old track %s", name)
+
+    @staticmethod
+    def _remove_cover(library: str, audio_name: str) -> None:
+        base = os.path.splitext(audio_name)[0]
+        cover = os.path.join(library, base + COVER_EXT)
+        if os.path.isfile(cover):
+            try:
+                os.remove(cover)
+            except OSError:
+                log.debug("music fetch: cannot remove cover %s", cover, exc_info=True)
+
+    def _favorites(self) -> set[str]:
+        """Имена треков, упомянутых в плейлистах MPD (``cfg.paths.playlists``)."""
+        favorites: set[str] = set()
+        playlists_dir = self._cfg.paths.playlists
+        if not os.path.isdir(playlists_dir):
+            return favorites
+        for fname in os.listdir(playlists_dir):
+            path = os.path.join(playlists_dir, fname)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    for raw in fh:
+                        line = raw.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        favorites.add(os.path.basename(line))
+            except OSError:
+                log.debug("music fetch: cannot read playlist %s", path, exc_info=True)
+        return favorites

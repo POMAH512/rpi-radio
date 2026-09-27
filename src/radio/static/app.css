@@ -1,0 +1,793 @@
+/* ----------------------------------------------------
+   Стили мобильного веб-интерфейса домашнего радио
+   ---------------------------------------------------- */
+
+:root {
+  /* Цветовая палитра для глубокой тёмной темы (ночное прослушивание) */
+  --bg-color: #0b0d12;         /* Глубокий обсидиановый фоновый цвет */
+  --surface-color: #141722;    /* Цвет карточек и плашек */
+  --surface-hover: #1c202e;    /* Подсветка при касании */
+  --accent-color: #ff9f0a;     /* Уютный янтарный акцентный цвет (play/active) */
+  --accent-hover: #e08b00;     /* Более насыщенный янтарный для нажатий */
+  --accent-glow: rgba(255, 159, 10, 0.35); /* Свечение активных элементов */
+  --accent-bg: rgba(255, 159, 10, 0.08);   /* Полупрозрачный фон под активным элементом */
+  --text-primary: #f5f6f9;     /* Основной светлый текст */
+  --text-secondary: #9ea4b0;   /* Вторичный приглушенный текст */
+  --text-muted: #5c6270;       /* Текст подсказок и неактивных элементов */
+  --border-color: rgba(255, 255, 255, 0.06); /* Тонкие разделяющие линии */
+  
+  /* Цвета статусных уведомлений */
+  --success-color: #30d158;    /* Мягкий изумрудный */
+  --error-color: #ff453a;      /* Теплый коралловый красный */
+  --info-color: #0a84ff;       /* Синий инфо-цвет */
+  
+  /* Размеры интерфейса */
+  --panel-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
+  --border-radius-lg: 14px;
+  --border-radius-md: 10px;
+  --transition-smooth: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Сброс стилей и общая база */
+*, *::before, *::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent; /* Убираем синюю рамку тапа на iOS/Android */
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background-color: var(--bg-color);
+  color: var(--text-primary);
+  margin: 0;
+  padding: 0;
+  height: 100dvh; /* Динамическая высота вьюпорта (исключает прыжки на мобильных) */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none; /* Удобно для тач-интерфейсов */
+}
+
+/* Скроллбары для контента */
+::-webkit-scrollbar {
+  width: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+}
+
+/* ----------------------------------------------------
+   ФИКСИРОВАННЫЙ КАРКАС (HEADER / MAIN / NAV)
+   ---------------------------------------------------- */
+
+/* Фиксированная верхняя панель плеера */
+.player-panel {
+  flex-shrink: 0;
+  background: rgba(20, 23, 34, 0.85);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-bottom: 1px solid var(--border-color);
+  box-shadow: var(--panel-shadow);
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 16px 16px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Скроллируемая область контента */
+.content-scrollable {
+  flex-grow: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px)) 16px;
+  z-index: 1;
+}
+
+/* Фиксированная нижняя навигация по табам */
+.tabs-navigation {
+  flex-shrink: 0;
+  background: rgba(20, 23, 34, 0.85);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-top: 1px solid var(--border-color);
+  box-shadow: 0 -4px 30px rgba(0, 0, 0, 0.4);
+  display: flex;
+  justify-content: space-around;
+  padding-top: 10px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)); /* Safe Area */
+  z-index: 10;
+}
+
+/* ----------------------------------------------------
+   ВЕРХНИЙ ПЛЕЕР: СЕЙЧАС ИГРАЕТ
+   ---------------------------------------------------- */
+
+.player-info {
+  text-align: center;
+  max-width: 100%;
+}
+
+/* Бегущая строка или ограничение */
+.marquee-container {
+  overflow: hidden;
+  white-space: nowrap;
+  position: relative;
+  width: 100%;
+  margin: 0;
+}
+
+.player-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+  padding: 0 4px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  display: block;
+}
+
+.player-subtitle {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  margin: 4px 0 0 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+/* Кнопки управления */
+.player-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  margin: 4px 0;
+}
+
+/* Базовые кнопки управления */
+.btn-control {
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: var(--transition-smooth);
+}
+
+.btn-control svg {
+  width: 24px;
+  height: 24px;
+}
+
+.btn-control:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+
+.btn-control:not(:disabled):active {
+  transform: scale(0.88);
+  color: var(--accent-color);
+}
+
+/* Крупная кнопка Play/Pause */
+.btn-play-pause {
+  min-width: 56px;
+  min-height: 56px;
+  width: 56px;
+  height: 56px;
+  background: var(--accent-color);
+  color: var(--bg-color);
+  box-shadow: 0 0 15px var(--accent-glow);
+}
+
+.btn-play-pause svg {
+  width: 28px;
+  height: 28px;
+}
+
+.btn-play-pause:not(:disabled):active {
+  transform: scale(0.9);
+  background: var(--accent-hover);
+  box-shadow: 0 0 25px var(--accent-glow);
+  color: var(--bg-color);
+}
+
+/* Ползунок громкости */
+.player-volume {
+  width: 100%;
+}
+
+.volume-container {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 6px 12px;
+  border-radius: 30px;
+  border: 1px solid var(--border-color);
+}
+
+.volume-icon {
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.volume-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.volume-slider {
+  flex-grow: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 24px; /* Увеличиваем высоту тач-зоны */
+  background: transparent;
+  outline: none;
+  margin: 0;
+  cursor: pointer;
+}
+
+/* Стили трека для Webkit */
+.volume-slider::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+  border: none;
+}
+
+/* Стили ползунка для Webkit (Крупный, чтобы легко попадать пальцем!) */
+.volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  height: 20px;
+  width: 20px;
+  border-radius: 50%;
+  background: var(--accent-color);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.5);
+  margin-top: -7.5px;
+  transition: var(--transition-smooth);
+}
+
+.volume-slider::-webkit-slider-thumb:active {
+  transform: scale(1.25);
+  background: var(--accent-hover);
+}
+
+/* Стили для Firefox */
+.volume-slider::-moz-range-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+
+.volume-slider::-moz-range-thumb {
+  height: 20px;
+  width: 20px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent-color);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.5);
+  transition: var(--transition-smooth);
+}
+
+.volume-slider::-moz-range-thumb:active {
+  transform: scale(1.25);
+}
+
+.volume-val {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  min-width: 32px;
+  text-align: right;
+}
+
+/* ----------------------------------------------------
+   НИЖНИЕ ТАБЫ
+   ---------------------------------------------------- */
+
+.tab-btn {
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: var(--transition-smooth);
+  padding: 6px 0;
+}
+
+.tab-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tab-icon svg {
+  width: 22px;
+  height: 22px;
+  transition: var(--transition-smooth);
+}
+
+.tab-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  transition: var(--transition-smooth);
+}
+
+/* Активное состояние таба */
+.tab-btn.active {
+  color: var(--accent-color);
+}
+
+.tab-btn.active .tab-icon svg {
+  color: var(--accent-color);
+  transform: scale(1.1);
+  filter: drop-shadow(0 0 4px var(--accent-glow));
+}
+
+.tab-btn.active .tab-label {
+  font-weight: 600;
+}
+
+/* ----------------------------------------------------
+   ОБЛАСТЬ КОНТЕНТА И СЕКЦИИ
+   ---------------------------------------------------- */
+
+.tab-content {
+  display: none;
+  animation: fadeIn 0.3s ease;
+}
+
+.tab-content.active {
+  display: block;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.section-header {
+  margin: 4px 0 16px 0;
+}
+
+.section-header h2 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0;
+}
+
+/* Спиннер загрузки */
+.tab-loader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 40px 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.spinner {
+  width: 32px;
+  height: 32px;
+  color: var(--accent-color);
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Пустое состояние вкладки */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px 16px;
+  background: rgba(255, 255, 255, 0.01);
+  border: 1px dashed rgba(255, 255, 255, 0.06);
+  border-radius: var(--border-radius-lg);
+  color: var(--text-secondary);
+}
+
+.empty-state p {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.empty-hint {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-top: 8px;
+}
+
+/* ----------------------------------------------------
+   ВКЛАДКА 1: РАДИО (СВОРАЧИВАЕМЫЕ ЖАНРЫ)
+   ---------------------------------------------------- */
+
+.genres-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.genre-card {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius-lg);
+  overflow: hidden;
+  transition: var(--transition-smooth);
+}
+
+/* Кнопка-заголовок жанра */
+.genre-header {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-primary);
+  cursor: pointer;
+  outline: none;
+}
+
+.genre-title {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.genre-chevron {
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.genre-chevron svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Поворот стрелочки при закрытии */
+.genre-card.collapsed .genre-chevron {
+  transform: rotate(-90deg);
+}
+
+/* Список станций внутри жанра */
+.genre-stations {
+  border-top: 1px solid rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  max-height: 1000px; /* Достаточно большое значение */
+  transition: max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
+}
+
+.genre-card.collapsed .genre-stations {
+  max-height: 0;
+  border-top-color: transparent;
+}
+
+/* Строка станции (Touch-target >= 44px) */
+.station-row {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  min-height: 48px;
+  font-size: 0.95rem;
+  transition: var(--transition-smooth);
+}
+
+.station-row:last-child {
+  border-bottom: none;
+}
+
+.station-row:active {
+  background: var(--surface-hover);
+}
+
+.station-name {
+  flex-grow: 1;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+/* Выделенная активная станция */
+.station-row.playing-now {
+  background: var(--accent-bg);
+  border-left: 3px solid var(--accent-color);
+}
+
+.station-row.playing-now .station-name {
+  color: var(--accent-color);
+  font-weight: 600;
+}
+
+/* Анимированный эквалайзер */
+.playing-eq {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 14px;
+  margin-left: 12px;
+}
+
+.eq-bar {
+  width: 3px;
+  height: 4px;
+  background-color: var(--accent-color);
+  border-radius: 1px;
+  animation: eq-bounce 0.8s ease-in-out infinite;
+}
+
+.eq-bar:nth-child(1) { animation-delay: 0.1s; }
+.eq-bar:nth-child(2) { animation-delay: 0.3s; }
+.eq-bar:nth-child(3) { animation-delay: 0.5s; }
+
+@keyframes eq-bounce {
+  0%, 100% { height: 4px; }
+  50% { height: 14px; }
+}
+
+/* ----------------------------------------------------
+   ВКЛАДКА 2: ЗАКАЗЫ (ФОРМА И ПЛЕЙЛИСТ)
+   ---------------------------------------------------- */
+
+.order-box {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius-lg);
+  padding: 16px;
+  margin-bottom: 24px;
+  box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+}
+
+.order-form {
+  width: 100%;
+}
+
+.input-group {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.order-input {
+  flex-grow: 1;
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius-md);
+  color: var(--text-primary);
+  padding: 12px 14px;
+  font-size: 0.95rem;
+  outline: none;
+  min-height: 46px;
+  transition: var(--transition-smooth);
+}
+
+.order-input:focus {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 5px var(--accent-glow);
+}
+
+.btn-submit {
+  background: var(--accent-color);
+  color: var(--bg-color);
+  border: none;
+  border-radius: var(--border-radius-md);
+  padding: 0 18px;
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 100px;
+  min-height: 46px;
+  transition: var(--transition-smooth);
+}
+
+.btn-submit:active {
+  transform: scale(0.95);
+  background: var(--accent-hover);
+}
+
+.btn-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btn-submit .spinner {
+  width: 20px;
+  height: 20px;
+  color: var(--bg-color);
+}
+
+/* ----------------------------------------------------
+   ОБЩИЙ СПИСОК ТРЕКОВ (ЗАКАЗЫ И БИБЛИОТЕКА)
+   ---------------------------------------------------- */
+
+.tracks-list {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius-lg);
+  overflow: hidden;
+}
+
+.list-container {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.track-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  min-height: 52px;
+  transition: var(--transition-smooth);
+}
+
+.track-item:last-child {
+  border-bottom: none;
+}
+
+.track-item:active {
+  background: var(--surface-hover);
+}
+
+.track-body {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  overflow: hidden;
+  margin-right: 12px;
+}
+
+.track-title {
+  font-weight: 500;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.track-artist {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-top: 3px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.track-duration {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* Выделенный активный трек */
+.track-item.playing-now {
+  background: var(--accent-bg);
+  border-left: 3px solid var(--accent-color);
+}
+
+.track-item.playing-now .track-title {
+  color: var(--accent-color);
+  font-weight: 600;
+}
+
+/* Утилиты видимости */
+.hidden {
+  display: none !important;
+}
+
+/* ----------------------------------------------------
+   УВЕДОМЛЕНИЯ (TOAST)
+   ---------------------------------------------------- */
+
+.toast {
+  position: fixed;
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px)); /* Прямо над табами */
+  left: 16px;
+  right: 16px;
+  background: #1f2937; /* Плотный графит */
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--border-radius-md);
+  padding: 12px 16px;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6);
+  z-index: 99;
+  animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none; /* Не мешает тапам, если висит */
+}
+
+.toast.toast-success {
+  border-left: 4px solid var(--success-color);
+}
+
+.toast.toast-error {
+  border-left: 4px solid var(--error-color);
+}
+
+.toast.toast-info {
+  border-left: 4px solid var(--info-color);
+}
+
+.toast-icon {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.toast-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.toast-icon .spinner {
+  width: 18px;
+  height: 18px;
+}
+
+@keyframes slideUp {
+  from { transform: translateY(20px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}

@@ -1,0 +1,89 @@
+# Radio на Raspberry Pi 5
+
+Домашнее интернет-радио: **MPD** на Raspberry Pi 5, звук на Bluetooth-колонку
+**JBL GO**, заказ музыки с внешнего сервера, расписание / погода / праздники / джинглы
+на русском. Управление — через собственное мобильное веб-приложение (LAN). Кнопок/GPIO нет.
+
+![Мобильный интерфейс: таб «Радио»](docs/images/ui-radio.png)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+
+Работает на Raspberry Pi (user `pi`). Подробности по устройству и граблям — в
+[`<notes-file>`](<notes-file>), спецификация модулей — в [`docs/SPEC.md`](docs/SPEC.md).
+
+## Что открыто в сети (LAN)
+
+| URL | Что |
+|---|---|
+| `http://192.168.1.50:8081` | **Домашнее Радио** — мобильное веб-приложение (табы: Радио / Заказы / Библиотека, плеер сверху) |
+| `192.168.1.50:6600` | MPD (только `127.0.0.1`, наружу не публикуется) |
+
+> Порт `8080` свободен (myMPD удалён за ненадобностью — управление полностью своё).
+
+## Как пользоваться
+
+Приложение (`:8081`) устроено как обычное мобильное: снизу три таба, сверху плашка
+«сейчас играет» с кнопками play/pause/next/prev и ползунком громкости.
+
+1. **Радио** — станции сгруппированы по жанрам (Поп, Ретро, Рок, Шансон, Танцевальное,
+   Рэп, Спокойное, Детям). Тап по станции — играет.
+2. **Заказы** — форма «Исполнитель, песня…» отправляет запрос на внешний сервер; ниже —
+   плейлист **«Заказы (с сервера)»**, треки можно включать тапом.
+3. **Библиотека** — локальные загруженные треки.
+
+Расписание: файл `schedule.txt` — пары строк «HH:MM + действие» (путь к mp3 либо
+метка `weather`/`holyday`). Погода/праздники озвучиваются голосом (gTTS) поверх музыки.
+
+## Сервисы (user-systemd, linger включён)
+
+```
+radio-bluetooth.service   # держит JBL подключённой и дефолтным sink
+radio-mpd.service         # сам MPD (вывод type "pulse" → pipewire-pulse → JBL)
+radio.service             # оркестратор: fetcher + scheduler + jingles + webapp
+```
+
+Управление (по SSH, нужен runtime-окружение):
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/1000
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+systemctl --user status radio.service
+journalctl --user -u radio.service -f
+```
+
+## Конфигурация
+
+Рабочий конфиг — `/home/pi/radio/config.yaml` (секреты: OWM-ключ, доступ к серверу музыки).
+Образец — [`config.example.yaml`](config.example.yaml). Секреты **не коммитить**.
+
+## Разработка и тесты (Windows)
+
+```powershell
+cd D:\AI\rpi_audio\radio
+.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 80 passed
+```
+
+Модули — чистый Python, тестируются локально (сеть и MPD мокаются).
+Деплой кода на Pi: залить `src/` через `..\tools\rpi_put_dir.py`, затем
+`systemctl --user restart radio.service`.
+
+## Состав
+
+```
+src/radio/   config, mpd, stations, server_client, music_fetcher, tts, weather,
+             holidays, schedule, announcements, jingles, webapp, service
+             templates/index.html, static/app.css, static/app.js   # мобильный UI
+deploy/      mpd.conf, schedule.txt, bin/ensure-jbl.sh, systemd/*.service
+docs/        SPEC.md, LEGACY_NOTES.md
+tests/       pytest (unit)
+```
+
+## Что НЕ трогать
+
+На этом же Pi работают чужие docker-контейнеры: `flat_finder_bot`, `flat_finder_parser`,
+`flat_finder_torrent`, `hiddify`. **Никаких `docker`-команд**, rebuild, compose.
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE). Это личный домашний проект.

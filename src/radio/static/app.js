@@ -1,0 +1,384 @@
+/* ====================================================
+   Домашнее Радио — логика мобильного веб-интерфейса
+   Работает поверх готовой разметки index.html и стилей app.css.
+   Без сборки и внешних зависимостей.
+   ==================================================== */
+
+(() => {
+  "use strict";
+
+  const POLL_MS = 3000;
+  const VOLUME_DEBOUNCE_MS = 200;
+  const TOAST_MS = 3000;
+  const SAFE_DEFAULT_VOLUME = 20; // на Pi ночь — не громче 20
+
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    now: { state: "stop", volume: SAFE_DEFAULT_VOLUME, source: null, station_id: null, title: "", subtitle: "", has_next: false },
+    loaded: { radio: false },
+    volumeTimer: null,
+  };
+
+  /* ---------- Сеть ---------- */
+
+  async function apiGet(path) {
+    const res = await fetch(path, { headers: { Accept: "application/json" } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  async function apiPost(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  /* ---------- Тост ---------- */
+
+  let toastTimer = null;
+  const TOAST_ICONS = {
+    success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+    error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16v-4M12 8h.01"/><circle cx="12" cy="12" r="9"/></svg>',
+  };
+
+  function toast(message, type = "info") {
+    const box = $("toast");
+    if (!box) return;
+    box.classList.remove("toast-success", "toast-error", "toast-info");
+    box.classList.add(`toast-${type}`);
+    $("toast-icon-container").innerHTML = TOAST_ICONS[type] || TOAST_ICONS.info;
+    $("toast-message").textContent = message;
+    box.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => box.classList.add("hidden"), TOAST_MS);
+  }
+
+  /* ---------- Табы ---------- */
+
+  function initTabs() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+  }
+
+  function switchTab(tab) {
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    document.querySelectorAll(".tab-content").forEach((s) => s.classList.toggle("active", s.id === `tab-content-${tab}`));
+    if (tab === "orders") loadOrders();
+    if (tab === "library") loadLibrary();
+  }
+
+  /* ---------- Плеер «сейчас играет» ---------- */
+
+  function renderNow(now) {
+    state.now = now;
+    $("player-title").textContent = now.title || (now.station_id ? "Радио" : "Ничего не играет");
+    $("player-subtitle").textContent = now.subtitle || "";
+
+    const playing = now.state === "play";
+    $("svg-play").classList.toggle("hidden", playing);
+    $("svg-pause").classList.toggle("hidden", !playing);
+
+    // next/prev доступны только когда есть что переключать
+    $("btn-next").disabled = !now.has_next;
+    $("btn-prev").disabled = !now.has_next;
+
+    if (!state.volumeTimer && typeof now.volume === "number") {
+      $("volume-slider").value = String(now.volume);
+      $("volume-val").textContent = `${now.volume}%`;
+    }
+
+    highlightPlaying();
+  }
+
+  async function pollNow() {
+    try {
+      const now = await apiGet("/api/now");
+      renderNow(now);
+    } catch (_e) {
+      // тихо: не спамим тостами при временной недоступности
+    }
+  }
+
+  /* ---------- Радио ---------- */
+
+  async function loadRadio() {
+    const loader = $("radio-loading");
+    const list = $("genres-list");
+    loader.classList.remove("hidden");
+    list.classList.add("hidden");
+    try {
+      const data = await apiGet("/api/radio");
+      renderGenres(data.genres || []);
+      state.loaded.radio = true;
+      list.classList.remove("hidden");
+    } catch (_e) {
+      toast("Не удалось загрузить радиостанции", "error");
+    } finally {
+      loader.classList.add("hidden");
+    }
+  }
+
+  function renderGenres(genres) {
+    const container = $("genres-list");
+    container.innerHTML = "";
+    genres.forEach((genre, index) => {
+      const card = document.createElement("div");
+      card.className = "genre-card" + (index === 0 ? "" : " collapsed");
+
+      const header = document.createElement("button");
+      header.className = "genre-header";
+      header.type = "button";
+      header.innerHTML = `<span class="genre-title"></span>
+        <span class="genre-chevron"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>`;
+      header.querySelector(".genre-title").textContent = genre.name;
+      header.addEventListener("click", () => card.classList.toggle("collapsed"));
+
+      const stations = document.createElement("div");
+      stations.className = "genre-stations";
+      (genre.stations || []).forEach((station) => stations.appendChild(stationRow(station)));
+
+      card.append(header, stations);
+      container.appendChild(card);
+    });
+  }
+
+  function stationRow(station) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "station-row";
+    row.dataset.stationId = station.id;
+    row.innerHTML = '<span class="station-name"></span><span class="playing-eq hidden"><span class="eq-bar"></span><span class="eq-bar"></span><span class="eq-bar"></span></span>';
+    row.querySelector(".station-name").textContent = station.name;
+    row.addEventListener("click", () => playStation(station));
+    return row;
+  }
+
+  async function playStation(station) {
+    try {
+      await apiPost("/api/play", { station_id: station.id });
+      toast(`Играю: ${station.name}`, "success");
+      pollNow();
+    } catch (_e) {
+      toast("Не удалось включить станцию", "error");
+    }
+  }
+
+  /* ---------- Списки треков (заказы / библиотека) ---------- */
+
+  function renderTracks(listEl, items, source) {
+    listEl.innerHTML = "";
+    items.forEach((item, index) => {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "track-item";
+      btn.dataset.title = item.title || "";
+
+      const body = document.createElement("div");
+      body.className = "track-body";
+      const title = document.createElement("span");
+      title.className = "track-title";
+      title.textContent = item.title || "Без названия";
+      const artist = document.createElement("span");
+      artist.className = "track-artist";
+      artist.textContent = item.subtitle || "";
+      body.append(title, artist);
+
+      const dur = document.createElement("span");
+      dur.className = "track-duration";
+      dur.textContent = formatDuration(item.duration);
+
+      btn.append(body, dur);
+      btn.addEventListener("click", () => playTrack(source, index, item));
+      li.appendChild(btn);
+      listEl.appendChild(li);
+    });
+  }
+
+  async function playTrack(source, index, item) {
+    try {
+      await apiPost("/api/play", { source, index });
+      toast(`Играю: ${item.title || ""}`, "success");
+      pollNow();
+    } catch (_e) {
+      toast("Не удалось включить трек", "error");
+    }
+  }
+
+  async function loadOrders() {
+    const loader = $("orders-loading");
+    const empty = $("orders-empty");
+    const wrap = $("orders-list-container");
+    loader.classList.remove("hidden");
+    empty.classList.add("hidden");
+    wrap.classList.add("hidden");
+    try {
+      const data = await apiGet("/api/orders");
+      const items = data.items || [];
+      if (items.length === 0) {
+        empty.classList.remove("hidden");
+      } else {
+        renderTracks($("orders-list"), items, "orders");
+        wrap.classList.remove("hidden");
+      }
+    } catch (_e) {
+      toast("Не удалось загрузить заказы", "error");
+    } finally {
+      loader.classList.add("hidden");
+      highlightPlaying();
+    }
+  }
+
+  async function loadLibrary() {
+    const loader = $("library-loading");
+    const empty = $("library-empty");
+    const wrap = $("library-list-container");
+    loader.classList.remove("hidden");
+    empty.classList.add("hidden");
+    wrap.classList.add("hidden");
+    try {
+      const data = await apiGet("/api/library");
+      const items = data.items || [];
+      if (items.length === 0) {
+        empty.classList.remove("hidden");
+      } else {
+        renderTracks($("library-list"), items, "library");
+        wrap.classList.remove("hidden");
+      }
+    } catch (_e) {
+      toast("Не удалось загрузить библиотеку", "error");
+    } finally {
+      loader.classList.add("hidden");
+      highlightPlaying();
+    }
+  }
+
+  /* ---------- Подсветка активного ---------- */
+
+  function highlightPlaying() {
+    const now = state.now;
+
+    document.querySelectorAll(".station-row").forEach((row) => {
+      const active = now.source === "radio" && now.station_id && row.dataset.stationId === now.station_id;
+      row.classList.toggle("playing-now", !!active);
+      const eq = row.querySelector(".playing-eq");
+      if (eq) eq.classList.toggle("hidden", !active);
+    });
+
+    document.querySelectorAll(".track-item").forEach((row) => {
+      const active = now.source === "song" && now.title && row.dataset.title === now.title;
+      row.classList.toggle("playing-now", !!active);
+    });
+  }
+
+  /* ---------- Управление ---------- */
+
+  function initControls() {
+    $("btn-play-pause").addEventListener("click", () => control("toggle"));
+    $("btn-next").addEventListener("click", () => control("next"));
+    $("btn-prev").addEventListener("click", () => control("prev"));
+  }
+
+  async function control(action) {
+    try {
+      await apiPost("/api/control", { action });
+      pollNow();
+    } catch (_e) {
+      toast("Команда не выполнена", "error");
+    }
+  }
+
+  function initVolume() {
+    const slider = $("volume-slider");
+    slider.value = String(SAFE_DEFAULT_VOLUME);
+    $("volume-val").textContent = `${SAFE_DEFAULT_VOLUME}%`;
+
+    slider.addEventListener("input", () => {
+      const value = Number(slider.value);
+      $("volume-val").textContent = `${value}%`;
+      clearTimeout(state.volumeTimer);
+      state.volumeTimer = setTimeout(async () => {
+        state.volumeTimer = null;
+        try {
+          await apiPost("/api/volume", { volume: value });
+        } catch (_e) {
+          toast("Не удалось изменить громкость", "error");
+        }
+      }, VOLUME_DEBOUNCE_MS);
+    });
+  }
+
+  /* ---------- Заказ ---------- */
+
+  function initOrderForm() {
+    const form = $("order-form");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const input = $("order-input");
+      const query = input.value.trim();
+      if (!query) return;
+
+      const submit = $("order-submit");
+      const text = $("submit-text");
+      const spinner = $("submit-spinner");
+      submit.disabled = true;
+      text.classList.add("hidden");
+      spinner.classList.remove("hidden");
+      try {
+        await apiPost("/api/order", { query });
+        toast("Заказ отправлен", "success");
+        input.value = "";
+        loadOrders();
+      } catch (_e) {
+        toast("Не удалось отправить заказ", "error");
+      } finally {
+        submit.disabled = false;
+        spinner.classList.add("hidden");
+        text.classList.remove("hidden");
+      }
+    });
+  }
+
+  /* ---------- Утилиты ---------- */
+
+  function formatDuration(seconds) {
+    const s = Number(seconds);
+    if (!s || s <= 0) return "";
+    const m = Math.floor(s / 60);
+    const rest = Math.floor(s % 60);
+    return `${m}:${String(rest).padStart(2, "0")}`;
+  }
+
+  /* ---------- Запуск ---------- */
+
+  function init() {
+    initTabs();
+    initControls();
+    initVolume();
+    initOrderForm();
+
+    loadRadio();
+    pollNow();
+    setInterval(pollNow, POLL_MS);
+
+    // при возврате во вкладку — обновить «сейчас играет»
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) pollNow();
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

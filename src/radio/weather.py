@@ -34,6 +34,8 @@ class WeatherData:
     weather_id: int | None  # код OWM (для wttr/met.no — смаплен)
     description: str  # русское описание
     provider: str
+    humidity: float | None = None  # относительная влажность, %
+    feels_like_provided: bool = False  # провайдер сам посчитал «ощущается»
 
 
 # ---------------------------------------------------------------------------
@@ -52,22 +54,98 @@ def _num_forms(n: float, one: str, few: str, many: str) -> str:
     return many
 
 
+def _wind_chill(temp: float, wind_ms: float) -> float:
+    """Ветро-холодовой индекс JAG/TI (для T ≤ 10° и заметного ветра)."""
+    v_kmh = max(0.0, wind_ms) * 3.6
+    if temp > 10.0 or v_kmh <= 4.8:
+        return temp
+    v = v_kmh ** 0.16
+    return 13.12 + 0.6215 * temp - 11.37 * v + 0.3965 * temp * v
+
+
+def _heat_index(temp: float, humidity: float | None) -> float:
+    """Индекс жары (Ротфуз, °C): влажность мешает испарению пота — душно.
+
+    Осмысленно от ~26.7° и при влажности ≥ 40%; иначе возвращаем температуру.
+    """
+    if humidity is None or temp < 26.7 or humidity < 40.0:
+        return temp
+    t, r = temp, humidity
+    return (
+        -8.78469475556
+        + 1.61139411 * t
+        + 2.33854883889 * r
+        - 0.14611605 * t * r
+        - 0.012308094 * t * t
+        - 0.0164248277778 * r * r
+        + 0.002211732 * t * t * r
+        + 0.00072546 * t * r * r
+        - 0.000003582 * t * t * r * r
+    )
+
+
+def _computed_feels(temp: float, wind_ms: float, humidity: float | None) -> float:
+    """Своя «ощущаемая» температура (для met.no, который её не даёт).
+
+    До 10° — ветро-холодовой индекс; от 20° — индекс жары по влажности;
+    в промежутке 10–20° — линейная интерполяция (как в модели Met Office).
+    """
+    if temp <= 10.0:
+        return _wind_chill(temp, wind_ms)
+    if temp >= 20.0:
+        return _heat_index(temp, humidity)
+    chill = _wind_chill(temp, wind_ms)
+    heat = _heat_index(temp, humidity)
+    k = (temp - 10.0) / 10.0
+    return chill * (1.0 - k) + heat * k
+
+
+def _is_wet(weather_id: int | None) -> bool:
+    """Есть ли осадки (дождь/морось/ливень/снег/гроза)."""
+    if weather_id is None:
+        return False
+    wid = weather_id
+    return (
+        200 <= wid <= 232
+        or 300 <= wid <= 321
+        or 500 <= wid <= 531
+        or 600 <= wid <= 622
+    )
+
+
+def _effective(data: "WeatherData") -> float:
+    """Эффективная температура для выбора одежды (с поправкой на мокрость)."""
+    if data.feels_like_provided:
+        effective = data.feels_like
+    else:
+        effective = _computed_feels(data.temp, data.wind_speed, data.humidity)
+    if _is_wet(data.weather_id):
+        effective -= 3.0  # промокнешь — почувствуешь холоднее
+    return effective
+
+
 def _clothing(feels_like: float) -> str:
+    """Совет по одежде по эффективной (ощущаемой) температуре.
+
+    Правило владельца: «тепло» — когда можно без куртки (с 20°).
+    """
     t = feels_like
     if t < -20:
         return ("Очень холодно! Наденьте тёплое термобельё, тёплую зимнюю куртку "
                 "с ветрозащитой, шапку, шарф, варежки и утеплённые непромокаемые ботинки.")
     if t < -10:
-        return ("Холодно. Наденьте зимнюю куртку, шапку, шарф, перчатки и тёплую "
+        return ("Морозно. Наденьте зимнюю куртку, шапку, шарф, перчатки и тёплую "
                 "непромокаемую обувь.")
     if t < 0:
-        return "Морозно. Наденьте тёплую куртку или пуховик, шапку, шарф и тёплую обувь."
-    if t < 10:
-        return ("Прохладно. Наденьте пальто или ветровку, шапку и лёгкий шарф; "
-                "если ветрено — добавьте тёплый свитер.")
+        return "Холодно. Наденьте тёплую куртку или пуховик, шапку, шарф и тёплую обувь."
+    if t < 15:
+        return ("Свежо. Нужна куртка или пальто и свитер; если ветрено — добавьте "
+                "шапку и лёгкий шарф.")
     if t < 20:
-        return "Тепло. Наденьте джинсы, свитер или толстовку и лёгкую куртку."
-    if t < 30:
+        return "Прохладно. Нужна лёгкая куртка или ветровка, свитер."
+    if t < 28:
+        return "Тепло. Можно без куртки: джинсы, футболка или худи."
+    if t < 33:
         return "Жарко. Наденьте футболку, шорты или лёгкие брюки и головной убор."
     return ("Очень жарко! Наденьте лёгкую одежду и головной убор, не забудьте "
             "солнцезащитные очки; пейте больше воды.")
@@ -160,6 +238,8 @@ def _fetch_owm(cfg: Config) -> WeatherData:
         weather_id=int(weather["id"]) if weather.get("id") is not None else None,
         description=str(weather.get("description") or "без осадков").lower(),
         provider="owm",
+        humidity=float(main["humidity"]) if main.get("humidity") is not None else None,
+        feels_like_provided="feels_like" in main,
     )
 
 
@@ -202,6 +282,8 @@ def _fetch_wttr(cfg: Config) -> WeatherData:
         weather_id=weather_id,
         description=_describe_by_id(weather_id),
         provider="wttr",
+        humidity=float(cur["humidity"]) if cur.get("humidity") is not None else None,
+        feels_like_provided="FeelsLikeC" in cur,
     )
 
 
@@ -252,6 +334,12 @@ def _fetch_metno(cfg: Config) -> WeatherData:
         weather_id=weather_id,
         description=description,
         provider="metno",
+        humidity=(
+            float(details["relative_humidity"])
+            if details.get("relative_humidity") is not None
+            else None
+        ),
+        feels_like_provided=False,
     )
 
 
@@ -343,7 +431,9 @@ def get_weather_text(cfg: Config, now: datetime | None = None) -> str:
     else:
         parts.append(f"Ветер {wind} {_num_forms(wind, 'метр', 'метра', 'метров')} в секунду.")
 
-    advice = [_clothing(data.feels_like)]
+    advice = [_clothing(_effective(data))]
+    if data.temp >= 25 and (data.humidity or 0) >= 70:
+        advice.append("Душно: влажно и тяжело — наденьте что-то дышащее и пейте больше воды.")
     if wind_advice := _wind_advice(data.wind_speed):
         advice.append(wind_advice)
     if precip := _precip_advice(data.weather_id):

@@ -219,28 +219,18 @@
 
       if (isLibrary && !selectable) {
         li.className = "track-wrapper";
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "swipe-delete-btn";
-        delBtn.textContent = "Удалить";
-        delBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          deleteSingleTrack(item.id);
-        });
-        li.appendChild(delBtn);
-      } else if (isOrders && item.removable !== false) {
+        const hint = document.createElement("div");
+        hint.className = "swipe-hint-bg delete-hint";
+        hint.textContent = "Удалить";
+        li.appendChild(hint);
+      } else if (isOrders) {
         li.className = "track-wrapper";
-        const remBtn = document.createElement("button");
-        remBtn.type = "button";
-        remBtn.className = "swipe-remove-btn";
-        remBtn.textContent = "Убрать";
-        remBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          removeSingleOrder(item.id);
-        });
-        li.appendChild(remBtn);
-      } else if (isOrders && item.removable === false) {
-        li.className = "track-wrapper";
+        if (item.removable !== false) {
+          const hint = document.createElement("div");
+          hint.className = "swipe-hint-bg remove-hint";
+          hint.textContent = "Убрать";
+          li.appendChild(hint);
+        }
       }
 
       let pressTimer = null;
@@ -257,7 +247,8 @@
 
         btn.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
-          
+          if (isLibrary && state.library.selectMode) return;
+
           pointerStartX = e.clientX;
           pointerStartY = e.clientY;
           isDragging = true;
@@ -284,6 +275,7 @@
 
         btn.addEventListener("pointermove", (e) => {
           if (!isDragging) return;
+          if (isLibrary && state.library.selectMode) return;
 
           const dx = e.clientX - pointerStartX;
           const dy = e.clientY - pointerStartY;
@@ -305,24 +297,24 @@
               }
               isDragging = false;
               isSwiping = false;
-              btn.style.transition = "";
-              btn.style.transform = "";
+              btn.style.transition = "transform 0.2s ease";
+              btn.style.transform = "translateX(0)";
               btn.releasePointerCapture(e.pointerId);
               return;
             }
 
-            const activeMode = isLibrary ? !state.library.selectMode : true;
-            if (activeMode) {
-              swipeDistance = dx;
-              if (dx > 0) {
-                const translateVal = Math.min(dx, 100);
-                btn.style.transition = "none";
-                btn.style.transform = `translateX(${translateVal}px)`;
-              } else if (dx < 0 && btn.classList.contains("swiped")) {
-                const translateVal = Math.max(80 + dx, 0);
-                btn.style.transition = "none";
-                btn.style.transform = `translateX(${translateVal}px)`;
+            swipeDistance = dx;
+            if (dx > 0) {
+              const threshold = btn.offsetWidth * 0.5;
+              let translateVal = dx;
+              if (dx > threshold) {
+                translateVal = threshold + (dx - threshold) * 0.35;
               }
+              btn.style.transition = "none";
+              btn.style.transform = `translateX(${translateVal}px)`;
+            } else {
+              btn.style.transition = "none";
+              btn.style.transform = "translateX(0)";
             }
           }
           
@@ -336,9 +328,9 @@
         btn.addEventListener("pointerup", (e) => {
           if (!isDragging) return;
           isDragging = false;
+          if (isLibrary && state.library.selectMode) return;
           
           btn.releasePointerCapture(e.pointerId);
-          btn.style.transition = "";
 
           if (pressTimer) {
             clearTimeout(pressTimer);
@@ -346,21 +338,24 @@
           }
           btn.classList.remove("holding");
 
-          const activeMode = isLibrary ? !state.library.selectMode : true;
-          if (isSwiping && activeMode) {
-            if (swipeDistance > 35) {
-              closeAllSwipedRows();
-              btn.classList.add("swiped");
-              btn.style.transform = "translateX(80px)";
-            } else if (swipeDistance < -20) {
-              btn.classList.remove("swiped");
-              btn.style.transform = "";
-            } else {
-              if (btn.classList.contains("swiped")) {
-                btn.style.transform = "translateX(80px)";
-              } else {
-                btn.style.transform = "";
+          if (isSwiping) {
+            const threshold = btn.offsetWidth * 0.5;
+            if (swipeDistance > threshold) {
+              btn.style.transition = "transform 0.15s ease-out";
+              btn.style.transform = "translateX(100%)";
+
+              if (isLibrary) {
+                setTimeout(() => {
+                  deleteSingleTrack(item.id, item.title || "Без названия", btn);
+                }, 150);
+              } else if (isOrders) {
+                setTimeout(() => {
+                  removeSingleOrder(item.id, btn);
+                }, 150);
               }
+            } else {
+              btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
+              btn.style.transform = "translateX(0)";
             }
             setTimeout(() => { isSwiping = false; }, 50);
           }
@@ -372,12 +367,8 @@
             pressTimer = null;
           }
           btn.classList.remove("holding");
-          btn.style.transition = "";
-          if (btn.classList.contains("swiped")) {
-            btn.style.transform = "translateX(80px)";
-          } else {
-            btn.style.transform = "";
-          }
+          btn.style.transition = "transform 0.2s ease";
+          btn.style.transform = "translateX(0)";
           isDragging = false;
           isSwiping = false;
         });
@@ -391,7 +382,7 @@
           return;
         }
 
-        if ((isLibrary || isOrders) && isSwiping) {
+        if (isSwiping) {
           e.preventDefault();
           e.stopPropagation();
           return;
@@ -400,20 +391,7 @@
         if (selectable) {
           toggleLibrarySelection(item.id, btn);
         } else {
-          if ((isLibrary || isOrders) && btn.classList.contains("swiped")) {
-            closeAllSwipedRows();
-            e.preventDefault();
-            e.stopPropagation();
-          } else {
-            const anySwiped = document.querySelector(".track-item.swiped");
-            if (anySwiped) {
-              closeAllSwipedRows();
-              e.preventDefault();
-              e.stopPropagation();
-            } else {
-              playTrack(source, index, item);
-            }
-          }
+          playTrack(source, index, item);
         }
       });
 
@@ -502,7 +480,9 @@
     closeAllSwipedRows();
     state.library.selectMode = on;
     state.library.selected.clear();
-    $("btn-library-select").textContent = on ? "Отмена" : "Выбрать";
+    const btnSelect = $("btn-library-select");
+    btnSelect.textContent = on ? "Отмена" : "Выбрать";
+    btnSelect.classList.toggle("active-cancel", on);
     $("library-edit-actions").classList.toggle("hidden", !on);
     updateLibraryActions();
     loadLibrary();
@@ -556,8 +536,14 @@
     }
   }
 
-  async function deleteSingleTrack(id) {
-    if (!window.confirm("Удалить выбранный трек? Это необратимо.")) return;
+  async function deleteSingleTrack(id, title, btn) {
+    if (!window.confirm(`Удалить «${title}»? Это необратимо.`)) {
+      if (btn) {
+        btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
+        btn.style.transform = "translateX(0)";
+      }
+      return;
+    }
 
     try {
       const res = await apiPost("/api/library/delete", { items: [id] });
@@ -565,18 +551,24 @@
       loadLibrary();
     } catch (_e) {
       toast("Не удалось удалить трек", "error");
+      if (btn) {
+        btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
+        btn.style.transform = "translateX(0)";
+      }
     }
   }
 
-  async function removeSingleOrder(id) {
-    if (!window.confirm("Убрать трек из очереди? Файл останется в Библиотеке.")) return;
-
+  async function removeSingleOrder(id, btn) {
     try {
       const res = await apiPost("/api/orders/remove", { items: [id] });
       toast("Убрано", "success");
       loadOrders();
-    } catch (_e) {
-      toast("Не удалось убрать трек", "error");
+    } catch (err) {
+      toast(err.message || "Не удалось убрать трек", "error");
+      if (btn) {
+        btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
+        btn.style.transform = "translateX(0)";
+      }
     }
   }
 

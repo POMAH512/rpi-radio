@@ -135,20 +135,30 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         file = song.get("file", "")
         state = status.get("state", "stop")
         volume = _int(status.get("volume"), -1)
-        length = _int(status.get("playlistlength"), 0)
-        pos = _int(status.get("song"), -1)
+        cur = _int(status.get("song"), -1)
         station = stations_mod.by_url(file) if file else None
-        if station is not None:
+
+        # Радио: «вперёд/назад» листают каталог станций по кругу — всегда доступны.
+        if file and queue_ops.is_stream(file):
+            nav = bool(stations_mod.STATIONS)
             return {
                 "state": state,
                 "volume": volume,
                 "source": "radio",
-                "station_id": station.id,
-                "title": station.name,
-                "subtitle": stations_mod.GENRE_NAMES.get(station.genre, ""),
-                "has_next": length - 1 > pos,
+                "station_id": station.id if station else None,
+                "title": station.name if station else "Радио",
+                "subtitle": stations_mod.GENRE_NAMES.get(station.genre, "") if station else "",
+                "has_next": nav,
+                "has_prev": nav,
             }
+
+        # Локальный трек: «вперёд/назад» ходят по локальным записям списка.
         if file:
+            positions = [
+                p
+                for p in (_int(entry.get("Pos"), -1) for entry in queue_ops.local_entries(client))
+                if p >= 0
+            ]
             return {
                 "state": state,
                 "volume": volume,
@@ -156,8 +166,10 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 "station_id": None,
                 "title": song.get("Title") or _basename(file),
                 "subtitle": song.get("Artist", ""),
-                "has_next": length - 1 > pos,
+                "has_next": any(p > cur for p in positions),
+                "has_prev": any(p < cur for p in positions),
             }
+
         return {
             "state": state,
             "volume": volume,
@@ -165,8 +177,27 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
             "station_id": None,
             "title": "",
             "subtitle": "",
-            "has_next": length - 1 > pos,
+            "has_next": False,
+            "has_prev": False,
         }
+
+    def _switch_context(client: MPDClient, step: int) -> bool:
+        """«Вперёд/назад» в текущем контексте: станции по каталогу или локальные треки.
+
+        Играет станция → следующая/предыдущая станция каталога (по кругу).
+        Играет локальный трек → следующий/предыдущий локальный (потоки вычищаются).
+        """
+        try:
+            file = client.currentsong().get("file", "")
+        except (MPDError, OSError):
+            return False
+        if queue_ops.is_stream(file):
+            station = stations_mod.by_url(file)
+            nxt = stations_mod.neighbour(station.id if station else "", step)
+            return bool(nxt) and queue_ops.play_station(client, nxt.url)
+        if step > 0:
+            return queue_ops.next_local(client)
+        return queue_ops.prev_local(client)
 
     # --- страница --------------------------------------------------------
     @app.get("/")
@@ -239,6 +270,9 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                     # Станция дописывается в очередь и играет — «Мой плейлист» не стирается.
                     queue_ops.play_station(client, station.url)
                 elif source == "orders":
+                    # Тек. контекст — список: станции из очереди убираем заранее,
+                    # чтобы позиции не сдвинулись и MPD не ушёл в поток.
+                    queue_ops.purge_streams(client)
                     entries = queue_ops.local_entries(client)
                     if not entries:
                         return jsonify({"ok": False, "error": "Список пуст"}), 400
@@ -277,9 +311,9 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 elif action == "stop":
                     client.stop()
                 elif action == "next":
-                    client.next()
+                    _switch_context(client, 1)
                 elif action == "prev":
-                    client.previous()
+                    _switch_context(client, -1)
                 else:
                     return jsonify({"ok": False, "error": f"Неизвестное действие: {action}"}), 400
             return jsonify({"ok": True})
@@ -468,5 +502,6 @@ def _offline() -> dict:
         "title": "",
         "subtitle": "",
         "has_next": False,
+        "has_prev": False,
         "error": "MPD недоступен",
     }

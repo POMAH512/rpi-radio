@@ -97,7 +97,7 @@
 
     // next/prev доступны только когда есть что переключать
     $("btn-next").disabled = !now.has_next;
-    $("btn-prev").disabled = !now.has_next;
+    $("btn-prev").disabled = !now.has_prev;
 
     if (!state.volumeTimer && typeof now.volume === "number") {
       $("volume-slider").value = String(now.volume);

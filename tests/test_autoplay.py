@@ -210,8 +210,9 @@ def test_returns_to_local_when_tracks_arrive(cfg):
         position=0,
     )
     _autoplay(cfg, mpd, server).tick()
-    # возвращаемся к первому локальному треку (позиция 1)
-    assert ("play", 1) in mpd.calls
+    # станция убрана из очереди, возвращаемся к первому локальному треку
+    assert ("delete", 0) in mpd.calls
+    assert ("play", 0) in mpd.calls
 
 
 def test_fallback_disabled_does_nothing(cfg):

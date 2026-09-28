@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["Station", "GENRE_NAMES", "STATIONS", "genres_payload", "by_id", "by_url"]
+__all__ = ["Station", "GENRE_NAMES", "STATIONS", "genres_payload", "by_id", "by_url", "neighbour"]
 
 GENRE_NAMES: dict[str, str] = {
     "pop": "Поп и хиты",
@@ -90,6 +90,22 @@ def by_id(station_id: str) -> Station | None:
 
 def by_url(url: str) -> Station | None:
     return _BY_URL.get(url)
+
+
+def neighbour(station_id: str, step: int) -> Station | None:
+    """Соседняя станция в ПЛОСКОМ порядке каталога (жанр за жанром), с зацикливанием.
+
+    Если ``station_id`` неизвестен (напр. поток вне каталога), ``step > 0`` даёт
+    первую станцию, ``step < 0`` — последнюю.
+    """
+    if not STATIONS:
+        return None
+    ids = [s.id for s in STATIONS]
+    try:
+        index = ids.index(station_id)
+    except ValueError:
+        return STATIONS[0] if step >= 0 else STATIONS[-1]
+    return STATIONS[(index + step) % len(STATIONS)]
 
 
 def genres_payload() -> list[dict]:

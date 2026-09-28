@@ -175,8 +175,9 @@ def test_api_now_reports_station(cfg):
 
 def test_api_now_reports_song(cfg):
     mpd = FakeMPD(
-        status={"state": "play", "volume": "40", "playlistlength": "6", "song": "1"},
+        status={"state": "play", "volume": "40", "playlistlength": "2", "song": "0"},
         song={"file": "Dire Straits - Brothers In Arms.ogg", "Title": "Brothers In Arms", "Artist": "Dire Straits"},
+        queue=[("file", "Dire Straits - Brothers In Arms.ogg"), ("file", "b.ogg")],
     )
     client, _, _ = _client(cfg, mpd)
     data = client.get("/api/now").get_json()
@@ -482,3 +483,112 @@ def test_api_library_delete_purges_live_queue(cfg):
     dels = [c for c in mpd.calls if isinstance(c, tuple) and c[0] == "delete"]
     # с конца, чтобы удаление не сдвигало позиции ещё не обработанных
     assert dels == [("delete", 1), ("delete", 0)]
+
+
+# --- «вперёд/назад»: контекстные (станции по каталогу / локальные треки) ----
+
+from radio import stations as stations_mod  # noqa: E402
+
+RUSSKOE_URL = "https://rusradio.hostingradio.ru/rusradio96.aacp"
+
+
+def test_control_next_switches_station(cfg):
+    mpd = FakeMPD(
+        status={"state": "play", "volume": "30", "song": "0"},
+        song={"file": RADIO_URL},
+        queue=[("file", RADIO_URL)],
+    )
+    client, _, _ = _client(cfg, mpd)
+    assert client.post("/api/control", json={"action": "next"}).get_json()["ok"] is True
+    # следующая станция после europe-plus в плоском каталоге
+    assert ("add", RUSSKOE_URL) in mpd.calls
+    assert ("play", 0) in mpd.calls
+
+
+def test_control_prev_wraps_station_catalog(cfg):
+    mpd = FakeMPD(
+        status={"state": "play", "song": "0"},
+        song={"file": RADIO_URL},
+        queue=[("file", RADIO_URL)],
+    )
+    client, _, _ = _client(cfg, mpd)
+    client.post("/api/control", json={"action": "prev"})
+    assert ("add", stations_mod.STATIONS[-1].url) in mpd.calls
+
+
+def test_control_next_local_purges_stream_and_moves(cfg):
+    mpd = FakeMPD(
+        status={"state": "play", "song": "0"},
+        song={"file": "a.ogg"},
+        queue=[("file", "a.ogg"), ("file", "b.ogg"), ("file", RADIO_URL)],
+    )
+    client, _, _ = _client(cfg, mpd)
+    client.post("/api/control", json={"action": "next"})
+    assert ("delete", 2) in mpd.calls  # поток убран из очереди
+    assert ("play", 1) in mpd.calls  # играет следующий локальный
+    assert "next" not in mpd.calls  # сырой MPD next больше не зовём
+
+
+def test_control_next_local_noop_at_end(cfg):
+    mpd = FakeMPD(
+        status={"state": "play", "song": "0"},
+        song={"file": "a.ogg"},
+        queue=[("file", "a.ogg")],
+    )
+    client, _, _ = _client(cfg, mpd)
+    assert client.post("/api/control", json={"action": "next"}).get_json()["ok"] is True
+    assert not any(isinstance(c, tuple) and c[0] == "play" for c in mpd.calls)
+
+
+def test_control_prev_local_moves_back(cfg):
+    mpd = FakeMPD(
+        status={"state": "play", "song": "2"},
+        song={"file": "c.ogg"},
+        queue=[("file", "a.ogg"), ("file", "b.ogg"), ("file", "c.ogg")],
+    )
+    client, _, _ = _client(cfg, mpd)
+    client.post("/api/control", json={"action": "prev"})
+    assert ("play", 1) in mpd.calls
+
+
+def test_now_local_nav_flags(cfg):
+    mid = FakeMPD(
+        status={"state": "play", "song": "1"},
+        song={"file": "b.ogg"},
+        queue=[("file", "a.ogg"), ("file", "b.ogg"), ("file", "c.ogg")],
+    )
+    data = _client(cfg, mid)[0].get("/api/now").get_json()
+    assert data["has_next"] is True and data["has_prev"] is True
+
+
+def test_now_local_flags_at_edges(cfg):
+    first = FakeMPD(
+        status={"state": "play", "song": "0"},
+        song={"file": "a.ogg"},
+        queue=[("file", "a.ogg"), ("file", "b.ogg")],
+    )
+    data = _client(cfg, first)[0].get("/api/now").get_json()
+    assert data["has_prev"] is False and data["has_next"] is True
+
+    last = FakeMPD(
+        status={"state": "play", "song": "1"},
+        song={"file": "b.ogg"},
+        queue=[("file", "a.ogg"), ("file", "b.ogg")],
+    )
+    data = _client(cfg, last)[0].get("/api/now").get_json()
+    assert data["has_next"] is False and data["has_prev"] is True
+
+
+def test_now_radio_flags_wrap(cfg):
+    mpd = FakeMPD(
+        status={"state": "play", "song": "0"},
+        song={"file": RADIO_URL},
+        queue=[("file", RADIO_URL)],
+    )
+    data = _client(cfg, mpd)[0].get("/api/now").get_json()
+    assert data["has_next"] is True and data["has_prev"] is True
+
+
+def test_now_idle_flags_false(cfg):
+    data = _client(cfg, FakeMPD())[0].get("/api/now").get_json()
+    assert data["has_next"] is False and data["has_prev"] is False

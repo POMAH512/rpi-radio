@@ -26,6 +26,11 @@ def _is_stream(file: str) -> bool:
     return file.startswith(HTTP_PREFIXES)
 
 
+def is_stream(file: str) -> bool:
+    """Публичная проверка: запись очереди — поток (радио), а не локальный файл."""
+    return _is_stream(file)
+
+
 def _is_audio(file: str) -> bool:
     return bool(file) and file.lower().endswith(AUDIO_EXTS)
 
@@ -66,6 +71,48 @@ def has_stream(client: MPDClient) -> bool:
         return False
 
 
+def purge_streams(client: MPDClient) -> int:
+    """Убрать из очереди все потоковые записи (станции). ``int`` — сколько убрали.
+
+    Станция — транзитная запись: она нужна MPD, чтобы «сыграть» поток, но не
+    должна жить в списке между треками (иначе MPD сам перейдёт на неё после
+    последнего локального трека).
+    """
+    try:
+        entries = client.songs()
+    except (MPDError, OSError):
+        return 0
+    removed = 0
+    for entry in sorted(entries, key=_sort_key, reverse=True):
+        if not _is_stream(entry.get("file", "")):
+            continue
+        pos = _pos(entry)
+        if pos is None:
+            continue
+        try:
+            client.delete(pos)
+            removed += 1
+        except MPDError as exc:
+            log.debug("queue: не удалось убрать поток %s: %s", pos, exc)
+    if removed:
+        log.info("queue: убрано потоков: %s", removed)
+    return removed
+
+
+def _current_pos(client: MPDClient) -> int | None:
+    try:
+        status = client.status()
+    except (MPDError, OSError):
+        return None
+    raw = status.get("song")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def _find_pos(client: MPDClient, name: str) -> int | None:
     for s in client.songs():
         if s.get("file") == name:
@@ -91,6 +138,7 @@ def play_local_now(client: MPDClient, name: str) -> bool:
     """Тап по треку: он становится ПЕРВЫМ в списке и играет."""
     if not _is_audio(name):
         return False
+    purge_streams(client)
     try:
         pos = _find_pos(client, name)
         if pos is None:
@@ -120,10 +168,14 @@ def play_position(client: MPDClient, pos: int) -> bool:
 
 
 def play_station(client: MPDClient, url: str) -> bool:
-    """Включить станцию, не стирая список: поток дописывается и играет."""
+    """Включить станцию, не стирая список: поток дописывается и играет.
+
+    Прежние потоки убираются, чтобы в очереди не копились разные станции.
+    """
     try:
         pos = _find_pos(client, url)
         if pos is None:
+            purge_streams(client)
             client.add(url)
             pos = _find_pos(client, url)
         if pos is None:
@@ -137,6 +189,7 @@ def play_station(client: MPDClient, url: str) -> bool:
 
 def play_first_local(client: MPDClient) -> bool:
     """Вернуться к списку: играть первый локальный трек очереди."""
+    purge_streams(client)
     entries = local_entries(client)
     if not entries:
         return False
@@ -148,6 +201,50 @@ def play_first_local(client: MPDClient) -> bool:
         return True
     except (MPDError, OSError) as exc:
         log.warning("queue: не удалось вернуться к списку: %s", exc)
+        return False
+
+
+def next_local(client: MPDClient) -> bool:
+    """Следующий локальный трек списка (потоки вычищаются).
+
+    ``False`` — если локальных дальше нет (кнопка «вперёд» должна быть неактивна).
+    """
+    purge_streams(client)
+    entries = local_entries(client)
+    cur = _current_pos(client)
+    if not entries or cur is None:
+        return False
+    for entry in entries:
+        pos = _pos(entry)
+        if pos is not None and pos > cur:
+            try:
+                client.play(pos)
+                return True
+            except (MPDError, OSError) as exc:
+                log.warning("queue: не удалось играть дальше (%s): %s", pos, exc)
+                return False
+    return False
+
+
+def prev_local(client: MPDClient) -> bool:
+    """Предыдущий локальный трек списка (потоки вычищаются)."""
+    purge_streams(client)
+    entries = local_entries(client)
+    cur = _current_pos(client)
+    if not entries or cur is None:
+        return False
+    target: int | None = None
+    for entry in entries:
+        pos = _pos(entry)
+        if pos is not None and pos < cur:
+            target = pos
+    if target is None:
+        return False
+    try:
+        client.play(target)
+        return True
+    except (MPDError, OSError) as exc:
+        log.warning("queue: не удалось играть назад (%s): %s", target, exc)
         return False
 
 

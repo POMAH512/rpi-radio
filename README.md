@@ -1,7 +1,7 @@
 # Radio на Raspberry Pi 5
 
 Домашнее интернет-радио: **MPD** на Raspberry Pi 5, звук на Bluetooth-колонку
-**JBL GO**, заказ музыки с внешнего сервера, расписание / погода / праздники / джинглы
+**JBL GO**, заказ музыки с внешнего сервера, расписание / погода / праздники
 на русском. Управление — через собственное мобильное веб-приложение (LAN). Кнопок/GPIO нет.
 
 ![Мобильный интерфейс: таб «Радио»](docs/images/ui-radio.png)
@@ -45,7 +45,7 @@
 ```
 radio-bluetooth.service   # держит JBL подключённой и дефолтным sink
 radio-mpd.service         # сам MPD (вывод type "pulse" → pipewire-pulse → JBL)
-radio.service             # оркестратор: fetcher + scheduler + jingles + webapp
+radio.service             # оркестратор: fetcher + autoplay + scheduler + webapp
 ```
 
 Управление (по SSH, нужен runtime-окружение):

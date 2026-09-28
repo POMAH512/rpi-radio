@@ -1,5 +1,5 @@
 [Unit]
-Description=Radio orchestrator (MPD fetcher, scheduler, jingles, web order form)
+Description=Radio orchestrator (MPD fetcher, scheduler, web order form)
 After=pipewire.service wireplumber.service radio-mpd.service
 Wants=radio-mpd.service
 

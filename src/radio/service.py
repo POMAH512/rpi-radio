@@ -4,7 +4,6 @@
 - fetcher   — `MusicFetcher.run_forever` (забор заказов с сервера, cap библиотеки);
 - autoplay  — `Autoplay.tick` (дозаказ «похожего», когда очередь подходит к концу);
 - scheduler — расписание `schedule.txt` (файл / погода / праздники) с cooldown;
-- jingles   — MPD `idle`: джингл при смене станции и при изменении громкости;
 - webapp    — Flask-форма заказа (LAN-only).
 
 Каждый поток использует СВОЙ `MPDClient` (один сокет — один поток).
@@ -16,10 +15,9 @@ from __future__ import annotations
 import logging
 import signal
 import threading
-import time
 from datetime import datetime
 
-from . import announcements, jingles
+from . import announcements
 from .autoplay import Autoplay
 from .config import Config
 from .mpd import MPDClient, MPDError
@@ -37,7 +35,6 @@ class RadioService:
         self.cfg = cfg
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
-        self._last_volume: int | None = None
 
     # --- жизненный цикл ---
     def start(self) -> None:
@@ -48,7 +45,6 @@ class RadioService:
             ("fetcher", self._run_fetcher),
             ("autoplay", self._run_autoplay),
             ("scheduler", self._run_scheduler),
-            ("jingles", self._run_jingles),
             ("webapp", self._run_webapp),
         ]
         for name, target in specs:
@@ -137,48 +133,6 @@ class RadioService:
             announcements.announce_kind("holidays", self.cfg, mpd)
         else:
             log.warning("Неизвестный kind=%s", item.kind)
-
-    def _run_jingles(self) -> None:
-        mpd = MPDClient(self.cfg.mpd).connect()
-        try:
-            self._last_volume = mpd.get_volume()
-            while not self._stop.is_set():
-                try:
-                    changed = mpd.idle("mixer", "player")
-                except (MPDError, OSError) as exc:
-                    log.warning("MPD idle: %s", exc)
-                    time.sleep(2)
-                    continue
-                if "mixer" in changed:
-                    self._maybe_volume_jingle(mpd)
-                if "player" in changed:
-                    self._maybe_station_jingle(mpd)
-        finally:
-            mpd.close()
-
-    def _maybe_volume_jingle(self, mpd: MPDClient) -> None:
-        try:
-            vol = mpd.get_volume()
-        except MPDError:
-            return
-        if vol == self._last_volume:
-            return
-        self._last_volume = vol
-        path = jingles.volume_jingle(vol, self.cfg)
-        if path:
-            announcements.announce(path, self.cfg, mpd)
-
-    def _maybe_station_jingle(self, mpd: MPDClient) -> None:
-        try:
-            song = mpd.currentsong()
-        except MPDError:
-            return
-        station = song.get("name") or song.get("title")
-        if not station:
-            return
-        path = jingles.station_jingle(station, self.cfg)
-        if path:
-            announcements.announce(path, self.cfg, mpd)
 
     def _run_webapp(self) -> None:
         from .webapp import create_app

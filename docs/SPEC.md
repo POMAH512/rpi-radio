@@ -145,6 +145,8 @@ def synthesize(text: str, cfg: Config) -> str | None   # путь к mp3 в tts_
 ## jingles.py
 
 Сопоставление станции/громкости с файлами в `cfg.paths.sounds`.
+**Не подключён** к плееру: поток `jingles` убран, автоматической озвучки смены станции и
+громкости нет; модуль и файлы `sounds/*.mp3` оставлены на будущее.
 ```python
 def station_jingle(station: str, cfg: Config) -> str | None   # по имени станции (регистр/пробелы — нормализуем)
 def volume_jingle(volume: int, cfg: Config) -> str | None     # ближайший файл 'Громкость-N .mp3'

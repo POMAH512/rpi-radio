@@ -349,7 +349,19 @@ def test_pending_cleared_after_first_track_arrives(cfg, fake_ssh):
     assert wavestate.is_pending(cfg) is False
 
 
-# --- волна: порядок манифеста, курсор, пропуск, «едет» ---------------------
+def test_pending_cleared_when_new_wave_arrives_without_adds(cfg, fake_ssh):
+    """Волна пришла, но очередь уже полна — флаг снимаем всё равно (не висим до TTL)."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 3
+    fake_ssh.sftp.files = {"playlist.txt": "A Title\nB Title\n".encode("utf-8")}
+    wavestate.set_pending(cfg, True, ttl=300)
+    mpd = FakeMPD(queue=["x.ogg", "y.ogg", "z.ogg"])
+
+    MusicFetcher(cfg, mpd).tick()
+
+    assert _added(mpd) == []
+    assert wavestate.is_pending(cfg) is False
+
 
 def test_takes_server_files_in_manifest_order(cfg, fake_ssh):
     """Файлы с сервера берём в порядке манифеста, а не по алфавиту."""

@@ -3,8 +3,9 @@
 Здесь два независимых блока, живущие в одном JSON ``wave_state.json``:
 
 - **флаг «грузится волна»** (``pending``) — для UI: список наполняется, показываем
-  «Загружаю волну…». Ставится при отправке ``request.txt``, снимается, когда в
-  список пришёл первый трек (или по TTL);
+  «Загружаю волну…». Ставится при отправке ``request.txt``, снимается, когда волна
+  пришла (приехал новый манифест или ``request.txt`` уже скушан) либо в список
+  добавился трек (или по TTL);
 - **курсор волны** — какое место в манифесте сервера (``titles``/``cursor``) мы уже
   забрали. Нужен, потому что проигранные треки уходят из очереди (MPD ``consume``),
   и по одной очереди нельзя понять, что из волны уже взято. При смене содержимого
@@ -100,25 +101,29 @@ def wave(cfg: Config) -> tuple[str, list[str], int, float | None]:
     return str(data.get("sig") or ""), titles, cursor, stall
 
 
-def set_wave(cfg: Config, sig: str, titles: list[str]) -> None:
+def set_wave(cfg: Config, sig: str, titles: list[str]) -> bool:
     """Зафиксировать манифест волны.
 
     Если содержимое (``sig``) изменилось — это новая волна: курсор и отметка
     «застряли» сбрасываются. Пустой ``titles`` игнорируем (манифест мог быть
     временно удалён другим клиентом) — текущую волну не стираем.
+
+    Возвращает ``True``, если это действительно новая волна (манифест изменился) —
+    по этому признаку снимается флаг «грузится волна».
     """
     titles = [str(t) for t in titles if str(t).strip()]
     if not titles:
-        return
+        return False
     with _LOCK:
         data = _load(cfg)
         if str(data.get("sig") or "") == sig:
-            return
+            return False
         data["sig"] = sig
         data["titles"] = titles
         data["cursor"] = 0
         data.pop("stall_since", None)
         _save(cfg, data)
+        return True
 
 
 def advance(cfg: Config, n: int = 1) -> None:

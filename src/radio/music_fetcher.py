@@ -61,9 +61,12 @@ class MusicFetcher:
             self._sync_known(srv)
             available = [n for n in srv.list_files() if n.lower().endswith(AUDIO_EXT)]
             sig, titles = self._read_manifest(srv)
-            wavestate.set_wave(self._cfg, sig, titles)
+            new_wave = wavestate.set_wave(self._cfg, sig, titles)
             added = self._replenish(srv, available)
-        if added:
+            # Запрос сервер уже скушал (нет request.txt) — значит волна сформирована.
+            request_gone = bool(titles) and not srv.exists(self._cfg.music_server.request_name)
+        if added or new_wave or request_gone:
+            # Волна пришла или в список добавился трек — загрузка окончена.
             wavestate.set_pending(self._cfg, False)
         self.enforce_cap()
 

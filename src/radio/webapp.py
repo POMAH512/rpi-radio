@@ -24,7 +24,7 @@ from contextlib import contextmanager
 
 from flask import Flask, jsonify, render_template, request
 
-from . import announcements, queue_ops, stations as stations_mod, titles, wavestate
+from . import announcements, autoplay, queue_ops, stations as stations_mod, titles, wavestate
 from .config import Config
 from .mpd import MPDClient, MPDError
 from .server_client import MusicServer
@@ -293,6 +293,8 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                     queue_ops.play_local_now(client, files[index])
                 else:
                     return jsonify({"ok": False, "error": "Не указан источник"}), 400
+            # Пользователь сам включил воспроизведение — снимаем «ручную паузу».
+            autoplay.set_user_paused(cfg, False)
             return jsonify({"ok": True})
         except (MPDError, OSError) as exc:
             logger.warning("play: %s", exc)
@@ -301,25 +303,31 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
     @app.post("/api/control")
     def api_control():
         action = str(_payload().get("action", ""))
+        paused = False
         try:
             with mpd() as client:
                 if action == "play":
                     client.play()
                 elif action == "pause":
                     client.pause(True)
+                    paused = True
                 elif action == "toggle":
                     if client.state() == "play":
                         client.pause(True)
+                        paused = True
                     else:
                         client.play()
                 elif action == "stop":
                     client.stop()
+                    paused = True
                 elif action == "next":
                     _switch_context(client, 1)
                 elif action == "prev":
                     _switch_context(client, -1)
                 else:
                     return jsonify({"ok": False, "error": f"Неизвестное действие: {action}"}), 400
+            # Ручной стоп/пауза запоминаем, чтобы автовозобновление не спорило.
+            autoplay.set_user_paused(cfg, paused)
             return jsonify({"ok": True})
         except (MPDError, OSError) as exc:
             return jsonify({"ok": False, "error": str(exc)}), 502

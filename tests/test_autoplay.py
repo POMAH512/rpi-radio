@@ -248,3 +248,43 @@ def test_requests_when_wave_exhausted(cfg):
     server = FakeServer()
     _autoplay(cfg, FakeMPD(), server).tick()
     assert server.requests == ["Band Song"]
+
+
+# --- автовозобновление (очередь не пуста, а плеер стоит) ------------------
+
+def test_resumes_when_stopped_with_local_tracks(cfg):
+    from radio import autoplay
+
+    autoplay.set_user_paused(cfg, False)
+    server = FakeServer()
+    mpd = FakeMPD(state="stop", song={}, queue=["a.ogg"], position=0)
+    _autoplay(cfg, mpd, server).tick()
+    assert ("play", 0) in mpd.calls
+
+
+def test_does_not_resume_after_user_stop(cfg):
+    from radio import autoplay
+
+    autoplay.set_user_paused(cfg, True)
+    mpd = FakeMPD(state="stop", song={}, queue=["a.ogg"], position=0)
+    _autoplay(cfg, mpd, FakeServer()).tick()
+    assert ("play", 0) not in mpd.calls
+
+
+def test_no_resume_when_queue_empty(cfg):
+    from radio import autoplay
+
+    cfg.autoplay.fallback_enabled = False  # изолируем: проверяем именно резюм
+    autoplay.set_user_paused(cfg, False)
+    mpd = FakeMPD(state="stop", song={}, queue=(), position=0)
+    _autoplay(cfg, mpd, FakeServer()).tick()
+    assert ("play", 0) not in mpd.calls
+
+
+def test_no_resume_while_playing(cfg):
+    from radio import autoplay
+
+    autoplay.set_user_paused(cfg, False)
+    mpd = FakeMPD(state="play", queue=["a.ogg"], position=0)
+    _autoplay(cfg, mpd, FakeServer()).tick()
+    assert ("play", 0) not in mpd.calls

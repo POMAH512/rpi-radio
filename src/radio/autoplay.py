@@ -34,6 +34,43 @@ _HTTP_PREFIXES = ("http://", "https://")
 _STATE_NAME = "autoplay_state.json"
 
 
+def _state_path(cfg: Config) -> str:
+    return os.path.join(cfg.paths.data, _STATE_NAME)
+
+
+def _read_state(cfg: Config) -> dict:
+    try:
+        with open(_state_path(cfg), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (FileNotFoundError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_state(cfg: Config, data: dict) -> None:
+    path = _state_path(cfg)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        log.debug("autoplay: не удалось сохранить состояние", exc_info=True)
+
+
+def set_user_paused(cfg: Config, paused: bool) -> None:
+    """Запомнить ручной стоп/паузу — автовозобновление не должно с ним спорить."""
+    data = _read_state(cfg)
+    data["user_paused"] = bool(paused)
+    _write_state(cfg, data)
+
+
+def is_user_paused(cfg: Config) -> bool:
+    """True, если пользователь сам остановил/поставил на паузу (ждём его «play»)."""
+    return bool(_read_state(cfg).get("user_paused"))
+
+
 class Autoplay:
     """Дозаказывает «похожее» и не даёт эфиру замолчать."""
 
@@ -60,8 +97,30 @@ class Autoplay:
     def tick(self) -> None:
         if not self._cfg.autoplay.enabled:
             return
+        self._maybe_resume()
         self._maybe_fallback()
         self._maybe_request()
+
+    # --- не оставляем тишину при непустой очереди -------------------------
+    def _maybe_resume(self) -> None:
+        """Если очередь не пуста, а плеер стоит — запустить первый трек.
+
+        Не срабатывает, если пользователь сам нажал «стоп»/«пауза»
+        (флаг ``user_paused``), иначе автоматика спорила бы с человеком.
+        """
+        cfg = self._cfg
+        if is_user_paused(cfg):
+            return
+        try:
+            with self._mpd_factory(cfg.mpd) as mpd:
+                if mpd.status().get("state") != "stop":
+                    return
+                if not queue_ops.local_files(mpd):
+                    return
+                if queue_ops.play_first_local(mpd):
+                    log.info("autoplay: плеер стоял, а очередь не пуста — возобновляю")
+        except (MPDError, OSError) as exc:
+            log.debug("autoplay: возобновление: MPD недоступен: %s", exc)
 
     # --- запрос продолжения ----------------------------------------------
     def _maybe_request(self) -> None:
@@ -180,29 +239,20 @@ class Autoplay:
 
     # --- состояние --------------------------------------------------------
     def _load_state(self) -> None:
-        try:
-            with open(self._state_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError):
-            log.debug("autoplay: не удалось прочитать состояние", exc_info=True)
-            return
+        data = _read_state(self._cfg)
         self._seed = data.get("seed") or None
         self._fallback_active = bool(data.get("fallback_active"))
         self._seeds = {str(k): float(v) for k, v in (data.get("seeds") or {}).items()}
 
     def _save_state(self) -> None:
-        data = {
-            "seed": self._seed,
-            "fallback_active": self._fallback_active,
-            "seeds": self._seeds,
-        }
-        try:
-            os.makedirs(os.path.dirname(self._state_path), exist_ok=True)
-            tmp = self._state_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False)
-            os.replace(tmp, self._state_path)
-        except OSError:
-            log.debug("autoplay: не удалось сохранить состояние", exc_info=True)
+        # Сохраняем поверх существующего файла: чужие поля (напр. user_paused)
+        # не затираем.
+        data = _read_state(self._cfg)
+        data.update(
+            {
+                "seed": self._seed,
+                "fallback_active": self._fallback_active,
+                "seeds": self._seeds,
+            }
+        )
+        _write_state(self._cfg, data)

@@ -349,6 +349,37 @@ def test_api_control_unknown_400(cfg):
     assert client.post("/api/control", json={"action": "boom"}).status_code == 400
 
 
+def test_api_control_stop_remembers_user_pause(cfg):
+    from radio import autoplay
+
+    client, _, _ = _client(cfg, FakeMPD())
+    assert client.post("/api/control", json={"action": "stop"}).get_json() == {"ok": True}
+    assert autoplay.is_user_paused(cfg) is True
+
+
+def test_api_control_play_clears_user_pause(cfg):
+    from radio import autoplay
+
+    autoplay.set_user_paused(cfg, True)
+    client, _, _ = _client(cfg, FakeMPD())
+    assert client.post("/api/control", json={"action": "play"}).get_json() == {"ok": True}
+    assert autoplay.is_user_paused(cfg) is False
+
+
+def test_api_play_clears_user_pause(cfg):
+    from radio import autoplay
+
+    autoplay.set_user_paused(cfg, True)
+    mpd = FakeMPD(
+        queue=[("file", "a.ogg")],
+        status={"state": "stop", "volume": "40", "playlistlength": "1", "song": "0"},
+    )
+    client, _, _ = _client(cfg, mpd)
+    assert client.post("/api/play", json={"source": "orders", "index": 0}).get_json()["ok"] is True
+    assert autoplay.is_user_paused(cfg) is False
+
+
+
 def test_api_volume_sets_and_validates(cfg):
     mpd = FakeMPD()
     client, _, _ = _client(cfg, mpd)

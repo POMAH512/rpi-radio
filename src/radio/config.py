@@ -47,6 +47,8 @@ class MusicServerConfig:
     remote_dir: str = "/home/user/youtubot/downloads/pi"
     request_name: str = "request.txt"
     playlist_name: str = "playlist.txt"
+    known_name: str = "known.txt"      # список имеющихся треков (дедуп на сервере)
+    push_known: bool = True            # выкладывать known.txt на сервер
     poll_interval: int = 30
     request_timeout: int = 180
     password: str = ""  # только для первичной установки ключа; обычно пусто

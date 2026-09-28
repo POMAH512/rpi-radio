@@ -291,3 +291,43 @@ def test_cap_keeps_favorites(cfg):
     assert (lib / "old.ogg").exists()
     assert not (lib / "mid.ogg").exists()
     assert (lib / "new.ogg").exists()
+
+
+# --- дедуп: known.txt на сервере -----------------------------------------
+
+def test_tick_pushes_known_list(cfg, fake_ssh):
+    """В known.txt уходят базовые имена треков библиотеки (без расширения)."""
+    cfg.music_server.remote_dir = "/remote"
+    lib = Path(cfg.paths.library)
+    (lib / "b.ogg").write_bytes(b"b")
+    (lib / "a.ogg").write_bytes(b"a")
+    fake_ssh.sftp.files = {"readme.txt": b"x"}  # медиа нет, но known всё равно выкладываем
+
+    MusicFetcher(cfg, FakeMPD()).tick()
+
+    assert fake_ssh.sftp.files["known.txt"] == b"a\nb"
+
+
+def test_known_not_rewritten_when_unchanged(cfg, fake_ssh):
+    cfg.music_server.remote_dir = "/remote"
+    Path(cfg.paths.library, "a.ogg").write_bytes(b"a")
+    fake_ssh.sftp.files = {}
+    fetcher = MusicFetcher(cfg, FakeMPD())
+
+    fetcher.tick()
+    assert fake_ssh.sftp.files["known.txt"] == b"a"
+
+    fake_ssh.sftp.files["known.txt"] = b"sentinel"
+    fetcher.tick()  # список не менялся — повторно не пишем
+    assert fake_ssh.sftp.files["known.txt"] == b"sentinel"
+
+
+def test_known_push_can_be_disabled(cfg, fake_ssh):
+    cfg.music_server.remote_dir = "/remote"
+    cfg.music_server.push_known = False
+    Path(cfg.paths.library, "a.ogg").write_bytes(b"a")
+    fake_ssh.sftp.files = {}
+
+    MusicFetcher(cfg, FakeMPD()).tick()
+
+    assert "known.txt" not in fake_ssh.sftp.files

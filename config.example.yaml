@@ -30,6 +30,8 @@ music_server:
   remote_dir: /home/user/youtubot/downloads/pi
   request_name: request.txt
   playlist_name: playlist.txt
+  known_name: known.txt        # список треков библиотеки (сервер пропускает их при заказе)
+  push_known: true             # выкладывать known.txt на сервер (дедуп, меньше yt-dlp)
   poll_interval: 30          # сек между проверками папки сервера
   request_timeout: 180       # сек ожидания playlist.txt после request.txt
 

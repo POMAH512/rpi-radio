@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import time
@@ -38,11 +39,14 @@ class MusicFetcher:
         self._mpd = mpd
         self._stop = False
         self._queue = QueueKeeper(cfg)
+        self._known_sig: str | None = None
 
     # --- одна итерация ----------------------------------------------------
     def tick(self) -> None:
         """Одна попытка забрать появившиеся на сервере медиафайлы."""
         with MusicServer(self._cfg) as srv:
+            # Держим на сервере список уже имеющихся треков (дедуп до скачивания).
+            self._sync_known(srv)
             wanted = self._select_files(srv.list_files())
             if not wanted:
                 return  # забирать нечего — выходим, ничего не трогая
@@ -105,6 +109,38 @@ class MusicFetcher:
             if cover in names and cover not in result:
                 result.append(cover)
         return result
+
+    # --- дедуп: known.txt на сервере --------------------------------------
+    def _library_names(self) -> list[str]:
+        """Базовые имена (без расширения) всех ``.ogg`` библиотеки, отсортированы."""
+        library = self._cfg.paths.library
+        if not os.path.isdir(library):
+            return []
+        return sorted(
+            os.path.splitext(name)[0]
+            for name in os.listdir(library)
+            if name.lower().endswith(AUDIO_EXT)
+            and os.path.isfile(os.path.join(library, name))
+        )
+
+    def _sync_known(self, srv: MusicServer) -> None:
+        """Выложить на сервер ``known.txt`` — список уже имеющихся треков.
+
+        Содержимое — базовые имена без расширения, по одному на строку. Сервер
+        (после патча) пропускает такие треки при подборе, экономя yt-dlp.
+        Пишем только при изменении (сравниваем хэш).
+        """
+        if not self._cfg.music_server.push_known:
+            return
+        text = "\n".join(self._library_names())
+        sig = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if sig == self._known_sig:
+            return
+        try:
+            srv.put_text(self._cfg.music_server.known_name, text)
+            self._known_sig = sig
+        except Exception:  # noqa: BLE001 — не ломаем забор музыки из-за служебного файла
+            log.exception("music fetch: не удалось выложить known.txt")
 
     # --- плейлист заказов (очередь) --------------------------------------
     def _orders_files(self) -> list[str]:

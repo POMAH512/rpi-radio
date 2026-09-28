@@ -153,6 +153,22 @@ class MusicServer:
             fh.close()
         log.info("music server: request file created: %s", remote)
 
+    def put_text(self, name: str, text: str) -> None:
+        """Записать произвольный текстовый файл ``name`` в обменную папку.
+
+        Используется для служебных файлов (например ``known.txt`` — список уже
+        имеющихся треков, чтобы сервер не качал их повторно).
+        """
+        sftp = self._require_sftp()
+        remote = self._remote(name)
+        payload = (text or "").encode("utf-8")
+        fh = sftp.open(remote, "wb")
+        try:
+            fh.write(payload)
+        finally:
+            fh.close()
+        log.info("music server: text file written: %s (%d bytes)", remote, len(payload))
+
     def exists(self, name: str) -> bool:
         """Есть ли файл ``name`` в обменной папке на сервере."""
         sftp = self._require_sftp()

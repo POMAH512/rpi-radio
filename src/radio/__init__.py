@@ -8,6 +8,7 @@
 __all__ = [
     "config",
     "mpd",
+    "playqueue",
     "server_client",
     "music_fetcher",
     "autoplay",

@@ -24,6 +24,7 @@ from .autoplay import Autoplay
 from .config import Config
 from .mpd import MPDClient, MPDError
 from .music_fetcher import MusicFetcher
+from .playqueue import QueueKeeper
 from .schedule import due_items, parse_schedule
 
 log = logging.getLogger("radio.service")
@@ -45,6 +46,7 @@ class RadioService:
         specs = [
             ("fetcher", self._run_fetcher),
             ("autoplay", self._run_autoplay),
+            ("queue", self._run_queue),
             ("scheduler", self._run_scheduler),
             ("jingles", self._run_jingles),
             ("webapp", self._run_webapp),
@@ -93,6 +95,10 @@ class RadioService:
             except Exception:  # noqa: BLE001
                 log.exception("Ошибка автопродления")
             self._stop.wait(AUTOPLAY_INTERVAL)
+
+    def _run_queue(self) -> None:
+        """Убирать проигранные треки из очереди «Заказы (с сервера)»."""
+        QueueKeeper(self.cfg).run_forever()
 
     def _run_scheduler(self) -> None:
         mpd = MPDClient(self.cfg.mpd).connect()

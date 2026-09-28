@@ -200,14 +200,15 @@ def test_tick_collects_ogg_and_paired_jpg(cfg, fake_ssh):
 
     orders = cfg.mpd.orders_playlist
     assert ("update", "") in mpd.calls
-    assert ("clear", orders) in mpd.calls
     assert ("add", orders, "track1.ogg") in mpd.calls
     assert ("add", orders, "track1.jpg") not in mpd.calls
+    # очередь НЕ пересобирается из библиотеки (архив — отдельно)
+    assert ("clear", orders) not in mpd.calls
     # request.txt наш фетчер не создаёт
     assert "request.txt" not in fake_ssh.sftp.files
 
 
-def test_tick_rebuilds_playlist_from_whole_library(cfg, fake_ssh):
+def test_tick_appends_only_fetched_to_queue(cfg, fake_ssh):
     cfg.music_server.remote_dir = "/remote"
     lib = Path(cfg.paths.library)
     (lib / "already.ogg").write_bytes(b"old")
@@ -217,13 +218,13 @@ def test_tick_rebuilds_playlist_from_whole_library(cfg, fake_ssh):
     MusicFetcher(cfg, mpd).tick()
 
     orders = cfg.mpd.orders_playlist
-    assert ("clear", orders) in mpd.calls
     added = [c for c in mpd.calls if c[0] == "add" and c[1] == orders]
-    assert added == [("add", orders, "already.ogg"), ("add", orders, "fresh.ogg")]
+    # в очередь «Заказы» попадает ТОЛЬКО свежий трек; архив не воскрешаем
+    assert added == [("add", orders, "fresh.ogg")]
 
 
 def test_tick_tolerates_missing_playlist(cfg, fake_ssh):
-    """Первый запуск: плейлиста ещё нет — playlistclear падает, но заказ кладём."""
+    """Первый запуск: плейлиста ещё нет — просто создаём его добавлением."""
     cfg.music_server.remote_dir = "/remote"
     fake_ssh.sftp.files = {"fresh.ogg": b"new"}
 
@@ -231,7 +232,6 @@ def test_tick_tolerates_missing_playlist(cfg, fake_ssh):
     MusicFetcher(cfg, mpd).tick()
 
     orders = cfg.mpd.orders_playlist
-    assert ("clear", orders) in mpd.calls
     assert ("add", orders, "fresh.ogg") in mpd.calls
 
 

@@ -75,6 +75,7 @@
   function switchTab(tab) {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".tab-content").forEach((s) => s.classList.toggle("active", s.id === `tab-content-${tab}`));
+    closeAllSwipedRows();
     if (tab === "orders") loadOrders();
     if (tab === "library") loadLibrary();
   }
@@ -188,6 +189,9 @@
       btn.dataset.title = item.title || "";
       btn.dataset.id = item.id || "";
 
+      const isLibrary = (source === "library");
+      const isOrders = (source === "orders");
+
       if (selectable) {
         const on = state.library.selected.has(item.id);
         if (on) btn.classList.add("selected");
@@ -212,10 +216,207 @@
       dur.textContent = formatDuration(item.duration);
 
       btn.append(body, dur);
-      btn.addEventListener("click", () => {
-        if (selectable) toggleLibrarySelection(item.id, btn);
-        else playTrack(source, index, item);
+
+      if (isLibrary && !selectable) {
+        li.className = "track-wrapper";
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "swipe-delete-btn";
+        delBtn.textContent = "Удалить";
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteSingleTrack(item.id);
+        });
+        li.appendChild(delBtn);
+      } else if (isOrders && item.removable !== false) {
+        li.className = "track-wrapper";
+        const remBtn = document.createElement("button");
+        remBtn.type = "button";
+        remBtn.className = "swipe-remove-btn";
+        remBtn.textContent = "Убрать";
+        remBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeSingleOrder(item.id);
+        });
+        li.appendChild(remBtn);
+      } else if (isOrders && item.removable === false) {
+        li.className = "track-wrapper";
+      }
+
+      let pressTimer = null;
+      let isLongPress = false;
+      let pointerStartX = 0;
+      let pointerStartY = 0;
+      let isDragging = false;
+      let isSwiping = false;
+      let swipeDistance = 0;
+      let toastShown = false;
+
+      if (isLibrary || isOrders) {
+        li.className = "track-wrapper";
+
+        btn.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          
+          pointerStartX = e.clientX;
+          pointerStartY = e.clientY;
+          isDragging = true;
+          isSwiping = false;
+          swipeDistance = 0;
+          toastShown = false;
+          
+          btn.setPointerCapture(e.pointerId);
+
+          if (isLibrary && !state.library.selectMode) {
+            isLongPress = false;
+            btn.classList.add("holding");
+            pressTimer = setTimeout(() => {
+              isLongPress = true;
+              btn.classList.remove("holding");
+              
+              if (navigator.vibrate) navigator.vibrate(50);
+              
+              setLibrarySelectMode(true);
+              toggleLibrarySelection(item.id, btn);
+            }, 500);
+          }
+        });
+
+        btn.addEventListener("pointermove", (e) => {
+          if (!isDragging) return;
+
+          const dx = e.clientX - pointerStartX;
+          const dy = e.clientY - pointerStartY;
+
+          if (!isSwiping && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+            isSwiping = true;
+            if (pressTimer) {
+              clearTimeout(pressTimer);
+              pressTimer = null;
+              btn.classList.remove("holding");
+            }
+          }
+
+          if (isSwiping) {
+            if (isOrders && item.removable === false) {
+              if (!toastShown && dx > 10) {
+                toast("Нельзя: это буфер для подкачки", "info");
+                toastShown = true;
+              }
+              isDragging = false;
+              isSwiping = false;
+              btn.style.transition = "";
+              btn.style.transform = "";
+              btn.releasePointerCapture(e.pointerId);
+              return;
+            }
+
+            const activeMode = isLibrary ? !state.library.selectMode : true;
+            if (activeMode) {
+              swipeDistance = dx;
+              if (dx > 0) {
+                const translateVal = Math.min(dx, 100);
+                btn.style.transition = "none";
+                btn.style.transform = `translateX(${translateVal}px)`;
+              } else if (dx < 0 && btn.classList.contains("swiped")) {
+                const translateVal = Math.max(80 + dx, 0);
+                btn.style.transition = "none";
+                btn.style.transform = `translateX(${translateVal}px)`;
+              }
+            }
+          }
+          
+          if (pressTimer && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+            clearTimeout(pressTimer);
+            pressTimer = null;
+            btn.classList.remove("holding");
+          }
+        });
+
+        btn.addEventListener("pointerup", (e) => {
+          if (!isDragging) return;
+          isDragging = false;
+          
+          btn.releasePointerCapture(e.pointerId);
+          btn.style.transition = "";
+
+          if (pressTimer) {
+            clearTimeout(pressTimer);
+            pressTimer = null;
+          }
+          btn.classList.remove("holding");
+
+          const activeMode = isLibrary ? !state.library.selectMode : true;
+          if (isSwiping && activeMode) {
+            if (swipeDistance > 35) {
+              closeAllSwipedRows();
+              btn.classList.add("swiped");
+              btn.style.transform = "translateX(80px)";
+            } else if (swipeDistance < -20) {
+              btn.classList.remove("swiped");
+              btn.style.transform = "";
+            } else {
+              if (btn.classList.contains("swiped")) {
+                btn.style.transform = "translateX(80px)";
+              } else {
+                btn.style.transform = "";
+              }
+            }
+            setTimeout(() => { isSwiping = false; }, 50);
+          }
+        });
+
+        btn.addEventListener("pointercancel", (e) => {
+          if (pressTimer) {
+            clearTimeout(pressTimer);
+            pressTimer = null;
+          }
+          btn.classList.remove("holding");
+          btn.style.transition = "";
+          if (btn.classList.contains("swiped")) {
+            btn.style.transform = "translateX(80px)";
+          } else {
+            btn.style.transform = "";
+          }
+          isDragging = false;
+          isSwiping = false;
+        });
+      }
+
+      btn.addEventListener("click", (e) => {
+        if (source === "library" && isLongPress) {
+          isLongPress = false;
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+
+        if ((isLibrary || isOrders) && isSwiping) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+
+        if (selectable) {
+          toggleLibrarySelection(item.id, btn);
+        } else {
+          if ((isLibrary || isOrders) && btn.classList.contains("swiped")) {
+            closeAllSwipedRows();
+            e.preventDefault();
+            e.stopPropagation();
+          } else {
+            const anySwiped = document.querySelector(".track-item.swiped");
+            if (anySwiped) {
+              closeAllSwipedRows();
+              e.preventDefault();
+              e.stopPropagation();
+            } else {
+              playTrack(source, index, item);
+            }
+          }
+        }
       });
+
       li.appendChild(btn);
       listEl.appendChild(li);
     });
@@ -232,6 +433,7 @@
   }
 
   async function loadOrders() {
+    closeAllSwipedRows();
     const loader = $("orders-loading");
     const empty = $("orders-empty");
     const wrap = $("orders-list-container");
@@ -256,6 +458,7 @@
   }
 
   async function loadLibrary() {
+    closeAllSwipedRows();
     const loader = $("library-loading");
     const empty = $("library-empty");
     const wrap = $("library-list-container");
@@ -296,6 +499,7 @@
   }
 
   function setLibrarySelectMode(on) {
+    closeAllSwipedRows();
     state.library.selectMode = on;
     state.library.selected.clear();
     $("btn-library-select").textContent = on ? "Отмена" : "Выбрать";
@@ -350,6 +554,37 @@
       toast("Не удалось удалить треки", "error");
       updateLibraryActions();
     }
+  }
+
+  async function deleteSingleTrack(id) {
+    if (!window.confirm("Удалить выбранный трек? Это необратимо.")) return;
+
+    try {
+      const res = await apiPost("/api/library/delete", { items: [id] });
+      toast(`Удалено: ${res.deleted != null ? res.deleted : 1}`, "success");
+      loadLibrary();
+    } catch (_e) {
+      toast("Не удалось удалить трек", "error");
+    }
+  }
+
+  async function removeSingleOrder(id) {
+    if (!window.confirm("Убрать трек из очереди? Файл останется в Библиотеке.")) return;
+
+    try {
+      const res = await apiPost("/api/orders/remove", { items: [id] });
+      toast("Убрано", "success");
+      loadOrders();
+    } catch (_e) {
+      toast("Не удалось убрать трек", "error");
+    }
+  }
+
+  function closeAllSwipedRows() {
+    document.querySelectorAll(".track-item.swiped").forEach((btn) => {
+      btn.classList.remove("swiped");
+      btn.style.transform = "";
+    });
   }
 
   function initLibraryToolbar() {

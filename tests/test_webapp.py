@@ -6,11 +6,12 @@ import radio.webapp as webapp
 
 
 class FakeMPD:
-    def __init__(self, *, status=None, song=None, lsinfo=None, playlist=None, fail=False):
+    def __init__(self, *, status=None, song=None, lsinfo=None, playlist=None, queue=None, fail=False):
         self._status = status or {"state": "stop", "volume": "0", "playlistlength": "0", "song": "-1"}
         self._song = song or {}
         self._lsinfo = lsinfo or []
         self._playlist = playlist or []
+        self._queue = queue or []
         self.fail = fail
         self.calls: list = []
 
@@ -32,6 +33,14 @@ class FakeMPD:
 
                 raise MPDError("ACK [50@0] No such playlist")
             return self._playlist
+        if name == "listplaylist":
+            if not self._playlist:
+                from radio.mpd import MPDError
+
+                raise MPDError("ACK [50@0] No such playlist")
+            return [(k, v) for k, v in self._playlist if k == "file"]
+        if name == "playlistinfo":
+            return self._queue
         return []
 
     def status(self):
@@ -67,6 +76,9 @@ class FakeMPD:
     def add(self, uri):
         self.calls.append(("add", uri))
 
+    def delete(self, pos):
+        self.calls.append(("delete", pos))
+
     def playlist_load(self, name):
         self.calls.append(("load", name))
 
@@ -79,6 +91,18 @@ class FakeMPD:
 
     def playlist_add(self, name, uri):
         self.calls.append(("playlistadd", name, uri))
+
+    def playlist_delete(self, name, pos):
+        self.calls.append(("playlistdelete", name, pos))
+        files = [v for k, v in self._playlist if k == "file"]
+        if 0 <= pos < len(files):
+            target = files[pos]
+            self._playlist = [
+                (k, v) for (k, v) in self._playlist if not (k == "file" and v == target)
+            ]
+
+    def playlist_move(self, name, from_pos, to_pos):
+        self.calls.append(("playlistmove", name, from_pos, to_pos))
 
     def update(self, path=""):
         self.calls.append(("update", path))
@@ -182,7 +206,44 @@ def test_api_orders_lists_items(cfg):
     mpd = FakeMPD(playlist=[("file", "x.ogg"), ("Title", "X")])
     client, _, _ = _client(cfg, mpd)
     items = client.get("/api/orders").get_json()["items"]
-    assert items == [{"id": "x.ogg", "title": "X", "subtitle": "", "duration": 0}]
+    assert items == [
+        {"id": "x.ogg", "title": "X", "subtitle": "", "duration": 0, "removable": False}
+    ]
+
+
+def test_api_orders_marks_protected_tail(cfg):
+    playlist = [("file", f"{c}.ogg") for c in "abcd"]
+    client, _, _ = _client(cfg, FakeMPD(playlist=playlist))
+    items = client.get("/api/orders").get_json()["items"]
+    # последние min_remaining(2) — буфер подкачки, убирать нельзя
+    assert [i["removable"] for i in items] == [True, True, False, False]
+
+
+def test_api_orders_remove_first(cfg):
+    playlist = [("file", f"{c}.ogg") for c in "abcd"]
+    mpd = FakeMPD(playlist=playlist)
+    client, _, _ = _client(cfg, mpd)
+    resp = client.post("/api/orders/remove", json={"items": ["a.ogg"]})
+    assert resp.get_json() == {"ok": True, "removed": 1}
+    assert ("playlistdelete", cfg.mpd.orders_playlist, 0) in mpd.calls
+
+
+def test_api_orders_remove_protected_is_400(cfg):
+    playlist = [("file", f"{c}.ogg") for c in "abcd"]
+    client, _, _ = _client(cfg, FakeMPD(playlist=playlist))
+    resp = client.post("/api/orders/remove", json={"items": ["d.ogg"]})
+    assert resp.status_code == 400
+    assert resp.get_json()["ok"] is False
+
+
+def test_api_play_orders_moves_tapped_to_front(cfg):
+    playlist = [("file", f"{c}.ogg") for c in "abcd"]
+    mpd = FakeMPD(playlist=playlist)
+    client, _, _ = _client(cfg, mpd)
+    resp = client.post("/api/play", json={"source": "orders", "index": 2})
+    assert resp.get_json() == {"ok": True}
+    assert ("playlistmove", cfg.mpd.orders_playlist, 2, 0) in mpd.calls
+    assert ("play", 0) in mpd.calls
 
 
 def test_api_play_station(cfg):

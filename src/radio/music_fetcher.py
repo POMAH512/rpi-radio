@@ -21,6 +21,7 @@ import time
 
 from .config import Config
 from .mpd import MPDClient, MPDError
+from .playqueue import QueueKeeper
 from .server_client import MusicServer
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class MusicFetcher:
         self._cfg = cfg
         self._mpd = mpd
         self._stop = False
+        self._queue = QueueKeeper(cfg)
 
     # --- одна итерация ----------------------------------------------------
     def tick(self) -> None:
@@ -64,11 +66,10 @@ class MusicFetcher:
             for name in fetched:
                 srv.delete(name)
 
-        # Сначала держим cap, затем пересобираем плейлист — иначе cap удалит
-        # файлы и оставит висячие записи в плейлисте.
+        # Сначала держим cap, затем дописываем свежее в очередь заказов.
         self.enforce_cap()
-        self._rebuild_playlist()
-        # Дописать свежие треки в конец ЖИВОЙ очереди (для автопродления).
+        self._enqueue_orders(fetched)
+        # И в конец ЖИВОЙ очереди MPD (чтобы автопродление играло без паузы).
         self._append_to_queue(fetched)
 
     def run_forever(self) -> None:
@@ -105,26 +106,34 @@ class MusicFetcher:
                 result.append(cover)
         return result
 
-    # --- плейлист заказов -------------------------------------------------
-    def _rebuild_playlist(self) -> None:
-        """Пересобрать ``orders_playlist`` из всех ``.ogg`` библиотеки."""
-        library = self._cfg.paths.library
-        tracks: list[str] = []
-        if os.path.isdir(library):
-            tracks = sorted(
-                n
-                for n in os.listdir(library)
-                if n.lower().endswith(AUDIO_EXT)
-                and os.path.isfile(os.path.join(library, n))
-            )
-        orders = self._cfg.mpd.orders_playlist
+    # --- плейлист заказов (очередь) --------------------------------------
+    def _orders_files(self) -> list[str]:
+        """Содержимое плейлиста заказов (порядок = порядок очереди)."""
         try:
-            self._mpd.playlist_clear(orders)
+            rows = self._mpd.command("listplaylist", self._cfg.mpd.orders_playlist)
         except MPDError:
-            # Плейлиста ещё нет (первый запуск) — MPD ответит «No such playlist».
-            log.debug("music fetch: playlist %s not present yet", orders)
-        for name in tracks:
-            self._mpd.playlist_add(orders, name)
+            return []
+        return [v for k, v in rows if k == "file"]
+
+    def _enqueue_orders(self, names: list[str]) -> None:
+        """Дописать свежие треки в конец очереди «Заказы (с сервера)».
+
+        Очередь — это то, что ещё не играло (архив живёт в «Библиотеке»),
+        поэтому пересборку из всей библиотеки НЕ делаем.
+        """
+        audio = [n for n in names if n.lower().endswith(AUDIO_EXT)]
+        if not audio:
+            return
+        orders = self._cfg.mpd.orders_playlist
+        existing = set(self._orders_files())
+        for name in audio:
+            if name in existing:
+                continue
+            try:
+                self._mpd.playlist_add(orders, name)
+                existing.add(name)
+            except MPDError as exc:
+                log.debug("music fetch: playlistadd %s: %s", name, exc)
 
     # --- живая очередь ----------------------------------------------------
     def _append_to_queue(self, names: list[str]) -> None:
@@ -182,6 +191,7 @@ class MusicFetcher:
                 continue
             os.remove(path)
             self._remove_cover(library, name)
+            self._queue.remove_from_orders(self._mpd, name)
             overflow -= 1
             log.info("music fetch: removed old track %s", name)
 

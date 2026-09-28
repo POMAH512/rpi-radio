@@ -185,6 +185,18 @@ class MPDClient:
     def playlist_add(self, name: str, uri: str) -> None:
         self.command_ok("playlistadd", name, uri)
 
+    def playlist_delete(self, name: str, pos: int) -> None:
+        """Удалить позицию ``pos`` из сохранённого плейлиста ``name``."""
+        self.command_ok("playlistdelete", name, str(int(pos)))
+
+    def delete(self, pos: int) -> None:
+        """Удалить позицию ``pos`` из ТЕКУЩЕЙ очереди воспроизведения."""
+        self.command_ok("delete", str(int(pos)))
+
+    def playlist_move(self, name: str, from_pos: int, to_pos: int) -> None:
+        """Переставить позицию в сохранённом плейлисте ``name``."""
+        self.command_ok("playlistmove", name, str(int(from_pos)), str(int(to_pos)))
+
     def playlist_save(self, name: str) -> None:
         self.command_ok("save", name)
 

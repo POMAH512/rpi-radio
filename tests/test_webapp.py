@@ -27,6 +27,8 @@ class FakeMPD:
         self.calls.append((name,) + tuple(args))
         if name == "lsinfo":
             return self._lsinfo
+        if name == "playlistinfo":
+            return self._queue
         if name == "listplaylistinfo":
             if not self._playlist:
                 from radio.mpd import MPDError
@@ -350,3 +352,26 @@ def test_api_library_delete_stops_current(cfg):
     client, _, _ = _client(cfg, mpd)
     assert client.post("/api/library/delete", json={"items": ["a.ogg"]}).get_json()["deleted"] == 1
     assert "stop" in mpd.calls
+
+
+def test_api_library_delete_purges_live_queue(cfg):
+    from pathlib import Path
+
+    lib = Path(cfg.paths.library)
+    (lib / "a.ogg").write_bytes(b"a")
+    (lib / "b.ogg").write_bytes(b"b")
+    mpd = FakeMPD(
+        song={"file": "a.ogg"},
+        lsinfo=[("file", "a.ogg"), ("file", "b.ogg")],
+        queue=[
+            ("file", "a.ogg"), ("Pos", "0"), ("Id", "10"),
+            ("file", "b.ogg"), ("Pos", "2"), ("Id", "11"),
+        ],
+    )
+    client, _, _ = _client(cfg, mpd)
+    resp = client.post("/api/library/delete", json={"items": ["a.ogg", "b.ogg"]})
+    assert resp.get_json() == {"ok": True, "deleted": 2}
+    assert "stop" in mpd.calls
+    dels = [c for c in mpd.calls if isinstance(c, tuple) and c[0] == "delete"]
+    # с конца, чтобы удаление не сдвигало позиции ещё не обработанных
+    assert dels == [("delete", 2), ("delete", 0)]

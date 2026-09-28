@@ -107,6 +107,39 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         for name in names:
             keeper.remove_from_orders(client, name)
 
+    def _purge_from_live_queue(client: MPDClient, names: list[str]) -> None:
+        """Убрать удалённые треки из ТЕКУЩЕЙ очереди MPD (если там остались).
+
+        Вызывается после ``stop()``, поэтому можно смело убирать и позицию
+        удалённого играющего трека — висячих ссылок остаться не должно.
+        """
+        wanted = {n for n in names if n}
+        if not wanted:
+            return
+        try:
+            rows = client.command("playlistinfo")
+        except (MPDError, OSError):
+            return
+        songs: list[dict] = []
+        cur: dict | None = None
+        for k, v in rows:
+            if k == "file":
+                cur = {"file": v}
+                songs.append(cur)
+            elif cur is not None:
+                cur[k] = v
+        positions = [
+            int(s["Pos"])
+            for s in songs
+            if s.get("file") in wanted and s.get("Pos") is not None
+        ]
+        # с конца — чтобы удаление не сдвигало позиции ещё не обработанных
+        for pos in sorted(positions, reverse=True):
+            try:
+                client.delete(pos)
+            except MPDError as exc:
+                logger.debug("library delete: не удалось убрать позицию %s: %s", pos, exc)
+
     def _orders_files(client: MPDClient) -> list[str]:
         """Файлы очереди «Заказы (с сервера)» в порядке проигрывания."""
         try:
@@ -368,6 +401,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 client.update("")
                 client.wait_update()
                 _drop_from_orders(client, deleted)
+                _purge_from_live_queue(client, deleted)
         except (MPDError, OSError) as exc:
             logger.warning("library delete: MPD не обновился: %s", exc)
             return jsonify({"ok": True, "deleted": len(deleted)})

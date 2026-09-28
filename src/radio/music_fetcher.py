@@ -68,6 +68,8 @@ class MusicFetcher:
         # файлы и оставит висячие записи в плейлисте.
         self.enforce_cap()
         self._rebuild_playlist()
+        # Дописать свежие треки в конец ЖИВОЙ очереди (для автопродления).
+        self._append_to_queue(fetched)
 
     def run_forever(self) -> None:
         """Бесконечно крутить :meth:`tick` с паузой ``poll_interval``."""
@@ -123,6 +125,32 @@ class MusicFetcher:
             log.debug("music fetch: playlist %s not present yet", orders)
         for name in tracks:
             self._mpd.playlist_add(orders, name)
+
+    # --- живая очередь ----------------------------------------------------
+    def _append_to_queue(self, names: list[str]) -> None:
+        """Дописать новые треки в конец ТЕКУЩЕЙ очереди MPD.
+
+        Очередь MPD статична, поэтому для автопродления свежие треки надо
+        добавлять в неё явно. Трогаем очередь только если сейчас играет
+        локальный трек (а не поток/радио).
+        """
+        audio = [n for n in names if n.lower().endswith(AUDIO_EXT)]
+        if not audio:
+            return
+        try:
+            current = self._mpd.currentsong().get("file", "")
+        except MPDError:
+            return
+        if not current or current.startswith(("http://", "https://")):
+            return
+        try:
+            in_queue = {v for k, v in self._mpd.command("playlistinfo") if k == "file"}
+        except MPDError:
+            in_queue = set()
+        for name in audio:
+            if name not in in_queue:
+                self._mpd.add(name)
+                in_queue.add(name)
 
     # --- cap --------------------------------------------------------------
     def enforce_cap(self) -> None:

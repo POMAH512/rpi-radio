@@ -2,6 +2,7 @@
 
 Потоки:
 - fetcher   — `MusicFetcher.run_forever` (забор заказов с сервера, cap библиотеки);
+- autoplay  — `Autoplay.tick` (дозаказ «похожего», когда очередь подходит к концу);
 - scheduler — расписание `schedule.txt` (файл / погода / праздники) с cooldown;
 - jingles   — MPD `idle`: джингл при смене станции и при изменении громкости;
 - webapp    — Flask-форма заказа (LAN-only).
@@ -19,6 +20,7 @@ import time
 from datetime import datetime
 
 from . import announcements, holidays, jingles, tts, weather
+from .autoplay import Autoplay
 from .config import Config
 from .mpd import MPDClient, MPDError
 from .music_fetcher import MusicFetcher
@@ -27,6 +29,7 @@ from .schedule import due_items, parse_schedule
 log = logging.getLogger("radio.service")
 
 SCHEDULER_INTERVAL = 15.0  # как часто проверяем расписание, сек
+AUTOPLAY_INTERVAL = 20.0  # как часто проверяем, пора ли дозаказать похожее
 
 
 class RadioService:
@@ -41,6 +44,7 @@ class RadioService:
         log.info("Запуск сервиса радио")
         specs = [
             ("fetcher", self._run_fetcher),
+            ("autoplay", self._run_autoplay),
             ("scheduler", self._run_scheduler),
             ("jingles", self._run_jingles),
             ("webapp", self._run_webapp),
@@ -79,6 +83,16 @@ class RadioService:
             MusicFetcher(self.cfg, mpd).run_forever()
         finally:
             mpd.close()
+
+    def _run_autoplay(self) -> None:
+        """Периодически проверять, не пора ли дозаказать «похожее»."""
+        autoplay = Autoplay(self.cfg)
+        while not self._stop.is_set():
+            try:
+                autoplay.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("Ошибка автопродления")
+            self._stop.wait(AUTOPLAY_INTERVAL)
 
     def _run_scheduler(self) -> None:
         mpd = MPDClient(self.cfg.mpd).connect()

@@ -54,6 +54,15 @@ tts:
 schedule:
   cooldown_seconds: 61
 
+autoplay:
+  enabled: true               # «бесконечное радио»: сами заказываем похожее
+  min_remaining: 2            # запрашивать, когда в очереди осталось <= N треков
+  cooldown_seconds: 180       # не чаще одного автозапроса за N секунд
+  pending_seconds: 300        # пауза после запроса (сервер готовит пачку)
+  seed_cooldown_seconds: 1800 # не повторять один и тот же сид чаще, чем раз в N сек
+  fallback_enabled: true      # при пустой очереди играть станцию (без тишины)
+  fallback_station: hit-fm    # id станции из stations.py
+
 announcements:
   player: pw-play             # PipeWire-плеер для наложения поверх музыки
   volume: 100

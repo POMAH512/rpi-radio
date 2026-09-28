@@ -82,6 +82,23 @@ class ScheduleConfig:
 
 
 @dataclass
+class AutoplayConfig:
+    enabled: bool = True
+    #: Запрашивать новую пачку, когда в очереди осталось <= N треков.
+    min_remaining: int = 2
+    #: Не чаще одного автозапроса за N секунд.
+    cooldown_seconds: float = 180.0
+    #: Пауза после отправки запроса, пока сервер готовит пачку (сек).
+    pending_seconds: float = 300.0
+    #: Не повторять один и тот же сид чаще, чем раз в N секунд.
+    seed_cooldown_seconds: float = 1800.0
+    #: Если локальная очередь пуста — играть станцию, чтобы не было тишины.
+    fallback_enabled: bool = True
+    #: id станции из stations.py для этого фолбэка.
+    fallback_station: str = "hit-fm"
+
+
+@dataclass
 class AnnouncementsConfig:
     player: str = "pw-play"
     volume: int = 100
@@ -107,6 +124,7 @@ class Config:
     weather: WeatherConfig = field(default_factory=WeatherConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    autoplay: AutoplayConfig = field(default_factory=AutoplayConfig)
     announcements: AnnouncementsConfig = field(default_factory=AnnouncementsConfig)
     webapp: WebappConfig = field(default_factory=WebappConfig)
 
@@ -127,6 +145,7 @@ class Config:
             weather=_build(WeatherConfig, raw.get("weather")),
             tts=_build(TTSConfig, raw.get("tts")),
             schedule=_build(ScheduleConfig, raw.get("schedule")),
+            autoplay=_build(AutoplayConfig, raw.get("autoplay")),
             announcements=_build(AnnouncementsConfig, raw.get("announcements")),
             webapp=_build(WebappConfig, raw.get("webapp")),
         )

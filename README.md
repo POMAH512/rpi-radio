@@ -61,7 +61,7 @@ journalctl --user -u radio.service -f
 
 ```powershell
 cd D:\AI\rpi_audio\radio
-.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 84 passed
+.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 100 passed
 ```
 
 Модули — чистый Python, тестируются локально (сеть и MPD мокаются).

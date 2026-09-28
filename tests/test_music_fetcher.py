@@ -111,6 +111,34 @@ class FakeMPD:
     def playlist_add(self, name: str, uri: str) -> None:
         self.calls.append(("add", name, uri))
 
+    def currentsong(self) -> dict:
+        return {}
+
+    def command(self, name: str, *args) -> list:
+        self.calls.append((name,) + args)
+        return []
+
+    def add(self, uri: str) -> None:
+        self.calls.append(("queue_add", uri))
+
+
+class PlayingMPD(FakeMPD):
+    """MPD, у которого сейчас играет локальный трек (или поток)."""
+
+    def __init__(self, current: str = "playing.ogg", queue=()) -> None:
+        super().__init__()
+        self._current = current
+        self._queue = list(queue)
+
+    def currentsong(self) -> dict:
+        return {"file": self._current}
+
+    def command(self, name: str, *args) -> list:
+        self.calls.append((name,) + args)
+        if name == "playlistinfo":
+            return [("file", f) for f in self._queue]
+        return []
+
 
 class MissingPlaylistMPD(FakeMPD):
     """MPD, у которого плейлиста заказов ещё нет (первый запуск)."""
@@ -227,6 +255,22 @@ def test_cap_removes_oldest_ogg_and_its_cover(cfg):
     assert not (lib / "old.jpg").exists()  # парная обложка тоже удалена
     assert (lib / "mid.ogg").exists()
     assert (lib / "new.ogg").exists()
+
+
+def test_append_new_tracks_to_live_queue(cfg, fake_ssh):
+    cfg.music_server.remote_dir = "/remote"
+    fake_ssh.sftp.files = {"fresh.ogg": b"new"}
+    mpd = PlayingMPD(current="playing.ogg", queue=["playing.ogg"])
+    MusicFetcher(cfg, mpd).tick()
+    assert ("queue_add", "fresh.ogg") in mpd.calls
+
+
+def test_no_queue_append_for_radio(cfg, fake_ssh):
+    cfg.music_server.remote_dir = "/remote"
+    fake_ssh.sftp.files = {"fresh.ogg": b"new"}
+    mpd = PlayingMPD(current="http://stream.example/x", queue=[])
+    MusicFetcher(cfg, mpd).tick()
+    assert not any(c[0] == "queue_add" for c in mpd.calls)
 
 
 def test_cap_keeps_favorites(cfg):

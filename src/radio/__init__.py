@@ -10,6 +10,7 @@ __all__ = [
     "mpd",
     "server_client",
     "music_fetcher",
+    "autoplay",
     "tts",
     "weather",
     "holidays",

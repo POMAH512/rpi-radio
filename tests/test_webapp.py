@@ -557,6 +557,8 @@ def test_control_next_local_purges_stream_and_moves(cfg):
     client.post("/api/control", json={"action": "next"})
     assert ("delete", 2) in mpd.calls  # поток убран из очереди
     assert ("play", 1) in mpd.calls  # играет следующий локальный
+    assert ("delete", 0) in mpd.calls  # промотанный трек убран из списка
+    assert [s["file"] for s in mpd.queue] == ["b.ogg"]
     assert "next" not in mpd.calls  # сырой MPD next больше не зовём
 
 
@@ -580,6 +582,8 @@ def test_control_prev_local_moves_back(cfg):
     client, _, _ = _client(cfg, mpd)
     client.post("/api/control", json={"action": "prev"})
     assert ("play", 1) in mpd.calls
+    # «назад» ничего не удаляем: трек, с которого ушли, ещё предстоит проиграть
+    assert not any(isinstance(c, tuple) and c[0] == "delete" for c in mpd.calls)
 
 
 def test_now_local_nav_flags(cfg):

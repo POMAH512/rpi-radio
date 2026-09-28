@@ -207,6 +207,10 @@ def play_first_local(client: MPDClient) -> bool:
 def next_local(client: MPDClient) -> bool:
     """Следующий локальный трек списка (потоки вычищаются).
 
+    Трек, с которого ушли (промотанный), убираем из списка — как это делает
+    MPD ``consume`` при естественном переходе. Иначе промотанное «висит» в
+    начале списка и занимает место в очереди.
+
     ``False`` — если локальных дальше нет (кнопка «вперёд» должна быть неактивна).
     """
     purge_streams(client)
@@ -214,16 +218,32 @@ def next_local(client: MPDClient) -> bool:
     cur = _current_pos(client)
     if not entries or cur is None:
         return False
+    target: dict | None = None
     for entry in entries:
         pos = _pos(entry)
         if pos is not None and pos > cur:
+            target = entry
+            break
+    if target is None:
+        return False
+    target_pos = _pos(target)
+    target_name = target.get("file")
+    cur_name = next((e.get("file") for e in entries if _pos(e) == cur), None)
+    if target_pos is None:
+        return False
+    try:
+        client.play(target_pos)
+    except (MPDError, OSError) as exc:
+        log.warning("queue: не удалось играть дальше (%s): %s", target_pos, exc)
+        return False
+    if cur_name and cur_name != target_name:
+        old_pos = _find_pos(client, cur_name)
+        if old_pos is not None:
             try:
-                client.play(pos)
-                return True
-            except (MPDError, OSError) as exc:
-                log.warning("queue: не удалось играть дальше (%s): %s", pos, exc)
-                return False
-    return False
+                client.delete(old_pos)
+            except MPDError as exc:
+                log.debug("queue: не удалось убрать промотанный трек %s: %s", old_pos, exc)
+    return True
 
 
 def prev_local(client: MPDClient) -> bool:

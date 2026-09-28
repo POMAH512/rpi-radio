@@ -5,12 +5,12 @@ API (контракт зафиксирован, UI в `templates/index.html` + `
     GET  /                 → страница приложения
     GET  /api/now          → что играет сейчас + состояние
     GET  /api/radio        → каталог станций по жанрам
-    GET  /api/library      → локальная библиотека (заказы)
-    GET  /api/orders       → плейлист «Заказы (с сервера)»
-    POST /api/play         → играть станцию / трек библиотеки / заказ
+    GET  /api/library      → локальная библиотека (архив)
+    GET  /api/orders       → «Мой плейлист» (живая очередь) + флаг загрузки волны
+    POST /api/play         → играть станцию / трек библиотеки / трек плейлиста
     POST /api/control      → play/pause/toggle/stop/next/prev
     POST /api/volume       → установить громкость
-    POST /api/order        → отправить заказ на внешний сервер
+    POST /api/order        → отправить заказ (смена волны) на внешний сервер
     POST /api/library/delete → удалить выбранные треки из библиотеки
 """
 
@@ -22,10 +22,9 @@ from contextlib import contextmanager
 
 from flask import Flask, jsonify, render_template, request
 
-from . import stations as stations_mod
+from . import queue_ops, stations as stations_mod, titles, wavestate
 from .config import Config
 from .mpd import MPDClient, MPDError
-from .playqueue import QueueKeeper
 from .server_client import MusicServer
 
 logger = logging.getLogger(__name__)
@@ -97,16 +96,6 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
             except OSError:
                 logger.debug("library delete: не удалось удалить обложку %s", cover, exc_info=True)
 
-    def _drop_from_orders(client: MPDClient, names: list[str]) -> None:
-        """Убрать удалённые из библиотеки треки из очереди заказов.
-
-        Очередь («Заказы») — это ещё не проигранное; архив — «Библиотека».
-        Пересборку из библиотеки не делаем, чтобы не воскрешать проигранное.
-        """
-        keeper = QueueKeeper(cfg)
-        for name in names:
-            keeper.remove_from_orders(client, name)
-
     def _purge_from_live_queue(client: MPDClient, names: list[str]) -> None:
         """Убрать удалённые треки из ТЕКУЩЕЙ очереди MPD (если там остались).
 
@@ -139,21 +128,6 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 client.delete(pos)
             except MPDError as exc:
                 logger.debug("library delete: не удалось убрать позицию %s: %s", pos, exc)
-
-    def _orders_files(client: MPDClient) -> list[str]:
-        """Файлы очереди «Заказы (с сервера)» в порядке проигрывания."""
-        try:
-            rows = client.command("listplaylist", cfg.mpd.orders_playlist)
-        except MPDError:
-            return []
-        return [v for k, v in rows if k == "file"]
-
-    def _protected_tail(files: list[str]) -> set[str]:
-        """Хвост очереди, который нельзя убирать (буфер для подкачки)."""
-        keep = max(0, int(cfg.autoplay.min_remaining))
-        if keep <= 0 or not files:
-            return set()
-        return set(files[-keep:])
 
     def _now(client: MPDClient) -> dict:
         status = client.status()
@@ -225,19 +199,18 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
 
     @app.get("/api/orders")
     def api_orders():
+        """«Мой плейлист» — живая очередь MPD + флаг загрузки новой волны."""
         try:
             with mpd() as client:
-                rows = client.command("listplaylistinfo", cfg.mpd.orders_playlist)
-                items = [_song_view(e) for e in _songs(rows)]
-            protected = _protected_tail([it["id"] for it in items])
-            for it in items:
-                it["removable"] = it["id"] not in protected
-            return jsonify({"items": items})
-        except MPDError:
-            # плейлиста ещё нет — это не ошибка
-            return jsonify({"items": []})
-        except OSError as exc:
-            return jsonify({"items": [], "error": str(exc)})
+                cur = _int(client.status().get("song"), -1)
+                items = []
+                for entry in queue_ops.local_entries(client):
+                    view = _song_view(entry)
+                    view["removable"] = _int(entry.get("Pos"), -1) != cur
+                    items.append(view)
+            return jsonify({"items": items, "pending": wavestate.is_pending(cfg)})
+        except (MPDError, OSError) as exc:
+            return jsonify({"items": [], "pending": False, "error": str(exc)})
 
     # --- управление ------------------------------------------------------
     @app.post("/api/play")
@@ -250,31 +223,23 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                     station = stations_mod.by_id(str(data.get("station_id", "")))
                     if station is None:
                         return jsonify({"ok": False, "error": "Неизвестная станция"}), 400
-                    client.clear()
-                    client.add(station.url)
-                    client.play()
+                    # Станция дописывается в очередь и играет — «Мой плейлист» не стирается.
+                    queue_ops.play_station(client, station.url)
                 elif source == "orders":
-                    queued = _orders_files(client)
-                    if not queued:
-                        return jsonify({"ok": False, "error": "Очередь пуста"}), 400
-                    index = max(0, min(_int(data.get("index"), 0), len(queued) - 1))
-                    # Тап = «играть сейчас»: выбранный трек встаёт в НАЧАЛО очереди,
-                    # остальные сохраняют порядок (буфер подкачки не рвётся).
-                    if index > 0:
-                        client.playlist_move(cfg.mpd.orders_playlist, index, 0)
-                    client.clear()
-                    client.playlist_load(cfg.mpd.orders_playlist)
-                    client.play(0)
+                    entries = queue_ops.local_entries(client)
+                    if not entries:
+                        return jsonify({"ok": False, "error": "Список пуст"}), 400
+                    index = max(0, min(_int(data.get("index"), 0), len(entries) - 1))
+                    pos = _int(entries[index].get("Pos"), 0)
+                    # Тап = «играть сейчас»: трек встаёт в начало списка и играет.
+                    queue_ops.play_position(client, pos)
                 elif source == "library":
-                    index = _int(data.get("index"), 0)
                     files = _library_files(client)
                     if not files:
                         return jsonify({"ok": False, "error": "Библиотека пуста"}), 400
-                    index = max(0, min(index, len(files) - 1))
-                    client.clear()
-                    for uri in files:
-                        client.add(uri)
-                    client.play(index)
+                    index = max(0, min(_int(data.get("index"), 0), len(files) - 1))
+                    # Тап по треку в Библиотеке: он становится ПЕРВЫМ в списке и играет.
+                    queue_ops.play_local_now(client, files[index])
                 else:
                     return jsonify({"ok": False, "error": "Не указан источник"}), 400
             return jsonify({"ok": True})
@@ -325,13 +290,35 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         query = str(_payload().get("query", "")).strip()
         if not query:
             return jsonify({"ok": False, "error": "Пустой запрос"}), 400
+
+        # 1) Смена волны: старая не проигранная очередь уходит (играющий и
+        #    следующий за ним остаются «дождаться волны»), затем сразу
+        #    подставляем уже имеющиеся в Библиотеке совпадения по запросу.
+        queued: list[str] = []
+        try:
+            with mpd() as client:
+                queue_ops.clear_pending(client)
+                names = _library_files(client)
+                matches = titles.match_library(query, names)
+                limit = max(0, int(cfg.library.order_match_limit))
+                matches = matches[:limit] if limit else []
+                for name in matches:
+                    if queue_ops.add_local(client, name):
+                        queued.append(name)
+        except (MPDError, OSError) as exc:
+            # MPD мог отвалиться — заказ на сервер всё равно отправляем.
+            logger.warning("order: MPD недоступен: %s", exc)
+
+        # 2) Отправить запрос на внешний сервер (новая волна).
         try:
             with server_factory(cfg) as server:
                 server.put_request(query)
-            return jsonify({"ok": True})
         except Exception as exc:  # noqa: BLE001 — сервер внешний, любые ошибки наружу
             logger.warning("order: %s", exc)
             return jsonify({"ok": False, "error": str(exc)}), 502
+
+        wavestate.set_pending(cfg, True, ttl=cfg.autoplay.pending_seconds)
+        return jsonify({"ok": True, "queued": queued})
 
     @app.post("/api/orders/remove")
     def api_orders_remove():
@@ -345,23 +332,30 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         requested = [str(x) for x in raw]
         try:
             with mpd() as client:
-                queued = _orders_files(client)
-                protected = _protected_tail(queued)
-                keeper = QueueKeeper(cfg)
+                cur = _int(client.status().get("song"), -1)
+                by_name: dict[str, int] = {}
+                for entry in client.songs():
+                    pos = _int(entry.get("Pos"), -1)
+                    if pos >= 0 and entry.get("file"):
+                        by_name.setdefault(entry["file"], pos)
+                hit_playing = any(by_name.get(name) == cur for name in requested)
+                positions = {
+                    by_name[name] for name in requested
+                    if name in by_name and by_name[name] != cur
+                }
                 removed = 0
-                hit_protected = False
-                for name in requested:
-                    if name in protected:
-                        hit_protected = True
-                        continue
-                    if keeper.remove_from_orders(client, name):
-                        keeper.remove_from_live_queue(client, name)
+                # с конца — чтобы удаление не сдвигало ещё не обработанные позиции
+                for pos in sorted(positions, reverse=True):
+                    try:
+                        client.delete(pos)
                         removed += 1
+                    except MPDError as exc:
+                        logger.debug("orders remove: позиция %s: %s", pos, exc)
         except (MPDError, OSError) as exc:
             return jsonify({"ok": False, "error": str(exc)}), 502
 
         if removed == 0:
-            error = "Это буфер для подкачки — убрать нельзя" if hit_protected else "Нечего убирать"
+            error = "Играет сейчас — убрать нельзя" if hit_playing else "Нечего убирать"
             return jsonify({"ok": False, "error": error}), 400
         return jsonify({"ok": True, "removed": removed})
 
@@ -400,7 +394,6 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                     client.stop()
                 client.update("")
                 client.wait_update()
-                _drop_from_orders(client, deleted)
                 _purge_from_live_queue(client, deleted)
         except (MPDError, OSError) as exc:
             logger.warning("library delete: MPD не обновился: %s", exc)

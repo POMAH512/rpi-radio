@@ -19,6 +19,9 @@
     loaded: { radio: false },
     volumeTimer: null,
     library: { selectMode: false, selected: new Set() },
+    activeTab: "radio",
+    signatures: { orders: "", library: "" },
+    activeGesture: false,
   };
 
   const CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
@@ -73,6 +76,7 @@
   }
 
   function switchTab(tab) {
+    state.activeTab = tab;
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".tab-content").forEach((s) => s.classList.toggle("active", s.id === `tab-content-${tab}`));
     closeAllSwipedRows();
@@ -103,12 +107,26 @@
     highlightPlaying();
   }
 
+  let pollCounter = 0;
+
   async function pollNow() {
     try {
       const now = await apiGet("/api/now");
       renderNow(now);
     } catch (_e) {
       // тихо: не спамим тостами при временной недоступности
+    }
+
+    // ТИХОЕ ОБНОВЛЕНИЕ АКТИВНОЙ ВКЛАДКИ
+    if (state.activeGesture) return;
+
+    pollCounter++;
+    if (state.activeTab === "orders") {
+      await loadOrders({ silent: true }).catch(() => {});
+    } else if (state.activeTab === "library" && !state.library.selectMode) {
+      if (pollCounter % 5 === 0) {
+        await loadLibrary({ silent: true }).catch(() => {});
+      }
     }
   }
 
@@ -255,6 +273,7 @@
           isSwiping = false;
           swipeDistance = 0;
           toastShown = false;
+          state.activeGesture = true;
           
           btn.setPointerCapture(e.pointerId);
 
@@ -359,6 +378,9 @@
             }
             setTimeout(() => { isSwiping = false; }, 50);
           }
+          setTimeout(() => {
+            state.activeGesture = false;
+          }, 300);
         });
 
         btn.addEventListener("pointercancel", (e) => {
@@ -371,6 +393,7 @@
           btn.style.transform = "translateX(0)";
           isDragging = false;
           isSwiping = false;
+          state.activeGesture = false;
         });
       }
 
@@ -410,58 +433,114 @@
     }
   }
 
-  async function loadOrders() {
-    closeAllSwipedRows();
-    const loader = $("orders-loading");
-    const empty = $("orders-empty");
-    const wrap = $("orders-list-container");
-    loader.classList.remove("hidden");
-    empty.classList.add("hidden");
-    wrap.classList.add("hidden");
+  function updateOrdersWave(pending) {
+    // Ненавязчивая подсказка «Загружаю волну…» — пока список наполняется.
+    const wave = $("orders-wave");
+    if (wave) wave.classList.toggle("hidden", !pending);
+  }
+
+  async function loadOrders(options = {}) {
+    const silent = !!options.silent;
+    if (!silent) {
+      closeAllSwipedRows();
+      const loader = $("orders-loading");
+      const empty = $("orders-empty");
+      const wrap = $("orders-list-container");
+      loader.classList.remove("hidden");
+      empty.classList.add("hidden");
+      wrap.classList.add("hidden");
+    }
     try {
       const data = await apiGet("/api/orders");
       const items = data.items || [];
+      const pending = !!data.pending;
+
+      const isPlayingTitle = state.now.source === "song" ? state.now.title : "";
+      const signature = `${pending}|` + items.map(item => `${item.id}_${item.removable !== false}_${item.title === isPlayingTitle}`).join("|");
+
+      if (silent && state.signatures.orders === signature) {
+        updateOrdersWave(pending);
+        return;
+      }
+      state.signatures.orders = signature;
+      updateOrdersWave(pending);
+
+      const empty = $("orders-empty");
+      const wrap = $("orders-list-container");
+
       if (items.length === 0) {
+        const text = $("orders-empty-text");
+        const hint = $("orders-empty-hint");
+        if (text) text.textContent = pending ? "Загружаю волну…" : "Список пуст";
+        if (hint) hint.textContent = pending
+          ? "Скоро приедут треки новой волны"
+          : "Закажите композицию выше — она встанет в очередь";
         empty.classList.remove("hidden");
+        wrap.classList.add("hidden");
       } else {
+        empty.classList.add("hidden");
         renderTracks($("orders-list"), items, "orders");
         wrap.classList.remove("hidden");
       }
     } catch (_e) {
-      toast("Не удалось загрузить заказы", "error");
+      if (!silent) {
+        toast("Не удалось загрузить заказы", "error");
+      }
     } finally {
-      loader.classList.add("hidden");
+      if (!silent) {
+        $("orders-loading").classList.add("hidden");
+      }
       highlightPlaying();
     }
   }
 
-  async function loadLibrary() {
-    closeAllSwipedRows();
-    const loader = $("library-loading");
-    const empty = $("library-empty");
-    const wrap = $("library-list-container");
-    loader.classList.remove("hidden");
-    empty.classList.add("hidden");
-    wrap.classList.add("hidden");
+  async function loadLibrary(options = {}) {
+    const silent = !!options.silent;
+    if (!silent) {
+      closeAllSwipedRows();
+      const loader = $("library-loading");
+      const empty = $("library-empty");
+      const wrap = $("library-list-container");
+      loader.classList.remove("hidden");
+      empty.classList.add("hidden");
+      wrap.classList.add("hidden");
+    }
     try {
       const data = await apiGet("/api/library");
       const items = data.items || [];
+
+      const isPlayingTitle = state.now.source === "song" ? state.now.title : "";
+      const signature = items.map(item => `${item.id}_${item.title === isPlayingTitle}`).join("|");
+      
+      if (silent && state.signatures.library === signature) {
+        return;
+      }
+      state.signatures.library = signature;
+
+      const empty = $("library-empty");
+      const wrap = $("library-list-container");
+
       if (items.length === 0) {
         empty.classList.remove("hidden");
-        // пусто — режим выбора не нужен
+        wrap.classList.add("hidden");
         state.library.selectMode = false;
         state.library.selected.clear();
         $("btn-library-select").classList.add("hidden");
         $("library-edit-actions").classList.add("hidden");
       } else {
+        empty.classList.add("hidden");
         renderTracks($("library-list"), items, "library", { selectable: true });
         wrap.classList.remove("hidden");
         $("btn-library-select").classList.remove("hidden");
       }
     } catch (_e) {
-      toast("Не удалось загрузить библиотеку", "error");
+      if (!silent) {
+        toast("Не удалось загрузить библиотеку", "error");
+      }
     } finally {
-      loader.classList.add("hidden");
+      if (!silent) {
+        $("library-loading").classList.add("hidden");
+      }
       highlightPlaying();
     }
   }
@@ -658,8 +737,14 @@
       text.classList.add("hidden");
       spinner.classList.remove("hidden");
       try {
-        await apiPost("/api/order", { query });
-        toast("Заказ отправлен", "success");
+        const res = await apiPost("/api/order", { query });
+        const queued = Array.isArray(res.queued) ? res.queued : [];
+        if (queued.length) {
+          const extra = queued.length > 1 ? ` … и ещё ${queued.length - 1}` : "";
+          toast(`Заказ отправлен. Из библиотеки в очередь: ${queued[0]}${extra}`, "success");
+        } else {
+          toast("Заказ отправлен", "success");
+        }
         input.value = "";
         loadOrders();
       } catch (_e) {
@@ -695,9 +780,16 @@
     pollNow();
     setInterval(pollNow, POLL_MS);
 
-    // при возврате во вкладку — обновить «сейчас играет»
+    // при возврате во вкладку — обновить «сейчас играет» и контент активного таба
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) pollNow();
+      if (!document.hidden) {
+        pollNow();
+        if (state.activeTab === "orders" && !state.activeGesture) {
+          loadOrders({ silent: true }).catch(() => {});
+        } else if (state.activeTab === "library" && !state.activeGesture && !state.library.selectMode) {
+          loadLibrary({ silent: true }).catch(() => {});
+        }
+      }
     });
   }
 

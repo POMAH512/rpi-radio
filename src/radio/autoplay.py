@@ -1,24 +1,19 @@
 """Автопродление «бесконечного радио».
 
-Идея (как в старом Pi-side `yt.py`, но чище): когда в текущей очереди MPD
-остаётся мало треков, мы **сами** отправляем на внешний сервер `request.txt`
-с сидом — «исполнитель + название» последнего игравшего трека. Сервер делает по
-нему YouTube-Mix и накачивает новую пачку, которую подхватывает фетчер и
-дописывает в конец очереди (`music_fetcher._append_to_queue`).
+Идея (как в старом Pi-side `yt.py`): когда на внешнем сервере **почти не осталось**
+незабранных треков, мы сами отправляем ``request.txt`` с сидом — «исполнитель +
+название» последнего игравшего трека. Сервер делает по нему YouTube-Mix, и его
+подхватывает фетчер, наполняя «Мой плейлист».
+
+Правила запроса (важно!): сервер при новой пачке **стирает** всё, что лежало в
+обменной папке. Поэтому запрос шлём ТОЛЬКО когда:
+- незабранных ``.ogg`` на сервере осталось ``<= autoplay.server_refill_at`` (1), и
+- нет висящего ``request.txt`` (нашего или Telegram-бота).
 
 Поведение при пустой очереди:
-- сид помнится в ``data/autoplay_state.json`` — продолжение заказывается даже когда
-  играть уже нечего (переживает перезапуск сервиса);
+- сид помнится в ``data/autoplay_state.json`` (переживает перезапуск сервиса);
 - пока пачка едет, включается ``fallback_station`` из каталога (без тишины);
-- как только локальные треки появились — возвращаемся к очереди заказов.
-
-Безопасность (важно!): сервер при обработке запроса **стирает** всё, что лежало
-в обменной папке в момент чтения запроса. Поэтому запрос отправляется ТОЛЬКО
-когда:
-- в обменной папке нет незабранных ``.ogg`` (фетчер всё выгреб), и
-- там нет уже висящего ``request.txt`` (наш или Telegram-бота).
-
-Никогда не шлём запрос при незабранных файлах — иначе они будут потеряны.
+- как только локальные треки появились — возвращаемся к «Моему плейлисту».
 """
 
 from __future__ import annotations
@@ -28,7 +23,7 @@ import logging
 import os
 import time
 
-from . import stations as stations_mod
+from . import queue_ops, stations as stations_mod, wavestate
 from .config import Config
 from .mpd import MPDClient, MPDError
 from .server_client import MusicServer
@@ -37,13 +32,6 @@ log = logging.getLogger(__name__)
 
 _HTTP_PREFIXES = ("http://", "https://")
 _STATE_NAME = "autoplay_state.json"
-
-
-def _int(value, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
 
 
 class Autoplay:
@@ -88,10 +76,12 @@ class Autoplay:
         if seed is None or not self._seed_allowed(seed, now):
             return
 
+        threshold = max(0, int(cfg.autoplay.server_refill_at))
         with self._server_factory(cfg) as srv:
             files = srv.list_files()
-            if any(n.lower().endswith(".ogg") for n in files):
-                log.debug("autoplay: на сервере ещё есть незабранные треки — жду фетчер")
+            untaken = sum(1 for n in files if n.lower().endswith(".ogg"))
+            if untaken > threshold:
+                log.debug("autoplay: на сервере ещё %s незабранных — жду фетчер", untaken)
                 return
             if srv.exists(cfg.music_server.request_name):
                 log.debug("autoplay: request.txt уже висит — не мешаю")
@@ -102,6 +92,7 @@ class Autoplay:
         self._pending_until = now + cfg.autoplay.pending_seconds
         self._seeds[seed] = now
         self._save_state()
+        wavestate.set_pending(cfg, True, ttl=cfg.autoplay.pending_seconds)
         log.info("autoplay: отправлен запрос-сид %r", seed)
 
     def _pick_seed(self) -> str | None:
@@ -123,9 +114,6 @@ class Autoplay:
                         self._save_state()
                     if state not in ("play", "pause"):
                         return remembered  # на паузе/стопе учиться нечему
-                    remaining = _int(status.get("playlistlength")) - 1 - _int(status.get("song"))
-                    if remaining > self._cfg.autoplay.min_remaining:
-                        return None
                     return seed
                 return remembered
         except (MPDError, OSError) as exc:
@@ -155,14 +143,14 @@ class Autoplay:
             return
         try:
             with self._mpd_factory(cfg.mpd) as mpd:
-                local = self._local_files(mpd)
+                local = queue_ops.local_files(mpd)
                 file = mpd.currentsong().get("file", "")
                 if local:
                     if self._fallback_active and file.startswith(_HTTP_PREFIXES):
-                        self._play_local(mpd)
+                        queue_ops.play_first_local(mpd)
                         self._fallback_active = False
                         self._save_state()
-                        log.info("autoplay: локальные треки появились — возвращаюсь к ним")
+                        log.info("autoplay: локальные треки появились — возвращаюсь к списку")
                     return
                 # локальных треков нет
                 if self._fallback_active:
@@ -173,29 +161,16 @@ class Autoplay:
         except (MPDError, OSError) as exc:
             log.debug("autoplay: fallback MPD недоступен: %s", exc)
 
-    def _local_files(self, mpd: MPDClient) -> list[str]:
-        try:
-            rows = mpd.command("listplaylistinfo", self._cfg.mpd.orders_playlist)
-        except MPDError:
-            return []  # плейлиста ещё нет
-        return [v for k, v in rows if k == "file"]
-
-    def _play_local(self, mpd: MPDClient) -> None:
-        mpd.clear()
-        mpd.playlist_load(self._cfg.mpd.orders_playlist)
-        mpd.play()
-
     def _play_fallback(self, mpd: MPDClient) -> None:
         station = stations_mod.by_id(self._cfg.autoplay.fallback_station)
         if station is None:
             log.warning("autoplay: fallback-станция %r не найдена", self._cfg.autoplay.fallback_station)
             return
-        mpd.clear()
-        mpd.add(station.url)
-        mpd.play()
+        if not queue_ops.play_station(mpd, station.url):
+            return
         self._fallback_active = True
         self._save_state()
-        log.info("autoplay: очередь пуста — включаю станцию %s", station.name)
+        log.info("autoplay: список пуст — включаю станцию %s", station.name)
 
     # --- состояние --------------------------------------------------------
     def _load_state(self) -> None:

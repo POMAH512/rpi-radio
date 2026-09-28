@@ -402,6 +402,24 @@ body {
   to { transform: rotate(360deg); }
 }
 
+/* Подсказка «Загружаю волну…» над списком плейлиста */
+.wave-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--text-color);
+  font-size: 0.85rem;
+}
+
+.wave-status .spinner {
+  width: 18px;
+  height: 18px;
+}
+
 /* Пустое состояние вкладки */
 .empty-state {
   display: flex;
@@ -678,6 +696,9 @@ body {
   cursor: pointer;
   min-height: 52px;
   transition: var(--transition-smooth);
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .track-item:last-child {
@@ -931,6 +952,9 @@ body {
   position: relative;
   overflow: hidden;
   background: var(--surface-color);
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .track-item.holding {

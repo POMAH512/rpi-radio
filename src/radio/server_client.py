@@ -169,6 +169,19 @@ class MusicServer:
             fh.close()
         log.info("music server: text file written: %s (%d bytes)", remote, len(payload))
 
+    def read_text(self, name: str) -> str | None:
+        """Прочитать текстовый файл ``name`` (``None`` — если его нет)."""
+        sftp = self._require_sftp()
+        try:
+            fh = sftp.open(self._remote(name), "rb")
+        except (IOError, OSError):
+            return None
+        try:
+            data = fh.read()
+        finally:
+            fh.close()
+        return data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+
     def exists(self, name: str) -> bool:
         """Есть ли файл ``name`` в обменной папке на сервере."""
         sftp = self._require_sftp()

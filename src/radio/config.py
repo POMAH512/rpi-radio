@@ -33,7 +33,6 @@ class MPDConfig:
     host: str = "127.0.0.1"
     port: int = 6600
     socket: str = "/run/user/1000/mpd/socket"
-    orders_playlist: str = "Заказы (с сервера)"
     volume_default: int = 60
     connect_timeout: float = 5.0
 
@@ -58,6 +57,8 @@ class MusicServerConfig:
 class LibraryConfig:
     cap: int = 500
     keep_favorites: bool = True
+    #: Сколько библиотечных совпадений максимум сразу ставить в очередь при заказе.
+    order_match_limit: int = 5
 
 
 @dataclass
@@ -86,8 +87,10 @@ class ScheduleConfig:
 @dataclass
 class AutoplayConfig:
     enabled: bool = True
-    #: Запрашивать новую пачку, когда в очереди осталось <= N треков.
-    min_remaining: int = 2
+    #: Целевой размер «Моего плейлиста» (живой очереди MPD): держим столько треков.
+    list_target: int = 3
+    #: Запрашивать новую пачку, когда в обменной папке сервера осталось <= N незабранных .ogg.
+    server_refill_at: int = 1
     #: Не чаще одного автозапроса за N секунд.
     cooldown_seconds: float = 180.0
     #: Пауза после отправки запроса, пока сервер готовит пачку (сек).
@@ -97,7 +100,7 @@ class AutoplayConfig:
     #: Если локальная очередь пуста — играть станцию, чтобы не было тишины.
     fallback_enabled: bool = True
     #: id станции из stations.py для этого фолбэка.
-    fallback_station: str = "hit-fm"
+    fallback_station: str = "europa-plus"
 
 
 @dataclass

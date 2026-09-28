@@ -77,7 +77,7 @@
       </div>
     </section>
 
-    <!-- ВКЛАДКА 2: ЗАКАЗЫ -->
+    <!-- ВКЛАДКА 2: МОЙ ПЛЕЙЛИСТ -->
     <section id="tab-content-orders" class="tab-content">
       <div class="order-box">
         <form id="order-form" class="order-form">
@@ -94,7 +94,14 @@
       </div>
 
       <div class="section-header">
-        <h2>Заказы на сервере</h2>
+        <h2>Мой плейлист</h2>
+      </div>
+
+      <div id="orders-wave" class="wave-status hidden">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" class="spinner">
+          <circle cx="12" cy="12" r="10" stroke-dasharray="40 20"/>
+        </svg>
+        <span>Загружаю волну…</span>
       </div>
 
       <div id="orders-loading" class="tab-loader">
@@ -105,13 +112,13 @@
       </div>
 
       <div id="orders-empty" class="empty-state hidden">
-        <p>Список заказов пуст</p>
-        <span class="empty-hint">Вы можете заказать любую композицию выше</span>
+        <p id="orders-empty-text">Список пуст</p>
+        <span class="empty-hint" id="orders-empty-hint">Закажите композицию выше — она встанет в очередь</span>
       </div>
 
       <div id="orders-list-container" class="tracks-list hidden">
         <ul id="orders-list" class="list-container">
-          <!-- Треки заказов будут здесь -->
+          <!-- Треки плейлиста будут здесь -->
         </ul>
       </div>
     </section>
@@ -172,7 +179,7 @@
           <path d="M8 10h8m-8 4h6"/>
         </svg>
       </span>
-      <span class="tab-label">Заказы</span>
+      <span class="tab-label">Мой плейлист</span>
     </button>
 
     <button class="tab-btn" data-tab="library">

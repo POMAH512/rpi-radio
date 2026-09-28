@@ -24,7 +24,6 @@ from .autoplay import Autoplay
 from .config import Config
 from .mpd import MPDClient, MPDError
 from .music_fetcher import MusicFetcher
-from .playqueue import QueueKeeper
 from .schedule import due_items, parse_schedule
 
 log = logging.getLogger("radio.service")
@@ -43,10 +42,11 @@ class RadioService:
     # --- жизненный цикл ---
     def start(self) -> None:
         log.info("Запуск сервиса радио")
+        # «Мой плейлист» = живая очередь; проигранное уходит из неё само (consume).
+        self._apply_consume()
         specs = [
             ("fetcher", self._run_fetcher),
             ("autoplay", self._run_autoplay),
-            ("queue", self._run_queue),
             ("scheduler", self._run_scheduler),
             ("jingles", self._run_jingles),
             ("webapp", self._run_webapp),
@@ -79,6 +79,15 @@ class RadioService:
         return wrapper
 
     # --- потоки ---
+    def _apply_consume(self) -> None:
+        """Включить MPD ``consume``: проигранный трек сам уходит из списка."""
+        try:
+            with MPDClient(self.cfg.mpd) as mpd:
+                mpd.consume(True)
+            log.info("MPD: consume включён (проигранное уходит из плейлиста)")
+        except (MPDError, OSError) as exc:
+            log.warning("Не удалось включить consume: %s", exc)
+
     def _run_fetcher(self) -> None:
         mpd = MPDClient(self.cfg.mpd).connect()
         try:
@@ -95,10 +104,6 @@ class RadioService:
             except Exception:  # noqa: BLE001
                 log.exception("Ошибка автопродления")
             self._stop.wait(AUTOPLAY_INTERVAL)
-
-    def _run_queue(self) -> None:
-        """Убирать проигранные треки из очереди «Заказы (с сервера)»."""
-        QueueKeeper(self.cfg).run_forever()
 
     def _run_scheduler(self) -> None:
         mpd = MPDClient(self.cfg.mpd).connect()

@@ -18,7 +18,6 @@ mpd:
   port: 6600
   # unix-сокет имеет приоритет над TCP (нужен для myMPD и локальных клиентов)
   socket: /run/user/1000/mpd/socket
-  orders_playlist: "Заказы (с сервера)"
   volume_default: 60
   connect_timeout: 5
 
@@ -38,6 +37,7 @@ music_server:
 library:
   cap: 500
   keep_favorites: true       # избранное (MPD sticker) не удаляем при переполнении
+  order_match_limit: 5       # максимум библиотечных совпадений сразу в очередь при заказе
 
 weather:
   providers: [owm, wttr, metno]   # порядок фолбэка
@@ -58,12 +58,13 @@ schedule:
 
 autoplay:
   enabled: true               # «бесконечное радио»: сами заказываем похожее
-  min_remaining: 2            # запрашивать, когда в очереди осталось <= N треков
+  list_target: 3              # целевой размер «Моего плейлиста» (живой очереди)
+  server_refill_at: 1         # запрашивать, когда на сервере осталось <= N незабранных .ogg
   cooldown_seconds: 180       # не чаще одного автозапроса за N секунд
   pending_seconds: 300        # пауза после запроса (сервер готовит пачку)
   seed_cooldown_seconds: 1800 # не повторять один и тот же сид чаще, чем раз в N сек
   fallback_enabled: true      # при пустой очереди играть станцию (без тишины)
-  fallback_station: hit-fm    # id станции из stations.py
+  fallback_station: europa-plus  # id станции из stations.py
 
 announcements:
   player: pw-play             # PipeWire-плеер для наложения поверх музыки

@@ -1,19 +1,26 @@
-"""Офлайн-тесты autoplay.Autoplay (MPD и музыкальный сервер — фейки)."""
+"""Офлайн-тесты autoplay.Autoplay (MPD и музыкальный сервер — фейки).
+
+Модель: запрос шлём, когда на сервере осталось <= ``autoplay.server_refill_at``
+незабранных ``.ogg`` (по умолчанию 1) и нет висящего ``request.txt``.
+"""
 
 from __future__ import annotations
 
 from radio.autoplay import Autoplay
 
+EUROPA_URL = "http://ep128.hostingradio.ru:8030/ep128"
+
+_DEFAULT_SONG = {"file": "track.ogg", "Title": "Song", "Artist": "Band"}
+
 
 class FakeMPD:
-    def __init__(self, *, state="play", song=None, playlistlength=10, position=9, local_files=()):
-        self._status = {
-            "state": state,
-            "playlistlength": str(playlistlength),
-            "song": str(position),
-        }
-        self._song = song if song is not None else {"file": "track.ogg", "Title": "Song", "Artist": "Band"}
-        self._local = list(local_files)
+    """Простая модель живой очереди MPD (файлы + позиция)."""
+
+    def __init__(self, *, state="play", song=None, queue=(), position=0):
+        self._state = state
+        self._files = list(queue)
+        self._position = position
+        self._song = dict(_DEFAULT_SONG) if song is None else song
         self.calls: list = []
 
     def __enter__(self):
@@ -23,32 +30,48 @@ class FakeMPD:
         return False
 
     def status(self):
-        return dict(self._status)
+        return {
+            "state": self._state,
+            "playlistlength": str(len(self._files)),
+            "song": str(self._position),
+        }
 
     def currentsong(self):
-        return dict(self._song)
+        if self._song is not None:
+            return dict(self._song)
+        if 0 <= self._position < len(self._files):
+            f = self._files[self._position]
+            return {"file": f, "Title": f.rsplit(".", 1)[0]}
+        return {}
+
+    def songs(self):
+        return [{"file": f, "Pos": str(i)} for i, f in enumerate(self._files)]
 
     def command(self, name, *args):
         self.calls.append((name,) + tuple(args))
-        if name == "listplaylistinfo":
-            if not self._local:
-                from radio.mpd import MPDError
-
-                raise MPDError("ACK [50@0] No such playlist")
-            return [("file", n) for n in self._local]
         return []
 
-    def clear(self):
-        self.calls.append("clear")
-
-    def playlist_load(self, name):
-        self.calls.append(("load", name))
-
-    def play(self):
-        self.calls.append("play")
-
     def add(self, uri):
+        self._files.append(uri)
         self.calls.append(("add", uri))
+
+    def play(self, pos=None):
+        if pos is not None:
+            self._position = int(pos)
+            self.calls.append(("play", int(pos)))
+        else:
+            self.calls.append("play")
+
+    def move(self, a, b):
+        self.calls.append(("move", a, b))
+
+    def delete(self, pos):
+        self.calls.append(("delete", pos))
+        del self._files[int(pos)]
+
+    def clear(self):
+        self._files = []
+        self.calls.append("clear")
 
 
 class FakeServer:
@@ -83,14 +106,21 @@ def _autoplay(cfg, mpd, server, clock=None):
     return Autoplay(cfg, **kwargs)
 
 
-def test_requests_seed_when_queue_low_and_server_empty(cfg):
+def test_requests_seed_when_server_empty(cfg):
     server = FakeServer()
     _autoplay(cfg, FakeMPD(), server).tick()
     assert server.requests == ["Band Song"]
 
 
-def test_does_not_request_while_server_has_unfetched(cfg):
-    server = FakeServer(files=["a.ogg", "a.jpg"])
+def test_requests_when_one_unfetched_left(cfg):
+    # ровно один незабранный — это и есть порог «пора заказывать новую пачку»
+    server = FakeServer(files=["last.ogg", "last.jpg"])
+    _autoplay(cfg, FakeMPD(), server).tick()
+    assert server.requests == ["Band Song"]
+
+
+def test_does_not_request_while_two_unfetched(cfg):
+    server = FakeServer(files=["a.ogg", "b.ogg"])
     _autoplay(cfg, FakeMPD(), server).tick()
     assert server.requests == []
 
@@ -98,13 +128,6 @@ def test_does_not_request_while_server_has_unfetched(cfg):
 def test_does_not_request_when_request_txt_pending(cfg):
     server = FakeServer(request_exists=True)
     _autoplay(cfg, FakeMPD(), server).tick()
-    assert server.requests == []
-
-
-def test_does_not_request_when_queue_is_long(cfg):
-    server = FakeServer()
-    mpd = FakeMPD(playlistlength=10, position=0)  # осталось 9
-    _autoplay(cfg, mpd, server).tick()
     assert server.requests == []
 
 
@@ -157,44 +180,49 @@ def test_disabled_autoplay_does_nothing(cfg):
 
 def test_seed_remembered_when_nothing_plays(cfg):
     # первый прогон: играл локальный трек — сид запоминается в файле состояния
-    _autoplay(cfg, FakeMPD(playlistlength=1, position=0), FakeServer(), clock=lambda: 1_000_000.0).tick()
-    # "рестарт" (новый экземпляр читает состояние), очередь пуста, ничего не играет
+    _autoplay(cfg, FakeMPD(), FakeServer(), clock=lambda: 1_000_000.0).tick()
+    # «рестарт» (новый экземпляр читает состояние), очередь пуста, ничего не играет
     server = FakeServer()
-    mpd = FakeMPD(state="stop", song={}, playlistlength=0, position=-1)
+    mpd = FakeMPD(state="stop", song={}, queue=(), position=0)
     _autoplay(cfg, mpd, server, clock=lambda: 2_000_000.0).tick()
     assert server.requests == ["Band Song"]
 
 
 def test_fallback_station_played_when_empty(cfg):
     server = FakeServer()
-    mpd = FakeMPD(state="stop", song={}, playlistlength=0, position=-1)
+    mpd = FakeMPD(state="stop", song={}, queue=(), position=0)
     _autoplay(cfg, mpd, server).tick()
-    assert ("add", "https://hitfm.hostingradio.ru/hitfm96.aacp") in mpd.calls
-    assert "play" in mpd.calls
+    assert ("add", EUROPA_URL) in mpd.calls
+    assert ("play", 0) in mpd.calls
     assert server.requests == []  # сида ещё нет
 
 
 def test_returns_to_local_when_tracks_arrive(cfg):
     server = FakeServer()
-    empty = FakeMPD(state="stop", song={}, playlistlength=0, position=-1)
+    empty = FakeMPD(state="stop", song={}, queue=(), position=0)
     _autoplay(cfg, empty, server).tick()  # включает fallback, состояние сохраняется
 
-    # треки подъехали, но всё ещё играет fallback-станция
+    # треки подъехали в список, но всё ещё играет fallback-станция
     mpd = FakeMPD(
         state="play",
-        song={"file": "https://hitfm.hostingradio.ru/hitfm96.aacp"},
-        playlistlength=1,
+        song={"file": EUROPA_URL},
+        queue=[EUROPA_URL, "a.ogg"],
         position=0,
-        local_files=["a.ogg"],
     )
     _autoplay(cfg, mpd, server).tick()
-    assert ("load", cfg.mpd.orders_playlist) in mpd.calls
-    assert "clear" in mpd.calls
-    assert "play" in mpd.calls
+    # возвращаемся к первому локальному треку (позиция 1)
+    assert ("play", 1) in mpd.calls
 
 
 def test_fallback_disabled_does_nothing(cfg):
     cfg.autoplay.fallback_enabled = False
-    mpd = FakeMPD(state="stop", song={}, playlistlength=0, position=-1)
+    mpd = FakeMPD(state="stop", song={}, queue=(), position=0)
     _autoplay(cfg, mpd, FakeServer()).tick()
     assert "play" not in mpd.calls
+
+
+def test_pending_flag_set_on_request(cfg):
+    from radio import wavestate
+
+    _autoplay(cfg, FakeMPD(), FakeServer()).tick()
+    assert wavestate.is_pending(cfg) is True

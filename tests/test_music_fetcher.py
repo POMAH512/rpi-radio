@@ -1,4 +1,9 @@
-"""Офлайн-тесты music_fetcher.MusicFetcher (SFTP внутри MusicServer замокан)."""
+"""Офлайн-тесты music_fetcher.MusicFetcher (SFTP внутри MusicServer замокан).
+
+Модель: «Мой плейлист» — живая очередь MPD. Фетчер держит в ней
+``autoplay.list_target`` треков, забирая незабранные ``.ogg`` с сервера, а
+известные (по манифесту ``playlist.txt``) подставляет из Библиотеки.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from radio import server_client
-from radio.mpd import MPDError
+from radio import server_client, wavestate
 from radio.music_fetcher import MusicFetcher
 
 
@@ -58,6 +62,12 @@ class FakeSFTP:
         fh._on_close = lambda n=name, f=fh: self.files.__setitem__(n, f.written)
         return fh
 
+    def stat(self, path: str) -> object:
+        name = path.rsplit("/", 1)[-1]
+        if name not in self.files:
+            raise IOError(f"no such file: {path}")
+        return object()
+
     def get(self, remote: str, local: str) -> None:
         name = remote.rsplit("/", 1)[-1]
         with open(local, "wb") as out:
@@ -94,8 +104,12 @@ class FakeSSH:
 
 
 class FakeMPD:
-    def __init__(self) -> None:
+    """Минимальная модель живой очереди MPD."""
+
+    def __init__(self, queue=(), current: str = "") -> None:
         self.calls: list[tuple] = []
+        self._queue = list(queue)
+        self._current = current
 
     def update(self, path: str = "") -> int:
         self.calls.append(("update", path))
@@ -105,47 +119,23 @@ class FakeMPD:
         self.calls.append(("wait_update",))
         return True
 
-    def playlist_clear(self, name: str) -> None:
-        self.calls.append(("clear", name))
-
-    def playlist_add(self, name: str, uri: str) -> None:
-        self.calls.append(("add", name, uri))
-
     def currentsong(self) -> dict:
-        return {}
+        return {"file": self._current} if self._current else {}
 
-    def command(self, name: str, *args) -> list:
-        self.calls.append((name,) + args)
-        return []
+    def songs(self) -> list:
+        return [{"file": f, "Pos": str(i)} for i, f in enumerate(self._queue)]
 
     def add(self, uri: str) -> None:
-        self.calls.append(("queue_add", uri))
+        self._queue.append(uri)
+        self.calls.append(("add", uri))
 
-
-class PlayingMPD(FakeMPD):
-    """MPD, у которого сейчас играет локальный трек (или поток)."""
-
-    def __init__(self, current: str = "playing.ogg", queue=()) -> None:
-        super().__init__()
-        self._current = current
-        self._queue = list(queue)
-
-    def currentsong(self) -> dict:
-        return {"file": self._current}
+    def delete(self, pos: int) -> None:
+        self.calls.append(("delete", pos))
+        del self._queue[int(pos)]
 
     def command(self, name: str, *args) -> list:
         self.calls.append((name,) + args)
-        if name == "playlistinfo":
-            return [("file", f) for f in self._queue]
         return []
-
-
-class MissingPlaylistMPD(FakeMPD):
-    """MPD, у которого плейлиста заказов ещё нет (первый запуск)."""
-
-    def playlist_clear(self, name: str) -> None:
-        self.calls.append(("clear", name))
-        raise MPDError("ACK [50@0] {playlistclear} No such playlist")
 
 
 @pytest.fixture
@@ -163,13 +153,17 @@ def fake_ssh(monkeypatch) -> FakeSSH:
     return ssh
 
 
+def _added(mpd: FakeMPD) -> list[str]:
+    return [c[1] for c in mpd.calls if c[0] == "add"]
+
+
 def test_tick_with_no_media_exits_without_side_effects(cfg, fake_ssh):
     cfg.music_server.remote_dir = "/remote"
     fake_ssh.sftp.files = {"readme.txt": b"x"}
     mpd = FakeMPD()
     MusicFetcher(cfg, mpd).tick()
 
-    # наш фетчер НЕ пишет request.txt и не трогает MPD, если забирать нечего
+    # фетчер НЕ пишет request.txt и не трогает очередь, если забирать нечего
     assert "request.txt" not in fake_ssh.sftp.files
     assert fake_ssh.sftp.removed == []
     assert mpd.calls == []
@@ -193,46 +187,61 @@ def test_tick_collects_ogg_and_paired_jpg(cfg, fake_ssh):
     assert not (lib / "orphan.jpg").exists()
     assert not (lib / "notes.txt").exists()
 
-    # забираем и удаляем на сервере только выбранное
     assert sorted(fake_ssh.sftp.removed) == ["track1.jpg", "track1.ogg"]
     assert "orphan.jpg" in fake_ssh.sftp.files
     assert "notes.txt" in fake_ssh.sftp.files
 
-    orders = cfg.mpd.orders_playlist
     assert ("update", "") in mpd.calls
-    assert ("add", orders, "track1.ogg") in mpd.calls
-    assert ("add", orders, "track1.jpg") not in mpd.calls
-    # очередь НЕ пересобирается из библиотеки (архив — отдельно)
-    assert ("clear", orders) not in mpd.calls
-    # request.txt наш фетчер не создаёт
+    assert _added(mpd) == ["track1.ogg"]
     assert "request.txt" not in fake_ssh.sftp.files
 
 
-def test_tick_appends_only_fetched_to_queue(cfg, fake_ssh):
+def test_tick_takes_only_missing_up_to_target(cfg, fake_ssh):
+    """К списку добавляется ровно столько, сколько нужно до list_target."""
     cfg.music_server.remote_dir = "/remote"
-    lib = Path(cfg.paths.library)
-    (lib / "already.ogg").write_bytes(b"old")
-    fake_ssh.sftp.files = {"fresh.ogg": b"new"}
+    cfg.autoplay.list_target = 3
+    fake_ssh.sftp.files = {"a.ogg": b"a", "b.ogg": b"b", "c.ogg": b"c"}
+    # два трека уже в списке -> добираем только один
+    mpd = FakeMPD(queue=["x.ogg", "y.ogg"], current="x.ogg")
+    MusicFetcher(cfg, mpd).tick()
+
+    assert len(_added(mpd)) == 1
+
+
+def test_tick_does_nothing_when_target_reached(cfg, fake_ssh):
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 3
+    fake_ssh.sftp.files = {"a.ogg": b"a"}
+    mpd = FakeMPD(queue=["x.ogg", "y.ogg", "z.ogg"], current="x.ogg")
+    MusicFetcher(cfg, mpd).tick()
+    assert _added(mpd) == []
+    assert fake_ssh.sftp.removed == []
+
+
+def test_substitutes_known_track_from_library(cfg, fake_ssh):
+    """Трек из манифеста, который сервер не качал (он уже есть), берём из Библиотеки."""
+    cfg.music_server.remote_dir = "/remote"
+    Path(cfg.paths.library, "Already Track.ogg").write_bytes(b"x")
+    fake_ssh.sftp.files = {"playlist.txt": b"Already Track\nGhost Track\n"}
 
     mpd = FakeMPD()
     MusicFetcher(cfg, mpd).tick()
 
-    orders = cfg.mpd.orders_playlist
-    added = [c for c in mpd.calls if c[0] == "add" and c[1] == orders]
-    # в очередь «Заказы» попадает ТОЛЬКО свежий трек; архив не воскрешаем
-    assert added == [("add", orders, "fresh.ogg")]
+    assert _added(mpd) == ["Already Track.ogg"]
+    assert fake_ssh.sftp.removed == []  # ничего не скачивали и не удаляли
+    assert "request.txt" not in fake_ssh.sftp.files
 
 
-def test_tick_tolerates_missing_playlist(cfg, fake_ssh):
-    """Первый запуск: плейлиста ещё нет — просто создаём его добавлением."""
+def test_substitution_not_repeated(cfg, fake_ssh):
     cfg.music_server.remote_dir = "/remote"
-    fake_ssh.sftp.files = {"fresh.ogg": b"new"}
+    Path(cfg.paths.library, "Already Track.ogg").write_bytes(b"x")
+    fake_ssh.sftp.files = {"playlist.txt": b"Already Track\n"}
+    mpd = FakeMPD()
+    fetcher = MusicFetcher(cfg, mpd)
 
-    mpd = MissingPlaylistMPD()
-    MusicFetcher(cfg, mpd).tick()
-
-    orders = cfg.mpd.orders_playlist
-    assert ("add", orders, "fresh.ogg") in mpd.calls
+    fetcher.tick()
+    fetcher.tick()  # то же содержимое манифеста — повторно не подставляем
+    assert _added(mpd) == ["Already Track.ogg"]
 
 
 def _make_track(path: Path, mtime: float) -> None:
@@ -257,20 +266,18 @@ def test_cap_removes_oldest_ogg_and_its_cover(cfg):
     assert (lib / "new.ogg").exists()
 
 
-def test_append_new_tracks_to_live_queue(cfg, fake_ssh):
-    cfg.music_server.remote_dir = "/remote"
-    fake_ssh.sftp.files = {"fresh.ogg": b"new"}
-    mpd = PlayingMPD(current="playing.ogg", queue=["playing.ogg"])
-    MusicFetcher(cfg, mpd).tick()
-    assert ("queue_add", "fresh.ogg") in mpd.calls
+def test_cap_does_not_remove_currently_playing(cfg):
+    cfg.library.cap = 1
+    cfg.library.keep_favorites = False
+    lib = Path(cfg.paths.library)
+    _make_track(lib / "old.ogg", 1000)
+    _make_track(lib / "new.ogg", 3000)
 
+    # old.ogg играет сейчас — его не трогаем, удаляем следующий старейший (new.ogg)
+    MusicFetcher(cfg, FakeMPD(current="old.ogg")).enforce_cap()
 
-def test_no_queue_append_for_radio(cfg, fake_ssh):
-    cfg.music_server.remote_dir = "/remote"
-    fake_ssh.sftp.files = {"fresh.ogg": b"new"}
-    mpd = PlayingMPD(current="http://stream.example/x", queue=[])
-    MusicFetcher(cfg, mpd).tick()
-    assert not any(c[0] == "queue_add" for c in mpd.calls)
+    assert (lib / "old.ogg").exists()
+    assert not (lib / "new.ogg").exists()
 
 
 def test_cap_keeps_favorites(cfg):
@@ -281,10 +288,7 @@ def test_cap_keeps_favorites(cfg):
     _make_track(lib / "mid.ogg", 2000)
     _make_track(lib / "new.ogg", 3000)
 
-    # old.ogg числится в плейлисте -> избранное, удалять нельзя
-    (Path(cfg.paths.playlists) / "Избранное.m3u").write_text(
-        "old.ogg\n", encoding="utf-8"
-    )
+    (Path(cfg.paths.playlists) / "Избранное.m3u").write_text("old.ogg\n", encoding="utf-8")
 
     MusicFetcher(cfg, FakeMPD()).enforce_cap()
 
@@ -331,3 +335,15 @@ def test_known_push_can_be_disabled(cfg, fake_ssh):
     MusicFetcher(cfg, FakeMPD()).tick()
 
     assert "known.txt" not in fake_ssh.sftp.files
+
+
+# --- флаг «грузится волна» ------------------------------------------------
+
+def test_pending_cleared_after_first_track_arrives(cfg, fake_ssh):
+    cfg.music_server.remote_dir = "/remote"
+    fake_ssh.sftp.files = {"fresh.ogg": b"new"}
+    wavestate.set_pending(cfg, True, ttl=300)
+
+    MusicFetcher(cfg, FakeMPD()).tick()
+
+    assert wavestate.is_pending(cfg) is False

@@ -29,11 +29,18 @@ current_default() {
 }
 
 # Включить звук, выставить громкость и (при необходимости) сделать sink дефолтным.
+# Громкость/mute трогаем ТОЛЬКО при смене sink (реконнект/новый sink): иначе
+# каждые 30с затираем громкость, которую выставило объявление (погода/джингл)
+# или пользователь через веб-приложение.
+LAST_SINK=""
 apply_sink() {
   local sink="$1"
   [ -z "$sink" ] && return 1
-  pactl set-sink-mute "$sink" 0 2>/dev/null
-  pactl set-sink-volume "$sink" "$VOLUME" 2>/dev/null
+  if [ "$sink" != "$LAST_SINK" ]; then
+    pactl set-sink-mute "$sink" 0 2>/dev/null
+    pactl set-sink-volume "$sink" "$VOLUME" 2>/dev/null
+    LAST_SINK="$sink"
+  fi
   if [ "$(current_default)" != "$sink" ]; then
     log "default sink -> $sink"
     pactl set-default-sink "$sink" 2>/dev/null
@@ -44,6 +51,7 @@ ensure_once() {
   if ! is_connected; then
     log "connecting $MAC ..."
     timeout "$CONNECT_TIMEOUT" bluetoothctl connect "$MAC" >/dev/null 2>&1
+    LAST_SINK=""  # после (пере)подключения выставить громкость заново
   fi
   local sink
   sink="$(find_sink)"

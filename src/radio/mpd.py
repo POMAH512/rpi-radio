@@ -161,6 +161,10 @@ class MPDClient:
     def previous(self) -> None:
         self.command_ok("previous")
 
+    def consume(self, enabled: bool = True) -> None:
+        """Режим ``consume``: проигранный трек сам уходит из очереди."""
+        self.command_ok("consume", "1" if enabled else "0")
+
     # громкость (software mixer)
     def set_volume(self, volume: int) -> None:
         self.command_ok("setvol", str(max(0, min(100, int(volume)))))
@@ -192,6 +196,30 @@ class MPDClient:
     def delete(self, pos: int) -> None:
         """Удалить позицию ``pos`` из ТЕКУЩЕЙ очереди воспроизведения."""
         self.command_ok("delete", str(int(pos)))
+
+    def move(self, from_pos: int, to_pos: int) -> None:
+        """Переставить позицию в ТЕКУЩЕЙ очереди воспроизведения."""
+        self.command_ok("move", str(int(from_pos)), str(int(to_pos)))
+
+    def songs(self) -> list[dict]:
+        """Разобрать ``playlistinfo`` текущей очереди в список словарей.
+
+        Каждый элемент — трек с ключами ``file``, ``Pos``, ``Id``, ``Title`` и т.д.
+        """
+        rows = self.command("playlistinfo")
+        items: list[dict] = []
+        cur: dict | None = None
+        for k, v in rows:
+            if k == "file":
+                cur = {"file": v}
+                items.append(cur)
+            elif cur is not None:
+                cur[k] = v
+        return items
+
+    def playlist_rm(self, name: str) -> None:
+        """Удалить сохранённый плейлист ``name`` (если есть)."""
+        self.command_ok("rm", name)
 
     def playlist_move(self, name: str, from_pos: int, to_pos: int) -> None:
         """Переставить позицию в сохранённом плейлисте ``name``."""

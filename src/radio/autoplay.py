@@ -77,11 +77,17 @@ class Autoplay:
             return
 
         threshold = max(0, int(cfg.autoplay.server_refill_at))
+        remaining = len(wavestate.remaining(cfg))
         with self._server_factory(cfg) as srv:
             files = srv.list_files()
             untaken = sum(1 for n in files if n.lower().endswith(".ogg"))
             if untaken > threshold:
                 log.debug("autoplay: на сервере ещё %s незабранных — жду фетчер", untaken)
+                return
+            if untaken == 0 and remaining > threshold:
+                # Текущая волна ещё не исчерпана (её пункты есть в манифесте,
+                # но сервер их не качал — они «известны»). Не меняем волну зря.
+                log.debug("autoplay: в волне ещё %s непройденных пунктов — жду", remaining)
                 return
             if srv.exists(cfg.music_server.request_name):
                 log.debug("autoplay: request.txt уже висит — не мешаю")

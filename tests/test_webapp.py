@@ -245,6 +245,31 @@ def test_api_orders_reports_pending(cfg):
     assert client.get("/api/orders").get_json()["pending"] is True
 
 
+def test_api_orders_includes_wave_tail(cfg):
+    """В хвосте списка — оставшиеся пункты волны (пассивные, не удаляются)."""
+    from radio import wavestate
+
+    wavestate.set_wave(cfg, "sig", ["Wave A", "Wave B"])
+    client, _, _ = _client(cfg, FakeMPD(queue=[("file", "x.ogg"), ("Title", "X")]))
+    items = client.get("/api/orders").get_json()["items"]
+
+    assert [i["id"] for i in items] == ["x.ogg", "wave:0", "wave:1"]
+    assert items[1]["state"] == "wave"
+    assert items[1]["title"] == "Wave A"
+    assert items[1]["removable"] is False
+
+
+def test_api_orders_omits_passed_wave_titles(cfg):
+    from radio import wavestate
+
+    wavestate.set_wave(cfg, "sig", ["Wave A", "Wave B"])
+    wavestate.advance(cfg, 1)
+    client, _, _ = _client(cfg, FakeMPD())
+    items = client.get("/api/orders").get_json()["items"]
+
+    assert [i["title"] for i in items] == ["Wave B"]
+
+
 def test_api_orders_remove_by_position(cfg):
     mpd = FakeMPD(
         status={"state": "play", "volume": "10", "playlistlength": "4", "song": "0"},

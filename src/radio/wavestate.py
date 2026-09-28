@@ -1,12 +1,15 @@
-"""Маленький файл состояния «грузится новая волна» для UI.
+"""Состояние волны и флага «грузится волна» (файл в ``cfg.paths.data``).
 
-Модель: «Мой плейлист» — это живая очередь MPD. Когда пользователь делает
-явный заказ (или автопродление шлёт запрос), список какое-то время наполняется,
-и UI показывает подсказку «Загружаю волну…». Флаг общий для процессов, поэтому
-хранится в файле в ``cfg.paths.data``.
+Здесь два независимых блока, живущие в одном JSON ``wave_state.json``:
 
-Флаг выставляется при отправке ``request.txt`` и снимается, когда фетчер
-добавил в список первый трек (или по истечении TTL).
+- **флаг «грузится волна»** (``pending``) — для UI: список наполняется, показываем
+  «Загружаю волну…». Ставится при отправке ``request.txt``, снимается, когда в
+  список пришёл первый трек (или по TTL);
+- **курсор волны** — какое место в манифесте сервера (``titles``/``cursor``) мы уже
+  забрали. Нужен, потому что проигранные треки уходят из очереди (MPD ``consume``),
+  и по одной очереди нельзя понять, что из волны уже взято. При смене содержимого
+  манифеста курсор сбрасывается (новая волна). ``stall_since`` — когда мы упёрлись
+  в пункт, которого пока нет ни на сервере, ни в Библиотеке (ждём загрузку).
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 
 from .config import Config
@@ -21,34 +25,50 @@ from .config import Config
 log = logging.getLogger(__name__)
 
 _NAME = "wave_state.json"
+#: Один процесс — берём простой замок, чтобы правки из разных потоков не терялись.
+_LOCK = threading.Lock()
 
 
 def _path(cfg: Config) -> str:
     return os.path.join(cfg.paths.data, _NAME)
 
 
-def set_pending(cfg: Config, pending: bool, ttl: float | None = None) -> None:
-    """Выставить/снять флаг «грузится волна» (``ttl`` — авто-снятие, сек)."""
-    data: dict = {"pending": bool(pending)}
-    if pending and ttl:
-        data["until"] = time.time() + float(ttl)
+def _load(cfg: Config) -> dict:
+    try:
+        with open(_path(cfg), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save(cfg: Config, data: dict) -> None:
     try:
         os.makedirs(cfg.paths.data, exist_ok=True)
         tmp = _path(cfg) + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
+            json.dump(data, fh, ensure_ascii=False)
         os.replace(tmp, _path(cfg))
     except OSError:
         log.debug("wavestate: не удалось сохранить состояние", exc_info=True)
 
 
+# --- флаг «грузится волна» ------------------------------------------------
+def set_pending(cfg: Config, pending: bool, ttl: float | None = None) -> None:
+    """Выставить/снять флаг «грузится волна» (``ttl`` — авто-снятие, сек)."""
+    with _LOCK:
+        data = _load(cfg)
+        data["pending"] = bool(pending)
+        if pending and ttl:
+            data["until"] = time.time() + float(ttl)
+        else:
+            data.pop("until", None)
+        _save(cfg, data)
+
+
 def is_pending(cfg: Config) -> bool:
     """Идёт ли загрузка новой волны (с учётом TTL)."""
-    try:
-        with open(_path(cfg), "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return False
+    data = _load(cfg)
     if not data.get("pending"):
         return False
     until = data.get("until")
@@ -59,3 +79,74 @@ def is_pending(cfg: Config) -> bool:
         except (TypeError, ValueError):
             return False
     return True
+
+
+# --- курсор волны ---------------------------------------------------------
+def wave(cfg: Config) -> tuple[str, list[str], int, float | None]:
+    """Прочитать волну: ``(sig, titles, cursor, stall_since)``."""
+    data = _load(cfg)
+    titles = [str(t) for t in (data.get("titles") or []) if str(t).strip()]
+    try:
+        cursor = int(data.get("cursor") or 0)
+    except (TypeError, ValueError):
+        cursor = 0
+    cursor = max(0, min(cursor, len(titles)))
+    stall: float | None
+    raw = data.get("stall_since")
+    try:
+        stall = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        stall = None
+    return str(data.get("sig") or ""), titles, cursor, stall
+
+
+def set_wave(cfg: Config, sig: str, titles: list[str]) -> None:
+    """Зафиксировать манифест волны.
+
+    Если содержимое (``sig``) изменилось — это новая волна: курсор и отметка
+    «застряли» сбрасываются. Пустой ``titles`` игнорируем (манифест мог быть
+    временно удалён другим клиентом) — текущую волну не стираем.
+    """
+    titles = [str(t) for t in titles if str(t).strip()]
+    if not titles:
+        return
+    with _LOCK:
+        data = _load(cfg)
+        if str(data.get("sig") or "") == sig:
+            return
+        data["sig"] = sig
+        data["titles"] = titles
+        data["cursor"] = 0
+        data.pop("stall_since", None)
+        _save(cfg, data)
+
+
+def advance(cfg: Config, n: int = 1) -> None:
+    """Сдвинуть курсор волны на ``n`` пунктов (пункт забран или пропущен)."""
+    with _LOCK:
+        data = _load(cfg)
+        titles = [str(t) for t in (data.get("titles") or [])]
+        try:
+            cursor = int(data.get("cursor") or 0)
+        except (TypeError, ValueError):
+            cursor = 0
+        data["cursor"] = max(0, min(len(titles), cursor + max(0, int(n))))
+        data.pop("stall_since", None)
+        _save(cfg, data)
+
+
+def set_stall(cfg: Config, ts: float | None) -> None:
+    """Запомнить/сбросить момент «упёрлись в недоступный пункт волны»."""
+    with _LOCK:
+        data = _load(cfg)
+        if ts is None:
+            data.pop("stall_since", None)
+        else:
+            data["stall_since"] = float(ts)
+        _save(cfg, data)
+
+
+def remaining(cfg: Config) -> list[str]:
+    """Названия волны, которые ещё не забраны (для UI)."""
+    _sig, titles, cursor, _stall = wave(cfg)
+    return titles[cursor:]

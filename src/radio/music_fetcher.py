@@ -34,6 +34,16 @@ AUDIO_EXT = ".ogg"
 COVER_EXT = ".jpg"
 
 
+def _is_error_manifest(text: str) -> bool:
+    """Похоже ли содержимое ``playlist.txt`` на сообщение об ошибке сервера.
+
+    Сервер в редкой ветке «не найдено ни по одному запросу» пишет в
+    ``playlist.txt`` текст ошибки, а не список песен.
+    """
+    head = (text or "")[:400]
+    return "НЕ НАЙДЕНО" in head or "🚫" in head
+
+
 class MusicFetcher:
     """Наполняет «Мой плейлист» и локальную библиотеку."""
 
@@ -42,8 +52,6 @@ class MusicFetcher:
         self._mpd = mpd
         self._stop = False
         self._known_sig: str | None = None
-        self._manifest_sig: str | None = None
-        self._substituted: set[str] = set()
 
     # --- одна итерация ----------------------------------------------------
     def tick(self) -> None:
@@ -52,8 +60,9 @@ class MusicFetcher:
         with MusicServer(self._cfg) as srv:
             self._sync_known(srv)
             available = [n for n in srv.list_files() if n.lower().endswith(AUDIO_EXT)]
-            manifest = self._manifest(srv)
-            added = self._replenish(srv, available, manifest)
+            sig, titles = self._read_manifest(srv)
+            wavestate.set_wave(self._cfg, sig, titles)
+            added = self._replenish(srv, available)
         if added:
             wavestate.set_pending(self._cfg, False)
         self.enforce_cap()
@@ -77,37 +86,108 @@ class MusicFetcher:
         self._stop = True
 
     # --- пополнение списка ------------------------------------------------
-    def _replenish(self, srv: MusicServer, available: list[str], manifest: list[str]) -> bool:
-        """Добрать список до ``list_target``: сначала файлы, затем подстановки."""
-        target = max(0, int(self._cfg.autoplay.list_target))
+    def _replenish(self, srv: MusicServer, available: list[str]) -> bool:
+        """Добрать список до ``list_target`` строго в порядке манифеста волны.
+
+        Для пункта волны по курсору: если файл уже скачан сервером — забираем его
+        (скачать → удалить на сервере); если пункт есть в Библиотеке (сервер его не
+        качал, потому что он «известен») — подставляем оттуда. Пункт, которого пока
+        нет нигде, ждём (волна ещё едет); если он так и не появился дольше
+        ``autoplay.wave_stall_seconds`` — пропускаем, чтобы не застрять навсегда.
+        """
+        cfg = self._cfg
+        target = max(0, int(cfg.autoplay.list_target))
         need = target - len(queue_ops.local_files(self._mpd))
         if need <= 0:
             return False
 
+        server_files = [n for n in available if n.lower().endswith(AUDIO_EXT)]
+        _sig, titles, cursor, stall_since = wavestate.wave(cfg)
+        now = time.time()
+        stall_limit = max(1.0, float(cfg.autoplay.wave_stall_seconds))
         added = False
 
-        # 1) Уже скачанное сервером (незабранные .ogg) — забираем по одному.
-        for name in sorted(available):
-            if need <= 0:
-                break
-            if not self._take_from_server(srv, name):
+        while need > 0 and cursor < len(titles):
+            title = titles[cursor]
+            resolved = self._resolve_title(title, server_files)
+
+            if resolved is None:
+                if self._wave_incoming(srv, server_files):
+                    break  # волна ещё едет — подождём следующий такт
+                if stall_since is None:
+                    wavestate.set_stall(cfg, now)
+                    break
+                if now - stall_since < stall_limit:
+                    break
+                log.info("music fetch: пункт волны пропущен (нет нигде): %r", title)
+                cursor += 1
+                wavestate.advance(cfg, 1)
+                stall_since = None
                 continue
+
+            kind, name = resolved
+            if kind == "library":
+                ok = queue_ops.add_local(self._mpd, name)
+            else:
+                ok = self._take_from_server(srv, name)
+                try:
+                    server_files.remove(name)
+                except ValueError:
+                    pass
+            if not ok:
+                wavestate.set_stall(cfg, now)
+                break
+
             added = True
             need -= 1
+            cursor += 1
+            wavestate.advance(cfg, 1)
+            stall_since = None
 
-        # 2) Подстановка из Библиотеки: сервер предлагал трек, но не качал (он есть).
-        for title in manifest:
-            if need <= 0:
-                break
-            name = self._library_match(title)
-            if not name or name in self._substituted:
-                continue
-            if queue_ops.add_local(self._mpd, name):
-                self._substituted.add(name)
-                added = True
-                need -= 1
+        # Страховка: манифест кончился, а на сервере остались незабранные файлы
+        # (например, имя файла не совпало с названием в манифесте) — забираем,
+        # чтобы они не пропали и не мешали следующей волне.
+        if need > 0 and cursor >= len(titles):
+            for name in sorted(server_files):
+                if need <= 0:
+                    break
+                if self._take_from_server(srv, name):
+                    added = True
+                    need -= 1
 
         return added
+
+    def _resolve_title(self, title: str, server_files: list[str]) -> tuple[str, str] | None:
+        """Откуда взять пункт волны: ``("server", файл)`` / ``("library", файл)``.
+
+        ``None`` — пункта нет ни на сервере, ни в Библиотеке (может быть ещё в пути).
+        Сначала точное совпадение с серверным файлом, затем Библиотека, затем
+        серверный файл по вхождению.
+        """
+        want = titles.normalize_title(title)
+        if not want:
+            return None
+        for name in server_files:
+            if titles.normalize_title(os.path.splitext(name)[0]) == want:
+                return "server", name
+        name = self._library_match(title)
+        if name:
+            return "library", name
+        for name in server_files:
+            if want in titles.normalize_title(os.path.splitext(name)[0]):
+                return "server", name
+        return None
+
+    def _wave_incoming(self, srv: MusicServer, server_files: list[str]) -> bool:
+        """Волна ещё в пути: на сервере есть файлы, висит запрос или флаг загрузки."""
+        if server_files:
+            return True
+        if wavestate.is_pending(self._cfg):
+            return True
+        try:
+            return srv.exists(self._cfg.music_server.request_name)
+        except Exception:  # noqa: BLE001 — сервер внешний
+            return False
 
     def _take_from_server(self, srv: MusicServer, name: str) -> bool:
         """Скачать ``name`` в библиотеку, забрать обложку, удалить на сервере."""
@@ -138,17 +218,18 @@ class MusicFetcher:
             log.debug("music fetch: обложку %s не забрали", cover, exc_info=True)
 
     # --- манифест (что сервер выбрал) -------------------------------------
-    def _manifest(self, srv: MusicServer) -> list[str]:
-        """Прочитать ``playlist.txt`` (по одному названию на строку).
+    def _read_manifest(self, srv: MusicServer) -> tuple[str, list[str]]:
+        """Прочитать ``playlist.txt`` → ``(sig, titles)``.
 
-        Смена содержимого сбрасывает отметки подстановок.
+        Манифест машинный: одно название на строку. Редкую ветку ошибки сервера
+        («НЕ НАЙДЕНО») считаем пустой волной. ``sig`` — хэш содержимого; по нему
+        :mod:`wavestate` понимает, что пришла новая волна (и сбрасывает курсор).
         """
         text = srv.read_text(self._cfg.music_server.playlist_name) or ""
         sig = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        if sig != self._manifest_sig:
-            self._manifest_sig = sig
-            self._substituted = set()
-        return [line.strip() for line in text.splitlines() if line.strip()]
+        if _is_error_manifest(text):
+            return sig, []
+        return sig, [line.strip() for line in text.splitlines() if line.strip()]
 
     def _library_match(self, title: str) -> str | None:
         """Найти в библиотеке файл, соответствующий названию из манифеста."""

@@ -199,7 +199,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
 
     @app.get("/api/orders")
     def api_orders():
-        """«Мой плейлист» — живая очередь MPD + флаг загрузки новой волны."""
+        """«Мой плейлист» — живая очередь MPD + остаток волны + флаг загрузки."""
         try:
             with mpd() as client:
                 cur = _int(client.status().get("song"), -1)
@@ -208,9 +208,22 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                     view = _song_view(entry)
                     view["removable"] = _int(entry.get("Pos"), -1) != cur
                     items.append(view)
-            return jsonify({"items": items, "pending": wavestate.is_pending(cfg)})
         except (MPDError, OSError) as exc:
             return jsonify({"items": [], "pending": False, "error": str(exc)})
+
+        # «Хвост» списка: названия волны, ещё не ставшие локальными треками.
+        # Показываем их, чтобы весь список из 9 (3 локальных + 6 волны) был на
+        # экране. Они пассивны: не удаляются и не запускаются вручную.
+        for i, title in enumerate(wavestate.remaining(cfg)):
+            items.append({
+                "id": f"wave:{i}",
+                "title": title,
+                "subtitle": "",
+                "duration": 0,
+                "state": "wave",
+                "removable": False,
+            })
+        return jsonify({"items": items, "pending": wavestate.is_pending(cfg)})
 
     # --- управление ------------------------------------------------------
     @app.post("/api/play")

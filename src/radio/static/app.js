@@ -209,6 +209,8 @@
 
       const isLibrary = (source === "library");
       const isOrders = (source === "orders");
+      const isWave = item.state === "wave";
+      if (isWave) btn.classList.add("wave");
 
       if (selectable) {
         const on = state.library.selected.has(item.id);
@@ -226,7 +228,7 @@
       title.textContent = item.title || "Без названия";
       const artist = document.createElement("span");
       artist.className = "track-artist";
-      artist.textContent = item.subtitle || "";
+      artist.textContent = item.subtitle || (isWave ? "из очереди волны" : "");
       body.append(title, artist);
 
       const dur = document.createElement("span");
@@ -260,7 +262,7 @@
       let swipeDistance = 0;
       let toastShown = false;
 
-      if (isLibrary || isOrders) {
+      if ((isLibrary || isOrders) && !isWave) {
         li.className = "track-wrapper";
 
         btn.addEventListener("pointerdown", (e) => {
@@ -398,6 +400,11 @@
       }
 
       btn.addEventListener("click", (e) => {
+        if (isWave) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (source === "library" && isLongPress) {
           isLongPress = false;
           e.preventDefault();

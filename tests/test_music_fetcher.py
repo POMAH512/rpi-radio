@@ -347,3 +347,90 @@ def test_pending_cleared_after_first_track_arrives(cfg, fake_ssh):
     MusicFetcher(cfg, FakeMPD()).tick()
 
     assert wavestate.is_pending(cfg) is False
+
+
+# --- волна: порядок манифеста, курсор, пропуск, «едет» ---------------------
+
+def test_takes_server_files_in_manifest_order(cfg, fake_ssh):
+    """Файлы с сервера берём в порядке манифеста, а не по алфавиту."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 1
+    fake_ssh.sftp.files = {
+        "A Title.ogg": b"a",
+        "B Title.ogg": b"b",
+        "playlist.txt": "B Title\nA Title\n".encode("utf-8"),
+    }
+    mpd = FakeMPD()
+    MusicFetcher(cfg, mpd).tick()
+
+    assert _added(mpd) == ["B Title.ogg"]
+
+
+def test_new_wave_resets_cursor(cfg, fake_ssh):
+    """Новый манифест (другое содержимое) — новая волна, курсор с нуля."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 1
+    lib = Path(cfg.paths.library)
+    (lib / "T1.ogg").write_bytes(b"x")
+    (lib / "T2.ogg").write_bytes(b"x")
+    fake_ssh.sftp.files = {"playlist.txt": "T1\n".encode("utf-8")}
+    mpd1 = FakeMPD()
+
+    MusicFetcher(cfg, mpd1).tick()
+    assert _added(mpd1) == ["T1.ogg"]
+
+    fake_ssh.sftp.files["playlist.txt"] = "T2\n".encode("utf-8")
+    mpd2 = FakeMPD()
+    MusicFetcher(cfg, mpd2).tick()
+    assert _added(mpd2) == ["T2.ogg"]
+
+
+def test_unavailable_wave_title_skipped_after_stall(cfg, fake_ssh, monkeypatch):
+    """Пункт, которого нет нигде, пропускаем только после wave_stall_seconds."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 1
+    cfg.autoplay.wave_stall_seconds = 10
+    Path(cfg.paths.library, "Real.ogg").write_bytes(b"x")
+    fake_ssh.sftp.files = {"playlist.txt": "Ghost\nReal\n".encode("utf-8")}
+
+    t = [1000.0]
+    monkeypatch.setattr("radio.music_fetcher.time.time", lambda: t[0])
+    mpd = FakeMPD()
+    fetcher = MusicFetcher(cfg, mpd)
+
+    fetcher.tick()
+    assert _added(mpd) == []  # упёрлись в Ghost, ждём
+    t[0] = 1005.0
+    fetcher.tick()
+    assert _added(mpd) == []  # ещё не истёк stall
+    t[0] = 1011.0
+    fetcher.tick()
+    assert _added(mpd) == ["Real.ogg"]  # Ghost пропущен, берём следующий пункт
+
+
+def test_waits_when_wave_still_incoming(cfg, fake_ssh):
+    """Пока на сервере есть файлы, не считаем пункт пропавшим (волна едет)."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 1
+    fake_ssh.sftp.files = {
+        "playlist.txt": "Ghost\n".encode("utf-8"),
+        "Some Other.ogg": b"x",
+    }
+    mpd = FakeMPD()
+    MusicFetcher(cfg, mpd).tick()
+
+    assert _added(mpd) == []
+    assert wavestate.wave(cfg)[2] == 0  # курсор не сдвинулся
+
+
+def test_error_manifest_is_ignored(cfg, fake_ssh):
+    """Ветка ошибки сервера в playlist.txt — это не волна."""
+    cfg.music_server.remote_dir = "/remote"
+    fake_ssh.sftp.files = {
+        "playlist.txt": "🚫 НЕ НАЙДЕНО ТРЕКОВ НИ ПО ОДНОМУ ЗАПРОСУ!".encode("utf-8")
+    }
+    mpd = FakeMPD()
+    MusicFetcher(cfg, mpd).tick()
+
+    assert _added(mpd) == []
+    assert wavestate.wave(cfg)[1] == []

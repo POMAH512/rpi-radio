@@ -226,3 +226,24 @@ def test_pending_flag_set_on_request(cfg):
 
     _autoplay(cfg, FakeMPD(), FakeServer()).tick()
     assert wavestate.is_pending(cfg) is True
+
+
+def test_does_not_request_while_wave_not_exhausted(cfg):
+    """Волна ещё не пройдена (в манифесте есть пункты) — новую не заказываем."""
+    from radio import wavestate
+
+    wavestate.set_wave(cfg, "sig", ["A", "B", "C"])
+    server = FakeServer()
+    _autoplay(cfg, FakeMPD(), server).tick()
+    assert server.requests == []
+
+
+def test_requests_when_wave_exhausted(cfg):
+    """Все пункты волны пройдены и сервер пуст — заказываем новую."""
+    from radio import wavestate
+
+    wavestate.set_wave(cfg, "sig", ["A", "B", "C"])
+    wavestate.advance(cfg, 3)
+    server = FakeServer()
+    _autoplay(cfg, FakeMPD(), server).tick()
+    assert server.requests == ["Band Song"]

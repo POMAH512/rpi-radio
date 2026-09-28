@@ -21,6 +21,86 @@ _RE_SPACES = re.compile(r"\s+")
 #: Расширения, которые участвуют в сопоставлении.
 _OGG_EXT = ".ogg"
 
+#: Аудио-расширения, которые срезаем при показе названия.
+_AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
+
+#: «Шумовые» основы слов из YouTube-заголовков — сравниваем по началу слова,
+#: чтобы ловить словоформы («клип», «клипа», «премьера», «качестве»).
+_NOISE_STEMS = (
+    "клип", "премьер", "качеств", "высок", "официальн", "ремастер", "видео",
+    "музык", "аудио", "новинк",
+    "premiere", "quality", "official", "remaster", "video", "music", "audio",
+    "lyric", "skit", "feat", "clip", "mood",
+)
+#: Точечные «шумовые» токены.
+_NOISE_EXACT = frozenset({"hd", "hq", "4k", "ft", "re", "rec"})
+#: Разделители «хвостов»: всё после них — кредиты/канал, не название.
+_TAIL_SEPS = ("•", "@")
+_RE_PIPE = re.compile(r"[|｜]")
+_RE_BRACKET = re.compile(r"[\(\[\{]([^\(\)\[\]\{\}]*)[\)\]\}]")
+_RE_YEAR = re.compile(r"(?:19|20)\d{2}")
+_RE_TOKENS = re.compile(r"[\s,;:/\-\u2013\u2014|•]+")
+_RE_SPACED_DASH = re.compile(r"\s+[\-\u2013\u2014]+\s+")
+_RE_EDGE_JUNK = " —-–—•|@,.;:"
+
+
+def _is_noise_token(token: str) -> bool:
+    """Служебное ли слово (премьера, клипа, официальный, качество, год)."""
+    clean = token.strip(".,!?()[]{}«»\"'").lower()
+    if not clean:
+        return True
+    if _RE_YEAR.fullmatch(clean) or clean in _NOISE_EXACT:
+        return True
+    return any(clean.startswith(stem) for stem in _NOISE_STEMS)
+
+
+def _is_noise_group(text: str) -> bool:
+    """Целиком ли кусок текста «шумом» (ключевые слова, годы, пунктуация)."""
+    tokens = [t for t in _RE_TOKENS.split(text) if t]
+    if not tokens:
+        return True
+    return all(_is_noise_token(tok) for tok in tokens)
+
+
+def clean_display(name: str) -> str:
+    """Причесать название для показа (файлы и теги НЕ меняем).
+
+    Убирает из YouTube-заголовков «шум»: хвосты после ``•``/``@`` (skit., feat.,
+    ``@канал``), сегменты между ``|`` и разделённые тире куски, а также скобки —
+    если они состоят только из служебных слов (премьера, official video, высокое
+    качество, HD, музыка) и годов. Осмысленные скобки (``(OST «Метро»)``,
+    ``(Медлячок)``) сохраняются. Тире приводится к ``—``. Пустая строка → ``""``.
+    """
+    text = (name or "").strip()
+    if not text:
+        return ""
+    stem, ext = os.path.splitext(text)
+    if ext.lower() in _AUDIO_EXTS:
+        text = stem
+
+    for sep in _TAIL_SEPS:
+        if sep in text:
+            text = text.split(sep, 1)[0]
+
+    segments = [seg for seg in _RE_PIPE.split(text)]
+    meaningful = [seg for seg in segments if seg.strip() and not _is_noise_group(seg)]
+    if meaningful:
+        text = " ".join(meaningful)
+
+    text = _RE_BRACKET.sub(
+        lambda m: "" if _is_noise_group(m.group(1)) else m.group(0), text
+    )
+
+    # «Тире-сегменты»: выбрасываем те, что целиком из служебных слов.
+    dash_parts = [p for p in _RE_SPACED_DASH.split(text) if p.strip()]
+    kept = [p for p in dash_parts if not _is_noise_group(p)]
+    if kept:
+        text = " — ".join(kept)
+
+    text = _RE_SPACED_DASH.sub(" — ", text)
+    text = _RE_SPACES.sub(" ", text).strip(_RE_EDGE_JUNK)
+    return _RE_SPACES.sub(" ", text).strip()
+
 
 def normalize_title(title: str) -> str:
     """Нормализовать название для сравнения.

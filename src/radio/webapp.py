@@ -61,8 +61,10 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
 
     def _song_view(entry: dict) -> dict:
         path = entry.get("file", "")
-        title = entry.get("Title") or entry.get("Name") or _basename(path)
-        extra = entry.get("Artist", "")
+        title = titles.clean_display(
+            entry.get("Title") or entry.get("Name") or _basename(path)
+        )
+        extra = titles.clean_display(entry.get("Artist", ""))
         return {"id": path, "title": title, "subtitle": extra, "duration": _secs(entry)}
 
     def _library_files(client: MPDClient) -> list[str]:
@@ -166,8 +168,8 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 "volume": volume,
                 "source": "song",
                 "station_id": None,
-                "title": song.get("Title") or _basename(file),
-                "subtitle": song.get("Artist", ""),
+                "title": titles.clean_display(song.get("Title") or _basename(file)),
+                "subtitle": titles.clean_display(song.get("Artist", "")),
                 "has_next": any(p > cur for p in positions),
                 "has_prev": any(p < cur for p in positions),
             }
@@ -250,7 +252,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         for i, title in enumerate(wavestate.remaining(cfg)):
             items.append({
                 "id": f"wave:{i}",
-                "title": title,
+                "title": titles.clean_display(title),
                 "subtitle": "",
                 "duration": 0,
                 "state": "wave",

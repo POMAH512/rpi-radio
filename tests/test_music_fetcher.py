@@ -408,8 +408,8 @@ def test_unavailable_wave_title_skipped_after_stall(cfg, fake_ssh, monkeypatch):
     assert _added(mpd) == ["Real.ogg"]  # Ghost пропущен, берём следующий пункт
 
 
-def test_waits_when_wave_still_incoming(cfg, fake_ssh):
-    """Пока на сервере есть файлы, не считаем пункт пропавшим (волна едет)."""
+def test_server_files_alone_do_not_hold_cursor(cfg, fake_ssh):
+    """Серверные файлы сами по себе не удерживают курсор (они могут быть чужими)."""
     cfg.music_server.remote_dir = "/remote"
     cfg.autoplay.list_target = 1
     fake_ssh.sftp.files = {
@@ -420,7 +420,36 @@ def test_waits_when_wave_still_incoming(cfg, fake_ssh):
     MusicFetcher(cfg, mpd).tick()
 
     assert _added(mpd) == []
-    assert wavestate.wave(cfg)[2] == 0  # курсор не сдвинулся
+    assert wavestate.wave(cfg)[2] == 0  # курсор не сдвинулся (ждём волну)
+
+
+def test_waits_while_request_pending(cfg, fake_ssh):
+    """Пока на сервере висит запрос/флаг волны — пункт не пропускаем."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 1
+    fake_ssh.sftp.files = {"playlist.txt": "Ghost\n".encode("utf-8")}
+    wavestate.set_pending(cfg, True, ttl=300)
+
+    MusicFetcher(cfg, FakeMPD()).tick()
+
+    _sig, _titles, cursor, stall_since = wavestate.wave(cfg)
+    assert cursor == 0
+    assert stall_since is None  # даже таймер ожидания не запускаем
+
+
+def test_skips_title_already_passed_by_server(cfg, fake_ssh):
+    """Пункт, который сервер уже перешагнул, пропускаем сразу (без stall)."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 1
+    fake_ssh.sftp.files = {
+        "playlist.txt": "Ghost\nReal\n".encode("utf-8"),
+        "Real.ogg": b"x",
+    }
+    mpd = FakeMPD()
+    MusicFetcher(cfg, mpd).tick()
+
+    assert _added(mpd) == ["Real.ogg"]
+    assert wavestate.wave(cfg)[2] == 2  # Ghost пропущен, Real взят
 
 
 def test_error_manifest_is_ignored(cfg, fake_ssh):

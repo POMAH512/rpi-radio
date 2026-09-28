@@ -112,7 +112,16 @@ class MusicFetcher:
             resolved = self._resolve_title(title, server_files)
 
             if resolved is None:
-                if self._wave_incoming(srv, server_files):
+                if self._later_file_exists(titles, cursor, server_files):
+                    # Сервер качает волну по порядку: если файл любого следующего
+                    # пункта уже приехал, текущий он пропустил (неизвестен/сбой) —
+                    # ждать его бессмысленно, иначе очередь так и останется пустой.
+                    log.info("music fetch: пункт волны пропущен (сервер его не качал): %r", title)
+                    cursor += 1
+                    wavestate.advance(cfg, 1)
+                    stall_since = None
+                    continue
+                if self._wave_incoming(srv):
                     break  # волна ещё едет — подождём следующий такт
                 if stall_since is None:
                     wavestate.set_stall(cfg, now)
@@ -178,10 +187,30 @@ class MusicFetcher:
                 return "server", name
         return None
 
-    def _wave_incoming(self, srv: MusicServer, server_files: list[str]) -> bool:
-        """Волна ещё в пути: на сервере есть файлы, висит запрос или флаг загрузки."""
-        if server_files:
-            return True
+    def _later_file_exists(
+        self, titles_list: list[str], cursor: int, server_files: list[str]
+    ) -> bool:
+        """Есть ли на сервере файл любого пункта волны ПОСЛЕ текущего.
+
+        Сервер качает отобранные треки по порядку манифеста, поэтому такой файл
+        означает: сервер уже перешагнул текущий пункт (он неизвестен или сбой) —
+        значит, текущий пункт не приедет.
+        """
+        for title in titles_list[cursor + 1:]:
+            want = titles.normalize_title(title)
+            if not want:
+                continue
+            for name in server_files:
+                if want in titles.normalize_title(os.path.splitext(name)[0]):
+                    return True
+        return False
+
+    def _wave_incoming(self, srv: MusicServer) -> bool:
+        """Волна ещё в пути: висит запрос на сервере или поднят флаг загрузки.
+
+        Присутствие «каких-то» файлов на сервере само по себе ничего не значит —
+        они могут относиться к другим пунктам волны или остаться от прошлой.
+        """
         if wavestate.is_pending(self._cfg):
             return True
         try:

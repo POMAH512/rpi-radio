@@ -592,3 +592,54 @@ def test_now_radio_flags_wrap(cfg):
 def test_now_idle_flags_false(cfg):
     data = _client(cfg, FakeMPD())[0].get("/api/now").get_json()
     assert data["has_next"] is False and data["has_prev"] is False
+
+
+# --- кнопки погоды/праздников (/api/announce) ----------------------------
+
+def test_api_announce_weather(cfg, monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(webapp.announcements, "is_busy", lambda: False)
+    monkeypatch.setattr(
+        webapp.announcements,
+        "announce_kind",
+        lambda kind, _cfg, _mpd, *, blocking=True: (calls.append((kind, blocking)), True)[1],
+    )
+    client, _, _ = _client(cfg, FakeMPD())
+    res = client.post("/api/announce", json={"kind": "weather"})
+    assert res.status_code == 200 and res.get_json()["ok"] is True
+    assert calls == [("weather", False)]
+
+
+def test_api_announce_holidays(cfg, monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(webapp.announcements, "is_busy", lambda: False)
+    monkeypatch.setattr(
+        webapp.announcements,
+        "announce_kind",
+        lambda kind, _cfg, _mpd, *, blocking=True: (calls.append((kind, blocking)), True)[1],
+    )
+    client, _, _ = _client(cfg, FakeMPD())
+    res = client.post("/api/announce", json={"kind": "holidays"})
+    assert res.status_code == 200
+    assert calls == [("holidays", False)]
+
+
+def test_api_announce_rejects_unknown_kind(cfg):
+    client, _, _ = _client(cfg, FakeMPD())
+    res = client.post("/api/announce", json={"kind": "news"})
+    assert res.status_code == 400
+
+
+def test_api_announce_busy(cfg, monkeypatch):
+    monkeypatch.setattr(webapp.announcements, "is_busy", lambda: True)
+    client, _, _ = _client(cfg, FakeMPD())
+    res = client.post("/api/announce", json={"kind": "holidays"})
+    assert res.status_code == 409
+
+
+def test_api_announce_skip_when_busy_race(cfg, monkeypatch):
+    monkeypatch.setattr(webapp.announcements, "is_busy", lambda: False)
+    monkeypatch.setattr(webapp.announcements, "announce_kind", lambda *a, **k: False)
+    client, _, _ = _client(cfg, FakeMPD())
+    res = client.post("/api/announce", json={"kind": "weather"})
+    assert res.status_code == 409

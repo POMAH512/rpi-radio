@@ -20,8 +20,10 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+import threading
 from typing import Callable
 
+from . import holidays, tts, weather
 from .config import Config
 from .mpd import MPDClient
 
@@ -33,6 +35,52 @@ Run = Callable[..., object]
 _VOLUME_RE = re.compile(r"(\d+)\s*%")
 _PACTL = "pactl"
 
+#: Одновременно звучит только одно объявление (RLock — ``announce_kind``
+#: держит его и вызывает ``announce`` в том же потоке).
+_LOCK = threading.RLock()
+
+#: Виды тематических объявлений для кнопок и расписания.
+KINDS = ("weather", "holidays")
+
+
+def is_busy() -> bool:
+    """``True``, если объявление звучит прямо сейчас."""
+    if _LOCK.acquire(blocking=False):
+        _LOCK.release()
+        return False
+    return True
+
+
+def announce_kind(
+    kind: str, cfg: Config, mpd: MPDClient, *, blocking: bool = True
+) -> bool:
+    """Озвучить тематическое объявление: ``weather`` или ``holidays``.
+
+    Текст берётся из :mod:`weather`/:mod:`holidays`, синтезируется через
+    :func:`tts.synthesize` и играется поверх музыки. Возвращает ``False``,
+    если объявление уже идёт (при ``blocking=False``), вид неизвестен или
+    не удалось подготовить озвучку.
+    """
+    if not _LOCK.acquire(blocking=blocking):
+        logger.info("Объявление уже идёт — %s пропущено", kind)
+        return False
+    try:
+        if kind == "weather":
+            text = weather.get_weather_text(cfg)
+        elif kind == "holidays":
+            text = holidays.get_holiday_text(cfg)
+        else:
+            logger.warning("Неизвестный вид объявления: %s", kind)
+            return False
+        path = tts.synthesize(text, cfg)
+        if not path:
+            logger.warning("Не удалось подготовить озвучку: %s", kind)
+            return False
+        announce(path, cfg, mpd)
+        return True
+    finally:
+        _LOCK.release()
+
 
 def announce(audio_path: str, cfg: Config, mpd: MPDClient) -> None:
     """Проиграть ``audio_path`` поверх музыки, вернув прежнее состояние MPD."""
@@ -40,28 +88,29 @@ def announce(audio_path: str, cfg: Config, mpd: MPDClient) -> None:
     was_playing = False
     sink: str | None = None
     restore: int | None = None
-    try:
-        was_playing = mpd.state() == "play"
-        mpd.pause(True)
+    with _LOCK:
+        try:
+            was_playing = mpd.state() == "play"
+            mpd.pause(True)
 
-        if cfg.announcements.match_mpd_volume:
-            sink, restore = _match_music_volume(cfg, mpd, run)
+            if cfg.announcements.match_mpd_volume:
+                sink, restore = _match_music_volume(cfg, mpd, run)
 
-        logger.info("Объявление: играю %s через %s", audio_path, cfg.announcements.player)
-        run([cfg.announcements.player, audio_path], check=False)
-    except Exception:  # noqa: BLE001 — объявление не должно ломать эфир
-        logger.exception("Объявление не удалось: %s", audio_path)
-    finally:
-        if sink is not None and restore is not None:
-            try:
-                _set_sink_volume(sink, restore, run)
-            except Exception:  # noqa: BLE001
-                logger.exception("Не удалось вернуть громкость sink %s", sink)
-        if was_playing:
-            try:
-                mpd.pause(False)
-            except Exception:  # noqa: BLE001
-                logger.exception("Не удалось возобновить воспроизведение MPD")
+            logger.info("Объявление: играю %s через %s", audio_path, cfg.announcements.player)
+            run([cfg.announcements.player, audio_path], check=False)
+        except Exception:  # noqa: BLE001 — объявление не должно ломать эфир
+            logger.exception("Объявление не удалось: %s", audio_path)
+        finally:
+            if sink is not None and restore is not None:
+                try:
+                    _set_sink_volume(sink, restore, run)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Не удалось вернуть громкость sink %s", sink)
+            if was_playing:
+                try:
+                    mpd.pause(False)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Не удалось возобновить воспроизведение MPD")
 
 
 def _match_music_volume(

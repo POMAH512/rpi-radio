@@ -11,6 +11,8 @@ API (контракт зафиксирован, UI в `templates/index.html` + `
     POST /api/control      → play/pause/toggle/stop/next/prev
     POST /api/volume       → установить громкость
     POST /api/order        → отправить заказ (смена волны) на внешний сервер
+    POST /api/orders/remove → убрать треки из «Моего плейлиста»
+    POST /api/announce     → озвучить погоду/праздники (кнопки в плеере)
     POST /api/library/delete → удалить выбранные треки из библиотеки
 """
 
@@ -22,7 +24,7 @@ from contextlib import contextmanager
 
 from flask import Flask, jsonify, render_template, request
 
-from . import queue_ops, stations as stations_mod, titles, wavestate
+from . import announcements, queue_ops, stations as stations_mod, titles, wavestate
 from .config import Config
 from .mpd import MPDClient, MPDError
 from .server_client import MusicServer
@@ -319,6 +321,24 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
             return jsonify({"ok": True})
         except (MPDError, OSError) as exc:
             return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/announce")
+    def api_announce():
+        """Кнопки «погода»/«праздники»: озвучить то же, что делает расписание."""
+        kind = str(_payload().get("kind", "")).strip()
+        if kind not in announcements.KINDS:
+            return jsonify({"ok": False, "error": "Неизвестный вид объявления"}), 400
+        if announcements.is_busy():
+            return jsonify({"ok": False, "error": "Уже говорю"}), 409
+        try:
+            with mpd() as client:
+                ok = announcements.announce_kind(kind, cfg, client, blocking=False)
+        except (MPDError, OSError) as exc:
+            logger.warning("announce: %s", exc)
+            return jsonify({"ok": False, "error": str(exc)}), 502
+        if not ok:
+            return jsonify({"ok": False, "error": "Уже говорю"}), 409
+        return jsonify({"ok": True})
 
     @app.post("/api/volume")
     def api_volume():

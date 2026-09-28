@@ -19,7 +19,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import announcements, holidays, jingles, tts, weather
+from . import announcements, jingles
 from .autoplay import Autoplay
 from .config import Config
 from .mpd import MPDClient, MPDError
@@ -127,18 +127,16 @@ class RadioService:
     def _play_schedule_item(self, item, mpd: MPDClient) -> None:
         log.info("Расписание: %s (%s)", item.action, item.kind)
         if item.kind == "file":
-            path = item.action
+            if item.action:
+                announcements.announce(item.action, self.cfg, mpd)
+            else:
+                log.warning("Нечего озвучивать для расписания")
         elif item.kind == "weather":
-            path = tts.synthesize(weather.get_weather_text(self.cfg), self.cfg)
+            announcements.announce_kind("weather", self.cfg, mpd)
         elif item.kind == "holyday":
-            path = tts.synthesize(holidays.get_holiday_text(self.cfg), self.cfg)
+            announcements.announce_kind("holidays", self.cfg, mpd)
         else:
             log.warning("Неизвестный kind=%s", item.kind)
-            return
-        if path:
-            announcements.announce(path, self.cfg, mpd)
-        else:
-            log.warning("Нечего озвучивать для %s", item.action)
 
     def _run_jingles(self) -> None:
         mpd = MPDClient(self.cfg.mpd).connect()

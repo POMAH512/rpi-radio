@@ -696,6 +696,8 @@
     $("btn-play-pause").addEventListener("click", () => control("toggle"));
     $("btn-next").addEventListener("click", () => control("next"));
     $("btn-prev").addEventListener("click", () => control("prev"));
+    $("btn-weather").addEventListener("click", () => announce("weather"));
+    $("btn-holidays").addEventListener("click", () => announce("holidays"));
   }
 
   async function control(action) {
@@ -704,6 +706,22 @@
       pollNow();
     } catch (_e) {
       toast("Команда не выполнена", "error");
+    }
+  }
+
+  async function announce(kind) {
+    const btn = $(kind === "weather" ? "btn-weather" : "btn-holidays");
+    if (btn.disabled) return;
+    const label = kind === "weather" ? "погоду" : "праздники";
+    btn.disabled = true;
+    toast(`Включаю ${label}…`, "info");
+    try {
+      await apiPost("/api/announce", { kind });
+      pollNow();
+    } catch (e) {
+      toast((e && e.message) || "Не удалось включить объявление", "error");
+    } finally {
+      btn.disabled = false;
     }
   }
 

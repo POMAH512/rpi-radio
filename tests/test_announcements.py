@@ -106,3 +106,78 @@ def test_announce_plays_normally_when_mpd_volume_unknown(cfg):
     assert ("pactl", "get-default-sink") not in calls
     assert (cfg.announcements.player, "/tmp/voice.mp3") in calls
     assert ("pause", False) in calls
+
+
+# --- тематические объявления по кнопке (погода/праздники) ----------------
+
+class FakeLock:
+    """Подмена ``_LOCK``: свободен/занят без потоков."""
+
+    def __init__(self, free: bool = True) -> None:
+        self.free = free
+
+    def acquire(self, blocking: bool = True) -> bool:
+        if self.free:
+            self.free = False
+            return True
+        return False
+
+    def release(self) -> None:
+        self.free = True
+
+
+def test_announce_kind_weather(monkeypatch):
+    from radio import announcements as ann
+
+    played: list[str] = []
+    monkeypatch.setattr(ann.weather, "get_weather_text", lambda cfg: "Сейчас ясно.")
+    monkeypatch.setattr(ann.tts, "synthesize", lambda text, cfg: "/tmp/w.mp3")
+    monkeypatch.setattr(ann, "announce", lambda path, cfg, mpd: played.append(path))
+
+    assert ann.announce_kind("weather", object(), object()) is True
+    assert played == ["/tmp/w.mp3"]
+
+
+def test_announce_kind_holidays(monkeypatch):
+    from radio import announcements as ann
+
+    played: list[str] = []
+    monkeypatch.setattr(ann.holidays, "get_holiday_text", lambda cfg: "Сегодня праздник.")
+    monkeypatch.setattr(ann.tts, "synthesize", lambda text, cfg: "/tmp/h.mp3")
+    monkeypatch.setattr(ann, "announce", lambda path, cfg, mpd: played.append(path))
+
+    assert ann.announce_kind("holidays", object(), object()) is True
+    assert played == ["/tmp/h.mp3"]
+
+
+def test_announce_kind_unknown():
+    from radio import announcements as ann
+
+    assert ann.announce_kind("news", object(), object()) is False
+
+
+def test_announce_kind_synth_failure(monkeypatch):
+    from radio import announcements as ann
+
+    monkeypatch.setattr(ann.weather, "get_weather_text", lambda cfg: "текст")
+    monkeypatch.setattr(ann.tts, "synthesize", lambda text, cfg: None)
+
+    assert ann.announce_kind("weather", object(), object()) is False
+
+
+def test_announce_kind_nonblocking_when_busy(monkeypatch):
+    from radio import announcements as ann
+
+    monkeypatch.setattr(ann, "_LOCK", FakeLock(free=False))
+
+    assert ann.announce_kind("weather", object(), object(), blocking=False) is False
+
+
+def test_is_busy(monkeypatch):
+    from radio import announcements as ann
+
+    monkeypatch.setattr(ann, "_LOCK", FakeLock(free=False))
+    assert ann.is_busy() is True
+
+    monkeypatch.setattr(ann, "_LOCK", FakeLock(free=True))
+    assert ann.is_busy() is False

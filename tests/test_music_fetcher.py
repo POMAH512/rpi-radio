@@ -244,6 +244,29 @@ def test_substitution_not_repeated(cfg, fake_ssh):
     assert _added(mpd) == ["Already Track.ogg"]
 
 
+def test_wave_title_already_in_queue_does_not_stall_refill(cfg, fake_ssh):
+    """Первый пункт волны уже стоит в очереди — он не должен блокировать добор.
+
+    Регресс: раньше ``add_local`` отказывал на дубликате, фетчер считал это сбоем,
+    взводил stall и стоял на этом пункте, поэтому список не добирался до target.
+    """
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 3
+    cfg.autoplay.wave_stall_seconds = 10
+    Path(cfg.paths.library, "Paskha.ogg").write_bytes(b"x")
+    Path(cfg.paths.library, "Java.ogg").write_bytes(b"x")
+    fake_ssh.sftp.files = {"playlist.txt": b"Paskha\nJava\n"}
+    mpd = FakeMPD(queue=["Paskha.ogg"], current="Paskha.ogg")
+
+    fetcher = MusicFetcher(cfg, mpd)
+    fetcher.tick()
+
+    assert _added(mpd) == ["Java.ogg"]
+    _sig, _titles, cursor, stall_since = wavestate.wave(cfg)
+    assert cursor == 2  # обе позиции пройдены, на «Paskha» не залипли
+    assert stall_since is None
+
+
 def _make_track(path: Path, mtime: float) -> None:
     path.write_bytes(b"x")
     os.utime(path, (mtime, mtime))

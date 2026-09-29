@@ -109,6 +109,7 @@ class MusicFetcher:
         now = time.time()
         stall_limit = max(1.0, float(cfg.autoplay.wave_stall_seconds))
         added = False
+        present = set(queue_ops.local_files(self._mpd))
 
         while need > 0 and cursor < len(titles):
             title = titles[cursor]
@@ -138,6 +139,14 @@ class MusicFetcher:
                 continue
 
             kind, name = resolved
+            if name in present:
+                # Пункт волны уже стоит в очереди (частый случай: волна начинается
+                # с играющего трека) — добавлять нечего, просто идём к следующему.
+                cursor += 1
+                wavestate.advance(cfg, 1)
+                stall_since = None
+                continue
+
             if kind == "library":
                 ok = queue_ops.add_local(self._mpd, name)
             else:
@@ -147,9 +156,17 @@ class MusicFetcher:
                 except ValueError:
                     pass
             if not ok:
+                if name in queue_ops.local_files(self._mpd):
+                    # add_local отказал, потому что трек уже в очереди, — не сбой.
+                    present.add(name)
+                    cursor += 1
+                    wavestate.advance(cfg, 1)
+                    stall_since = None
+                    continue
                 wavestate.set_stall(cfg, now)
                 break
 
+            present.add(name)
             added = True
             need -= 1
             cursor += 1

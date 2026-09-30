@@ -282,9 +282,6 @@ class MusicFetcher:
 
     def _library_match(self, title: str) -> str | None:
         """Найти в библиотеке файл, соответствующий названию из манифеста."""
-        want = titles.normalize_title(title)
-        if not want:
-            return None
         library = self._cfg.paths.library
         if not os.path.isdir(library):
             return None
@@ -293,14 +290,7 @@ class MusicFetcher:
             if n.lower().endswith(AUDIO_EXT)
             and os.path.isfile(os.path.join(library, n))
         ]
-        # сначала точное совпадение, затем вхождение
-        for name in names:
-            if titles.normalize_title(os.path.splitext(name)[0]) == want:
-                return name
-        for name in names:
-            if want in titles.normalize_title(os.path.splitext(name)[0]):
-                return name
-        return None
+        return titles.library_match_one(title, names)
 
     # --- дедуп: known.txt на сервере --------------------------------------
     def _library_names(self) -> list[str]:

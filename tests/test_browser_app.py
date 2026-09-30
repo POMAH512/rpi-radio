@@ -183,8 +183,19 @@ def test_queue_shows_local_and_wave_tail_and_fallback(cfg):
     for it in data["items"]:
         if it.get("state") == "wave":
             assert it.get("removable") is False
+            assert it.get("source") in ("disk", "server")
     # очередь непуста → заглушка не нужна
     assert data["fallback"] is None
+
+
+def test_queue_wave_tail_source_disk_when_in_library(cfg):
+    """Пункт волны, совпавший с Библиотекой, помечается «с диска»."""
+    (Path(cfg.paths.library) / "B.ogg").write_bytes(b"x")
+    state.set_wave(cfg, "sig", ["B", "C"])
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue").get_json()
+    sources = {it["title"]: it["source"] for it in data["items"] if it.get("state") == "wave"}
+    assert sources == {"B": "disk", "C": "server"}
 
 
 def test_queue_fallback_when_empty(cfg):

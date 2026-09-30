@@ -391,7 +391,9 @@
       title.textContent = item.title || "Без названия";
       const artist = document.createElement("span");
       artist.className = "track-artist";
-      artist.textContent = item.subtitle || (isWave ? "из очереди волны" : "");
+      let sub = item.subtitle;
+      if (!sub && isWave) sub = item.source === "disk" ? "с диска" : "с сервера";
+      artist.textContent = sub || "";
       body.append(title, artist);
 
       const dur = document.createElement("span");

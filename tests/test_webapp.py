@@ -257,7 +257,21 @@ def test_api_orders_includes_wave_tail(cfg):
     assert [i["id"] for i in items] == ["x.ogg", "wave:0", "wave:1"]
     assert items[1]["state"] == "wave"
     assert items[1]["title"] == "Wave A"
+    assert items[1]["source"] == "server"
     assert items[1]["removable"] is False
+
+
+def test_api_orders_wave_tail_source_disk_when_in_library(cfg):
+    """Пункт волны, совпавший с Библиотекой, помечается «с диска»."""
+    from radio import wavestate
+
+    (Path(cfg.paths.library) / "Wave A.ogg").write_bytes(b"x")
+    wavestate.set_wave(cfg, "sig", ["Wave A", "Wave B"])
+    client, _, _ = _client(cfg, FakeMPD())
+    items = client.get("/api/orders").get_json()["items"]
+
+    sources = {i["title"]: i["source"] for i in items if i["state"] == "wave"}
+    assert sources == {"Wave A": "disk", "Wave B": "server"}
 
 
 def test_api_orders_omits_passed_wave_titles(cfg):

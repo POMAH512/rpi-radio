@@ -75,6 +75,20 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 files.append(path)
         return files
 
+    def _library_names() -> list[str]:
+        """Имена ``.ogg`` в локальной библиотеке (без обращения к MPD).
+
+        Нужны, чтобы понять происхождение пункта волны для UI: если название
+        матчится с файлом Библиотеки — сервер его не качает, трек «с диска».
+        """
+        library = cfg.paths.library
+        if not os.path.isdir(library):
+            return []
+        return [
+            n for n in sorted(os.listdir(library))
+            if n.lower().endswith(".ogg") and os.path.isfile(os.path.join(library, n))
+        ]
+
     def _library_path(rel) -> str | None:
         """Безопасно превратить id трека в путь внутри ``library/``.
 
@@ -249,6 +263,9 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         # «Хвост» списка: названия волны, ещё не ставшие локальными треками.
         # Показываем их, чтобы весь список из 9 (3 локальных + 6 волны) был на
         # экране. Они пассивны: не удаляются и не запускаются вручную.
+        # ``source`` — откуда приедет пункт: совпал с Библиотекой → «с диска»
+        # (сервер его не качает), иначе его скачает сервер → «с сервера».
+        library_names = _library_names()
         for i, title in enumerate(wavestate.remaining(cfg)):
             items.append({
                 "id": f"wave:{i}",
@@ -256,6 +273,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 "subtitle": "",
                 "duration": 0,
                 "state": "wave",
+                "source": "disk" if titles.library_match_one(title, library_names) else "server",
                 "removable": False,
             })
         return jsonify({"items": items, "pending": wavestate.is_pending(cfg)})

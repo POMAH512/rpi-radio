@@ -213,3 +213,36 @@ def match_library(query: str, names: list[str]) -> list[str]:
                 seen.add(name)
                 result.append(name)
     return result
+
+
+def library_match_one(query: str, names: list[str]) -> str | None:
+    """Найти ОДИН наиболее подходящий файл библиотеки (``.ogg``) под запрос.
+
+    Логика совпадает с фетчером (``MusicFetcher._library_match``): сначала точное
+    равенство нормализованных названий, затем вхождение запроса как подстроки.
+    Token-матч (как в :func:`match_library`) здесь намеренно НЕ используется, чтобы
+    подпись источника в UI («с диска»/«с сервера») не расходилась с реальным добором.
+
+    :param query: текст заказа/название пункта волны.
+    :param names: имена файлов (как в библиотеке, с расширением).
+    :returns: подходящее исходное имя или ``None``. Пустой запрос → ``None``.
+    """
+    q = normalize_title(query)
+    if not q:
+        return None
+
+    candidates: list[tuple[str, str]] = []
+    for name in names:
+        if not str(name).lower().endswith(_OGG_EXT):
+            continue
+        norm = normalize_title(os.path.splitext(name)[0])
+        if norm:
+            candidates.append((norm, name))
+
+    for norm, name in candidates:
+        if norm == q:
+            return name
+    for norm, name in candidates:
+        if q in norm:
+            return name
+    return None

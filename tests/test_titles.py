@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from radio.titles import clean_display, match_library, normalize_title
+from radio.titles import clean_display, library_match_one, match_library, normalize_title
 
 
 # --- normalize_title -----------------------------------------------------
@@ -154,3 +154,31 @@ def test_clean_display_remix_hashtags_yearwords(raw, expected):
 def test_clean_display_empty():
     assert clean_display("") == ""
     assert clean_display("   ") == ""
+
+
+# --- library_match_one ---------------------------------------------------
+
+def test_library_match_one_exact_preferred():
+    names = ["My Song Remix.ogg", "My Song.ogg"]
+    assert library_match_one("My Song", names) == "My Song.ogg"
+
+
+def test_library_match_one_substring():
+    names = ["Dire Straits - Brothers In Arms.ogg"]
+    assert library_match_one("brothers", names) == "Dire Straits - Brothers In Arms.ogg"
+
+
+def test_library_match_one_no_match():
+    assert library_match_one("Unknown", ["Other.ogg"]) is None
+    assert library_match_one("", ["Other.ogg"]) is None
+
+
+def test_library_match_one_ignores_tokens_only():
+    # token-матч (как в match_library) здесь НЕ применяется — иначе UI врал бы
+    names = ["Dire Straits - Brothers In Arms.ogg"]
+    assert library_match_one("arms straits", names) is None
+
+
+def test_library_match_one_ignores_non_ogg():
+    assert library_match_one("a", ["a.mp3", "a.flac"]) is None
+    assert library_match_one("a", ["a.ogg"]) == "a.ogg"

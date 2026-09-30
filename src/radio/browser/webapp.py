@@ -137,6 +137,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         items = [_song_view(n) for n in state.get_queue(cfg)]
         # Хвост — весь манифест волны без дублей с локальными (как на 8081).
         local_norms = [titles.normalize_title(_basename(it["id"])) for it in items]
+        library_names = _library_files()
         for i, title in enumerate(state.wave(cfg)[1]):
             want = titles.normalize_title(title)
             if not want:
@@ -149,6 +150,9 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                 "subtitle": "",
                 "duration": 0,
                 "state": "wave",
+                # Откуда приедет пункт: совпал с Библиотекой → «с диска»,
+                # иначе его скачает сервер → «с сервера».
+                "source": "disk" if titles.library_match_one(title, library_names) else "server",
                 # Волновой хвост пассивен: без этого клиент рисовал бы
                 # свайп-подложку «Убрать» (и она просвечивала через opacity волны).
                 "removable": False,

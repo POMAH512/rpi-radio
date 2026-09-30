@@ -11,6 +11,7 @@
   const VOLUME_DEBOUNCE_MS = 200;
   const TOAST_MS = 3000;
   const SAFE_DEFAULT_VOLUME = 20; // на Pi ночь — не громче 20
+  const COVER_PLACEHOLDER = "/static/cover.jpg"; // плейсхолдер, если парного .jpg нет
 
   const $ = (id) => document.getElementById(id);
 
@@ -90,6 +91,12 @@
     state.now = now;
     $("player-title").textContent = now.title || (now.station_id ? "Радио" : "Ничего не играет");
     $("player-subtitle").textContent = now.subtitle || "";
+
+    const cover = $("player-cover");
+    if (cover) {
+      const want = now.cover || COVER_PLACEHOLDER;
+      if (cover.getAttribute("src") !== want) cover.src = want;
+    }
 
     const playing = now.state === "play";
     $("svg-play").classList.toggle("hidden", playing);

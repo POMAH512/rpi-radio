@@ -261,3 +261,21 @@ def test_stream_and_library_delete(cfg):
     assert client.get("/api/browser/stream/../secret.txt").status_code == 404
     assert client.post("/api/browser/library/delete", json={"items": ["track.ogg"]}).status_code == 200
     assert not f.exists()
+
+
+def test_browser_cover_route(cfg):
+    (Path(cfg.paths.library) / "track.ogg").write_bytes(b"OGG")
+    (Path(cfg.paths.library) / "track.jpg").write_bytes(b"JPG")
+    client = _client(cfg, FakeServer())
+    assert client.get("/api/browser/cover/track.ogg").data == b"JPG"
+    assert client.get("/api/browser/cover/none.ogg").status_code == 404
+    assert client.get("/api/browser/cover/../secret.jpg").status_code == 404
+
+
+def test_library_items_report_cover_flag(cfg):
+    (Path(cfg.paths.library) / "a.ogg").write_bytes(b"x")
+    (Path(cfg.paths.library) / "a.jpg").write_bytes(b"x")
+    (Path(cfg.paths.library) / "b.ogg").write_bytes(b"x")
+    client = _client(cfg, FakeServer())
+    items = client.get("/api/browser/library").get_json()["items"]
+    assert {it["id"]: it["cover"] for it in items} == {"a.ogg": True, "b.ogg": False}

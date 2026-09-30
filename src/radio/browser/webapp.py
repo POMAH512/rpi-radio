@@ -63,11 +63,13 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         return name
 
     def _song_view(name: str) -> dict:
+        cover = os.path.splitext(name)[0] + ".jpg"
         return {
             "id": name,
             "title": titles.clean_display(_basename(name)),
             "subtitle": "",
             "duration": 0,
+            "cover": os.path.isfile(os.path.join(cfg.paths.library, cover)),
         }
 
     def _library_files() -> list[str]:
@@ -122,6 +124,16 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         if path is None or not os.path.isfile(path):
             abort(404)
         return send_file(path, conditional=True)
+
+    @app.get("/api/browser/cover/<path:rel>")
+    def api_cover(rel: str):
+        """Парная обложка ``.jpg`` для трека библиотеки (404, если нет)."""
+        path = _library_path(rel)
+        if path is not None:
+            cover = os.path.splitext(path)[0] + ".jpg"
+            if os.path.isfile(cover):
+                return send_file(cover, conditional=True)
+        abort(404)
 
     # --- чтение -----------------------------------------------------------
     @app.get("/api/browser/radio")

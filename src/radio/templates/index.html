@@ -17,11 +17,14 @@
 
   <!-- ФИКСИРОВАННАЯ ПЛАШКА: СЕЙЧАС ИГРАЕТ -->
   <header class="player-panel">
-    <div class="player-info">
-      <div class="marquee-container">
-        <h1 id="player-title" class="player-title">Загрузка...</h1>
+    <div class="player-main">
+      <img id="player-cover" class="player-cover" src="{{ url_for('static', filename='cover.jpg') }}" alt="">
+      <div class="player-info">
+        <div class="marquee-container">
+          <h1 id="player-title" class="player-title">Загрузка...</h1>
+        </div>
+        <p id="player-subtitle" class="player-subtitle">Пожалуйста, подождите</p>
       </div>
-      <p id="player-subtitle" class="player-subtitle">Пожалуйста, подождите</p>
     </div>
 
     <div class="player-controls">

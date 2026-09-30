@@ -21,8 +21,9 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import contextmanager
+from urllib.parse import quote
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, abort, jsonify, render_template, request, send_file
 
 from . import announcements, autoplay, queue_ops, stations as stations_mod, titles, wavestate
 from .config import Config
@@ -106,6 +107,15 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
             return None
         return full
 
+    def _cover_url(file: str) -> str | None:
+        """URL обложки для локального трека (``None``, если парного ``.jpg`` нет)."""
+        if not file:
+            return None
+        base = os.path.splitext(os.path.basename(file))[0]
+        if not os.path.isfile(os.path.join(cfg.paths.library, base + ".jpg")):
+            return None
+        return "/api/cover/" + quote(file)
+
     def _remove_cover(audio_path: str) -> None:
         cover = os.path.splitext(audio_path)[0] + ".jpg"
         if os.path.isfile(cover):
@@ -166,6 +176,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 "station_id": station.id if station else None,
                 "title": station.name if station else "Радио",
                 "subtitle": stations_mod.GENRE_NAMES.get(station.genre, "") if station else "",
+                "cover": None,
                 "has_next": nav,
                 "has_prev": nav,
             }
@@ -184,6 +195,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
                 "station_id": None,
                 "title": titles.clean_display(song.get("Title") or _basename(file)),
                 "subtitle": titles.clean_display(song.get("Artist", "")),
+                "cover": _cover_url(file),
                 "has_next": any(p > cur for p in positions),
                 "has_prev": any(p < cur for p in positions),
             }
@@ -195,6 +207,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
             "station_id": None,
             "title": "",
             "subtitle": "",
+            "cover": None,
             "has_next": False,
             "has_prev": False,
         }
@@ -235,6 +248,16 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
     @app.get("/api/radio")
     def api_radio():
         return jsonify({"genres": stations_mod.genres_payload()})
+
+    @app.get("/api/cover/<path:rel>")
+    def api_cover(rel: str):
+        """Парная обложка ``.jpg`` для трека библиотеки (404, если нет)."""
+        path = _library_path(rel)
+        if path is not None:
+            cover = os.path.splitext(path)[0] + ".jpg"
+            if os.path.isfile(cover):
+                return send_file(cover, conditional=True)
+        abort(404)
 
     @app.get("/api/library")
     def api_library():

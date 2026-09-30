@@ -194,6 +194,28 @@ def test_api_now_reports_offline(cfg):
     assert data["state"] == "stop"
 
 
+def test_api_now_reports_cover_when_present(cfg):
+    (Path(cfg.paths.library) / "song.jpg").write_bytes(b"JPG")
+    mpd = FakeMPD(
+        status={"state": "play", "volume": "40", "playlistlength": "1", "song": "0"},
+        song={"file": "song.ogg", "Title": "Song", "Artist": "Art"},
+        queue=[("file", "song.ogg")],
+    )
+    client, _, _ = _client(cfg, mpd)
+    data = client.get("/api/now").get_json()
+    assert data["cover"] == "/api/cover/song.ogg"
+
+
+def test_api_now_cover_is_null_without_jpg(cfg):
+    mpd = FakeMPD(
+        status={"state": "play", "volume": "40", "playlistlength": "1", "song": "0"},
+        song={"file": "song.ogg", "Title": "Song"},
+        queue=[("file", "song.ogg")],
+    )
+    client, _, _ = _client(cfg, mpd)
+    assert client.get("/api/now").get_json()["cover"] is None
+
+
 def test_api_library_lists_audio(cfg):
     mpd = FakeMPD(
         lsinfo=[("file", "a.ogg"), ("Title", "A"), ("file", "cover.jpg"), ("file", "b.ogg"), ("Artist", "B")]
@@ -202,6 +224,18 @@ def test_api_library_lists_audio(cfg):
     items = client.get("/api/library").get_json()["items"]
     assert [i["title"] for i in items] == ["A", "b"]
     assert all(i["id"].endswith(".ogg") for i in items)
+
+
+def test_api_cover_serves_paired_jpg(cfg):
+    (Path(cfg.paths.library) / "song.ogg").write_bytes(b"OGG")
+    (Path(cfg.paths.library) / "song.jpg").write_bytes(b"JPGDATA")
+    client, _, _ = _client(cfg, FakeMPD())
+    resp = client.get("/api/cover/song.ogg")
+    assert resp.status_code == 200
+    assert resp.data == b"JPGDATA"
+    # нет парного jpg -> 404; traversal и не-аудио -> 404
+    assert client.get("/api/cover/other.ogg").status_code == 404
+    assert client.get("/api/cover/../secret.jpg").status_code == 404
 
 
 # --- «Мой плейлист» (/api/orders) ----------------------------------------

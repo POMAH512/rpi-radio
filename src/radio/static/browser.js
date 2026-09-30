@@ -12,8 +12,13 @@
   const VOLUME_DEBOUNCE_MS = 200;
   const TOAST_MS = 3000;
   const SAFE_DEFAULT_VOLUME = 30;
+  const COVER_PLACEHOLDER = "/static/cover.jpg"; // плейсхолдер, если парного .jpg нет
 
   const $ = (id) => document.getElementById(id);
+
+  function coverUrl(id) {
+    return "/api/browser/cover/" + encodeURIComponent(id);
+  }
 
   const state = {
     now: { state: "stop", volume: SAFE_DEFAULT_VOLUME, source: null, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false },
@@ -57,6 +62,7 @@
     _audio: null,
     _currentId: null,
     _source: null,        // "radio" | "song" | null
+    _hasCover: false,
     _wantPlay: false,
     _fallbackActive: false,
     _stations: {},        // id -> {id,name,url,genreName}
@@ -101,6 +107,7 @@
       this._source = "radio";
       this._fallbackActive = !!fallback;
       this._currentId = null;
+      this._hasCover = false;
       this._wantPlay = true;
       this._audio.src = s.url;
       try { await this._audio.play(); } catch (_e) {}
@@ -115,12 +122,13 @@
       try { res = await apiPost("/api/browser/play", { source, index }); } catch (e) { throw e; }
       const it = (res && res.item) || item;
       if (!it || !it.id) throw new Error("Трек не найден");
-      this._playFile(it.id, it.title, it.subtitle);
+      this._playFile(it.id, it.title, it.subtitle, it.cover);
     },
 
-    _playFile(file, title, subtitle) {
+    _playFile(file, title, subtitle, hasCover) {
       this._currentId = file;
       this._source = "song";
+      this._hasCover = !!hasCover;
       this._fallbackActive = false;
       this._wantPlay = true;
       this._audio.src = streamUrl(file);
@@ -134,6 +142,7 @@
     _stopLocal() {
       this._audio.pause();
       this._currentId = null;
+      this._hasCover = false;
       state.now = { state: "stop", volume: Math.round(this._audio.volume * 100), source: this._source, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false };
     },
 
@@ -181,7 +190,7 @@
         try { await loadOrders({ silent: true }); } catch (_e) {}
       }
       const front = this._ordersLocal[0];
-      if (front) { this._playFile(front.id, front.title, front.subtitle); }
+      if (front) { this._playFile(front.id, front.title, front.subtitle, front.cover); }
     },
 
     _neighbour(step) {
@@ -199,7 +208,7 @@
       let res = null;
       try { res = await apiPost("/api/browser/advance", { id: finished || "" }); } catch (_e) { this._stopLocal(); return; }
       const item = res && res.item;
-      if (item && item.id) this._playFile(item.id, item.title, item.subtitle);
+      if (item && item.id) this._playFile(item.id, item.title, item.subtitle, item.cover);
       else { this._stopLocal(); }
       loadOrders({ silent: true }).catch(() => {});
     },
@@ -215,7 +224,7 @@
       if (this._fallbackActive) return;
       if (!this._ordersLocal.length) return;
       const front = this._ordersLocal[0];
-      this._playFile(front.id, front.title, front.subtitle);
+      this._playFile(front.id, front.title, front.subtitle, front.cover);
     },
   };
 
@@ -264,6 +273,14 @@
     $("player-title").textContent = now.title || (now.station_id ? "Радио" : "Ничего не играет");
     $("player-subtitle").textContent = now.subtitle || "";
 
+    const cover = $("player-cover");
+    const hasArt = now.source === "song" && player._currentId && player._hasCover;
+    if (cover) {
+      const want = hasArt ? coverUrl(player._currentId) : COVER_PLACEHOLDER;
+      if (cover.getAttribute("src") !== want) cover.src = want;
+    }
+    updateMediaSession(now, hasArt);
+
     const playing = now.state === "play";
     $("svg-play").classList.toggle("hidden", playing);
     $("svg-pause").classList.toggle("hidden", !playing);
@@ -276,6 +293,25 @@
       $("volume-val").textContent = `${now.volume}%`;
     }
     highlightPlaying();
+  }
+
+  /* Медиасессия (экран блокировки / системный плеер телефона). Доступна
+     только в secure context (https или localhost); по http на LAN браузер
+     API не даёт — поэтому всё под guard и молча ничего не делает. */
+  function updateMediaSession(now, hasArt) {
+    if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
+    if (!now || !now.title || now.source === null) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+    const artwork = hasArt
+      ? [{ src: coverUrl(player._currentId), sizes: "512x512", type: "image/jpeg" }]
+      : [];
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: now.title,
+      artist: now.subtitle || "",
+      artwork,
+    });
   }
 
   let pollCounter = 0;

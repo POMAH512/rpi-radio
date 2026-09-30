@@ -38,8 +38,23 @@ _NOISE_EXACT = frozenset({"hd", "hq", "4k", "ft", "re", "rec"})
 _TAIL_SEPS = ("•", "@")
 _RE_PIPE = re.compile(r"[|｜]")
 _RE_BRACKET = re.compile(r"[\(\[\{]([^\(\)\[\]\{\}]*)[\)\]\}]")
+#: Хэштеги YouTube (#music, #hit …).
+_RE_HASHTAG = re.compile(r"#\S+")
+#: Отдельные слова-«годы» (год/года/…) — при показе считаем шумом.
+_RE_YEAR_WORD = re.compile(r"\b(?:годов|годы|года|году|год|гг|г)\b", re.IGNORECASE)
 _RE_YEAR = re.compile(r"(?:19|20)\d{2}")
 _RE_TOKENS = re.compile(r"[\s,;:/\-\u2013\u2014|•]+")
+#: Месяцы (им. и род. падежи) — для распознавания «дата-скобок».
+_MONTHS = frozenset({
+    "январь", "января", "февраль", "февраля", "март", "марта", "апрель", "апреля",
+    "май", "мая", "июнь", "июня", "июль", "июля", "август", "августа",
+    "сентябрь", "сентября", "октябрь", "октября", "ноябрь", "ноября", "декабрь", "декабря",
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december",
+})
+#: Слова-«годы» (для дат).
+_YEAR_WORDS = frozenset({"год", "года", "году", "годов", "годы", "г", "гг"})
+_RE_DOTTED_DATE = re.compile(r"\d{1,2}[.\-/]\d{1,2}(?:[.\-/]\d{2,4})?")
 _RE_SPACED_DASH = re.compile(r"\s+[\-\u2013\u2014]+\s+")
 _RE_EDGE_JUNK = " —-–—•|@,.;:"
 
@@ -51,7 +66,14 @@ def _is_noise_token(token: str) -> bool:
         return True
     if _RE_YEAR.fullmatch(clean) or clean in _NOISE_EXACT:
         return True
+    if clean in _YEAR_WORDS:
+        return True
     return any(clean.startswith(stem) for stem in _NOISE_STEMS)
+
+
+def _is_remix_group(text: str) -> bool:
+    """Скобка — ровно «remix» (регистр/пробелы/пунктуация не важны)."""
+    return _RE_NON_WORD.sub(" ", text.lower()).strip() == "remix"
 
 
 def _is_noise_group(text: str) -> bool:
@@ -62,14 +84,33 @@ def _is_noise_group(text: str) -> bool:
     return all(_is_noise_token(tok) for tok in tokens)
 
 
+def _is_date_token(token: str) -> bool:
+    """Служебный ли токен даты: число, год, месяц, «года» или 29.06.19."""
+    clean = token.strip(".,!?()[]{}«»\"'").lower()
+    if not clean:
+        return True
+    if clean.isdigit() or _RE_YEAR.fullmatch(clean):
+        return True
+    if clean in _MONTHS or clean in _YEAR_WORDS:
+        return True
+    return bool(_RE_DOTTED_DATE.fullmatch(clean))
+
+
+def _is_date_group(text: str) -> bool:
+    """Целиком ли скобка — это дата/месяц-год (напр. «24 мая 1992 года»)."""
+    tokens = [t for t in _RE_TOKENS.split(text) if t]
+    return bool(tokens) and all(_is_date_token(tok) for tok in tokens)
+
+
 def clean_display(name: str) -> str:
     """Причесать название для показа (файлы и теги НЕ меняем).
 
     Убирает из YouTube-заголовков «шум»: хвосты после ``•``/``@`` (skit., feat.,
-    ``@канал``), сегменты между ``|`` и разделённые тире куски, а также скобки —
-    если они состоят только из служебных слов (премьера, official video, высокое
-    качество, HD, музыка) и годов. Осмысленные скобки (``(OST «Метро»)``,
-    ``(Медлячок)``) сохраняются. Тире приводится к ``—``. Пустая строка → ``""``.
+    ``@канал``), сегменты между ``|`` и разделённые тире куски, **хэштеги**
+    (``#music`` …) и слова-«годы» (``год/года/…``). **Все** группы в скобках
+    ``(…)``/``[…]``/``{…}`` удаляются вместе со скобками — **кроме** ровно
+    ``(Remix)``; если после удаления не остаётся ни букв, ни цифр, название
+    сохраняется как есть. Тире приводится к ``—``. Пустая строка → ``""``.
     """
     text = (name or "").strip()
     if not text:
@@ -87,9 +128,19 @@ def clean_display(name: str) -> str:
     if meaningful:
         text = " ".join(meaningful)
 
-    text = _RE_BRACKET.sub(
-        lambda m: "" if _is_noise_group(m.group(1)) else m.group(0), text
+    # Скобки: убираем содержимое и сами скобки. Исключение — ровно ``(Remix)``.
+    # Если после удаления не остаётся ни букв, ни цифр — не трогаем (не обнуляем).
+    stripped = _RE_BRACKET.sub(
+        lambda m: m.group(0) if _is_remix_group(m.group(1)) else "",
+        text,
     )
+    if any(ch.isalnum() for ch in stripped):
+        text = stripped
+
+    # Хэштеги YouTube (#music, #hit …) — убираем.
+    text = _RE_HASHTAG.sub(" ", text)
+    # Слова-«годы» (год/года/…) — шум.
+    text = _RE_YEAR_WORD.sub(" ", text)
 
     # «Тире-сегменты»: выбрасываем те, что целиком из служебных слов.
     dash_parts = [p for p in _RE_SPACED_DASH.split(text) if p.strip()]

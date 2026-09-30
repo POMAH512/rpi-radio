@@ -1,0 +1,8 @@
+[Unit]
+Description=Copy new radio library files to SSD Music share
+After=local-fs.target
+Wants=udisks2.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/radio-music-copy.sh

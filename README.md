@@ -60,6 +60,20 @@ systemctl --user status radio.service
 journalctl --user -u radio.service -f
 ```
 
+## Samba-шара «Music» и ночное копирование
+
+На внешнем SSD (`/media/pi/1TB`) подняты SMB-шары `video`, `backups` и `music`.
+`music` — read-write guest (как `video`). Раз в сутки **в 03:00** в него копируются
+новые файлы библиотеки радио (только новые, без удаления):
+
+```
+radio-music-copy.timer   # system systemd-таймер, ежедневно 03:00, Persistent=true
+/usr/local/bin/radio-music-copy.sh   # rsync -rt --ignore-existing (без --delete)
+```
+
+Установка/обновление на Pi: `sudo bash /home/pi/radio/deploy/bin/install-music-share.sh`.
+Копия только добавляет новые файлы — правки/удаления в самой шаре не затрагиваются.
+
 ## Конфигурация
 
 Рабочий конфиг — `/home/pi/radio/config.yaml` (секреты: OWM-ключ, доступ к серверу музыки).

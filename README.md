@@ -17,9 +17,11 @@
 | URL | Что |
 |---|---|
 | `http://192.168.1.50:8081` | **Домашнее Радио** — мобильное веб-приложение (табы: Радио / Мой плейлист / Библиотека, плеер сверху) |
+| `http://192.168.1.50:8082` | **Радио в браузере** — тот же вид, но **звук играет в браузере**; своя очередь/волна/канал (независимо от 8081) |
 | `192.168.1.50:6600` | MPD (только `127.0.0.1`, наружу не публикуется) |
 
 > Порт `8080` свободен (myMPD удалён за ненадобностью — управление полностью своё).
+> На `:8082` погода/праздники и сэмплы по расписанию — **только на Pi (`:8081`)**.
 
 ## Как пользоваться
 
@@ -45,7 +47,8 @@
 ```
 radio-bluetooth.service   # держит JBL подключённой и дефолтным sink
 radio-mpd.service         # сам MPD (вывод type "pulse" → pipewire-pulse → JBL)
-radio.service             # оркестратор: fetcher + autoplay + scheduler + webapp
+radio.service             # оркестратор: fetcher + autoplay + scheduler + webapp (8081)
+radio-browser.service     # браузерный канал 8082 (свой стек, отдельный процесс)
 ```
 
 Управление (по SSH, нужен runtime-окружение):
@@ -66,7 +69,7 @@ journalctl --user -u radio.service -f
 
 ```powershell
 cd D:\AI\rpi_audio\radio
-.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 109 passed
+.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 244 passed
 ```
 
 Модули — чистый Python, тестируются локально (сеть и MPD мокаются).

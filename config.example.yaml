@@ -76,3 +76,24 @@ announcements:
 webapp:
   host: 0.0.0.0
   port: 8081                  # LAN-only. myMPD занимает 8080 — не конфликтовать.
+
+# Браузерный канал (отдельный юнит radio-browser.service, порт 8082).
+# Звук выводит браузер клиента; у канала СВОЯ очередь, свой курсор волны и свой
+# обменный канал на сервере (второй экземпляр pi.py можно не поднимать — один
+# pi.py обслуживает обе папки по очереди). SSH/ключ берутся из music_server.
+browser:
+  host: 0.0.0.0
+  port: 8082
+  remote_dir: /home/user/youtubot/downloads/pi-browser   # ВТОРАЯ обменная папка сервера
+  request_name: request.txt
+  playlist_name: playlist.txt
+  known_name: known.txt
+  push_known: true
+  list_target: 3              # сколько локальных треков держать в очереди браузера
+  server_refill_at: 1
+  cooldown_seconds: 180
+  pending_seconds: 300
+  wave_stall_seconds: 120
+  fallback_enabled: true      # пока очередь пуста — играть станцию (без тишины)
+  fallback_station: europa-plus
+  poll_interval: 10           # сек между проверками канала

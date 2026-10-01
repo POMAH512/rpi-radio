@@ -350,20 +350,121 @@
   /* Медиасессия (экран блокировки / системный плеер телефона). Доступна
      только в secure context (https или localhost); по http на LAN браузер
      API не даёт — поэтому всё под guard и молча ничего не делает. */
-  function updateMediaSession(now, hasArt) {
-    if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
-    if (!now || !now.title || now.source === null) {
-      navigator.mediaSession.metadata = null;
+
+  const SEEK_STEP_SECONDS = 10;
+  let mediaHandlersBound = false;
+  let lastPositionUpdateAt = 0;
+
+  // Активный <audio> и признак «можно перематывать» (только локальный трек,
+  // не живой поток: у потока duration = Infinity/NaN).
+  function mediaAudio() {
+    return player._audio || null;
+  }
+
+  function isSeekable() {
+    const a = mediaAudio();
+    return player._source === "song" && !!a
+      && Number.isFinite(a.duration) && a.duration > 0;
+  }
+
+  function seekStep(details) {
+    const off = details && Number(details.seekOffset);
+    return Number.isFinite(off) && off > 0 ? off : SEEK_STEP_SECONDS;
+  }
+
+  // Обработчики кнопок регистрируем РОВНО ОДИН РАЗ (идемпотентно):
+  // play/pause/stop/next/prev неизменны, перемотка — динамическая (setSeekHandlers).
+  function bindMediaSessionHandlers() {
+    if (!("mediaSession" in navigator) || mediaHandlersBound) return;
+    mediaHandlersBound = true;
+    const ms = navigator.mediaSession;
+    const call = (action) => () => { player.control(action); };
+    ms.setActionHandler("play", call("play"));
+    ms.setActionHandler("pause", call("pause"));
+    ms.setActionHandler("stop", call("stop"));
+    ms.setActionHandler("nexttrack", call("next"));
+    ms.setActionHandler("previoustrack", call("prev"));
+    const a = mediaAudio();
+    if (a) {
+      a.addEventListener("timeupdate", () => {
+        const t = Date.now();
+        if (t - lastPositionUpdateAt < 1000) return;   // троттлинг ~1/с
+        lastPositionUpdateAt = t;
+        updatePositionState();
+      });
+    }
+  }
+
+  // Кнопки «перемотки»: включаем только для локального трека, иначе null —
+  // чтобы ОС не показывала их для живого потока.
+  function setSeekHandlers() {
+    if (!("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!isSeekable()) {
+      ms.setActionHandler("seekbackward", null);
+      ms.setActionHandler("seekforward", null);
+      ms.setActionHandler("seekto", null);
       return;
     }
-    const artwork = hasArt
-      ? [{ src: coverUrl(player._currentId), sizes: "512x512", type: "image/jpeg" }]
-      : [];
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: now.title,
-      artist: now.subtitle || "",
-      artwork,
+    ms.setActionHandler("seekbackward", (details) => {
+      const a = mediaAudio();
+      if (!a) return;
+      a.currentTime = Math.max(0, a.currentTime - seekStep(details));
+      updatePositionState();
     });
+    ms.setActionHandler("seekforward", (details) => {
+      const a = mediaAudio();
+      if (!a) return;
+      const max = Number.isFinite(a.duration) && a.duration > 0
+        ? a.duration - 0.25
+        : Infinity;
+      a.currentTime = Math.min(max, a.currentTime + seekStep(details));
+      updatePositionState();
+    });
+    ms.setActionHandler("seekto", (details) => {
+      const a = mediaAudio();
+      if (!a || !details || !Number.isFinite(details.seekTime)) return;
+      const limit = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : details.seekTime;
+      a.currentTime = Math.min(Math.max(details.seekTime, 0), limit);
+      updatePositionState();
+    });
+  }
+
+  // Прогресс/скраббер на локскрине — только для локального трека.
+  function updatePositionState() {
+    if (!("mediaSession" in navigator)
+      || typeof navigator.mediaSession.setPositionState !== "function") return;
+    const a = mediaAudio();
+    if (!a || player._source !== "song" || !Number.isFinite(a.duration) || a.duration <= 0) return;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: a.duration,
+        playbackRate: a.playbackRate || 1,
+        position: Math.min(Math.max(a.currentTime || 0, 0), a.duration),
+      });
+    } catch (_e) { /* невалидное состояние — игнорируем */ }
+  }
+
+  function updateMediaSession(now, hasArt) {
+    if (!("mediaSession" in navigator)) return;
+    bindMediaSessionHandlers();
+    if (!now || !now.title || now.source === null) {
+      try { navigator.mediaSession.metadata = null; } catch (_e) {}
+      setSeekHandlers();
+      return;
+    }
+    if (typeof MediaMetadata !== "undefined") {
+      const artwork = hasArt
+        ? [{ src: coverUrl(player._currentId), sizes: "512x512", type: "image/jpeg" }]
+        : [];
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: now.title,
+        artist: now.subtitle || "",
+        artwork,
+      });
+    }
+    setSeekHandlers();
+    updatePositionState();
   }
 
   let pollCounter = 0;
@@ -926,6 +1027,7 @@
 
   function init() {
     player.init();
+    bindMediaSessionHandlers();
     initTabs();
     initControls();
     initVolume();

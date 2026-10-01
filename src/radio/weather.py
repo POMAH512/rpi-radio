@@ -139,8 +139,7 @@ def _clothing(feels_like: float) -> str:
     if t < 0:
         return "Холодно. Наденьте тёплую куртку или пуховик, шапку, шарф и тёплую обувь."
     if t < 15:
-        return ("Свежо. Нужна куртка или пальто и свитер; если ветрено — добавьте "
-                "шапку и лёгкий шарф.")
+        return "Свежо. Нужна куртка или пальто и свитер."
     if t < 20:
         return "Прохладно. Нужна лёгкая куртка или ветровка, свитер."
     if t < 28:
@@ -151,10 +150,19 @@ def _clothing(feels_like: float) -> str:
             "солнцезащитные очки; пейте больше воды.")
 
 
-def _wind_advice(wind_speed: float) -> str | None:
+def _wind_advice(wind_speed: float, feels_like: float) -> str | None:
+    """Конкретный совет по ветру (ветер уже измерен — никаких «если ветрено»).
+
+    В прохладную погоду (``feels_like < 15``) ветер добавляет потребность в
+    шапке/шарфе; в тёплую — достаточно ветрозащиты.
+    """
     if wind_speed >= 10:
-        return "Ветер сильный — наденьте куртку с ветрозащитой."
+        if feels_like < 15:
+            return "Ветер сильный — куртка с ветрозащитой, а также шапка и шарф."
+        return "Ветер сильный — наденьте что-нибудь с ветрозащитой."
     if wind_speed >= 5:
+        if feels_like < 15:
+            return "Ветрено — добавьте шапку и лёгкий шарф."
         return "Ветер ощутимый — наденьте что-нибудь поплотнее."
     return None
 
@@ -431,10 +439,11 @@ def get_weather_text(cfg: Config, now: datetime | None = None) -> str:
     else:
         parts.append(f"Ветер {wind} {_num_forms(wind, 'метр', 'метра', 'метров')} в секунду.")
 
-    advice = [_clothing(_effective(data))]
+    effective = _effective(data)
+    advice = [_clothing(effective)]
     if data.temp >= 25 and (data.humidity or 0) >= 70:
         advice.append("Душно: влажно и тяжело — наденьте что-то дышащее и пейте больше воды.")
-    if wind_advice := _wind_advice(data.wind_speed):
+    if wind_advice := _wind_advice(data.wind_speed, effective):
         advice.append(wind_advice)
     if precip := _precip_advice(data.weather_id):
         advice.append(precip)

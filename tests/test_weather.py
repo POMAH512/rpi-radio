@@ -241,3 +241,44 @@ def test_no_sultry_clause_when_dry(cfg_owm, monkeypatch):
     }
     _patch_owm(monkeypatch, payload)
     assert "Душно" not in weather.get_weather_text(cfg_owm)
+
+
+# --- ветер: совет конкретный, без «если ветрено» --------------------------
+
+def test_no_conditional_wind_phrase(cfg_owm, monkeypatch):
+    _patch_owm(monkeypatch, OWM_OK)
+    assert "если ветрено" not in weather.get_weather_text(cfg_owm).lower()
+
+
+def test_strong_wind_adds_headwear_when_cold(cfg_owm, monkeypatch):
+    payload = {
+        "main": {"temp": 5.0, "feels_like": 2.0},
+        "wind": {"speed": 12.0},
+        "weather": [{"id": 800, "description": "ясно"}],
+    }
+    _patch_owm(monkeypatch, payload)
+    text = weather.get_weather_text(cfg_owm)
+    assert "Ветер сильный" in text
+    assert "шапка" in text
+
+
+def test_light_wind_adds_scarf_when_cool(cfg_owm, monkeypatch):
+    payload = {
+        "main": {"temp": 12.0, "feels_like": 9.0},
+        "wind": {"speed": 6.0},
+        "weather": [{"id": 800, "description": "ясно"}],
+    }
+    _patch_owm(monkeypatch, payload)
+    assert "Ветрено — добавьте шапку" in weather.get_weather_text(cfg_owm)
+
+
+def test_wind_advice_has_no_headwear_when_warm(cfg_owm, monkeypatch):
+    payload = {
+        "main": {"temp": 24.0, "feels_like": 24.0},
+        "wind": {"speed": 6.0},
+        "weather": [{"id": 800, "description": "ясно"}],
+    }
+    _patch_owm(monkeypatch, payload)
+    text = weather.get_weather_text(cfg_owm)
+    assert "Ветер ощутимый" in text
+    assert "шапку" not in text

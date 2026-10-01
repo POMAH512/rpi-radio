@@ -20,9 +20,27 @@ class FakeSSHException(Exception):
 class FakeChannel:
     def __init__(self) -> None:
         self.timeout = None
+        self.subsystem = None
 
     def settimeout(self, value) -> None:
         self.timeout = value
+
+    def invoke_subsystem(self, name: str) -> None:
+        self.subsystem = name
+
+
+class FakeTransport:
+    def __init__(self, channel: FakeChannel) -> None:
+        self.channel = channel
+        self.keepalive = None
+        self.session_timeout = None
+
+    def set_keepalive(self, value) -> None:
+        self.keepalive = value
+
+    def open_session(self, timeout=None) -> FakeChannel:
+        self.session_timeout = timeout
+        return self.channel
 
 
 class FakeSFTPFile:
@@ -97,6 +115,7 @@ class FakeSSH:
     def __init__(self) -> None:
         self.connect_kwargs: dict | None = None
         self.sftp = FakeSFTP()
+        self.transport = FakeTransport(self.sftp.channel)
         self.closed = False
         self.policy = None
 
@@ -105,6 +124,9 @@ class FakeSSH:
 
     def connect(self, **kwargs) -> None:
         self.connect_kwargs = kwargs
+
+    def get_transport(self) -> FakeTransport:
+        return self.transport
 
     def open_sftp(self) -> FakeSFTP:
         return self.sftp
@@ -120,6 +142,7 @@ def fake_ssh(monkeypatch) -> FakeSSH:
         SSHClient=lambda: ssh,
         AutoAddPolicy=lambda: "auto-add-policy",
         SSHException=FakeSSHException,
+        SFTPClient=lambda chan: ssh.sftp,
     )
     monkeypatch.setattr(server_client, "paramiko", fake_paramiko)
     return ssh
@@ -206,6 +229,38 @@ def test_download_and_delete(tmp_path, fake_ssh):
     assert "song.ogg" not in fake_ssh.sftp.files
 
 
+def test_download_uses_part_then_atomic_replace(tmp_path, fake_ssh):
+    """Скачиваем в ``.part`` и лишь затем атомарно заменяем финальный файл."""
+    cfg = _cfg(tmp_path)
+    fake_ssh.sftp.files["song.ogg"] = b"OGGDATA"
+    dest = tmp_path / "library"
+    with MusicServer(cfg) as srv:
+        local = srv.download("song.ogg", str(dest))
+
+    get_calls = [c for c in fake_ssh.sftp.calls if c[0] == "get"]
+    assert len(get_calls) == 1
+    assert get_calls[0][2].endswith(".part")  # временный путь
+    assert Path(local).read_bytes() == b"OGGDATA"
+    assert not (dest / "song.ogg.part").exists()  # .part не остаётся
+
+
+def test_download_failure_leaves_no_final_file(tmp_path, fake_ssh):
+    """Если sftp.get падает — финальный .ogg не появляется (в очередь не попадёт)."""
+    cfg = _cfg(tmp_path)
+    fake_ssh.sftp.files["song.ogg"] = b"OGGDATA"
+    dest = tmp_path / "library"
+
+    def boom(remote, local):
+        raise IOError("connection reset")
+
+    fake_ssh.sftp.get = boom  # type: ignore[assignment]
+    with MusicServer(cfg) as srv:
+        with pytest.raises(IOError):
+            srv.download("song.ogg", str(dest))
+
+    assert not (dest / "song.ogg").exists()
+
+
 def test_password_used_only_as_fallback(tmp_path, monkeypatch):
     """Если ключ отклонён — повторный connect идёт по паролю."""
     ssh = FakeSSH()
@@ -221,6 +276,7 @@ def test_password_used_only_as_fallback(tmp_path, monkeypatch):
         SSHClient=lambda: ssh,
         AutoAddPolicy=lambda: "auto-add-policy",
         SSHException=FakeSSHException,
+        SFTPClient=lambda chan: ssh.sftp,
     )
     monkeypatch.setattr(server_client, "paramiko", fake_paramiko)
 

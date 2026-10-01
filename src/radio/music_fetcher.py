@@ -70,11 +70,17 @@ class MusicFetcher:
             wavestate.set_pending(self._cfg, False)
         self.enforce_cap()
 
-    def run_forever(self) -> None:
-        """Бесконечно крутить :meth:`tick` с паузой ``poll_interval``."""
+    def run_forever(self, heartbeat=None) -> None:
+        """Бесконечно крутить :meth:`tick` с паузой ``poll_interval``.
+
+        ``heartbeat`` (если задан) вызывается в начале каждой итерации — по нему
+        watchdog сервиса понимает, что цикл жив.
+        """
         self._stop = False
         interval = max(1, int(self._cfg.music_server.poll_interval or 30))
         while not self._stop:
+            if heartbeat is not None:
+                heartbeat()
             try:
                 self.tick()
             except Exception:

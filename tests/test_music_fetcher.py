@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import types
 from pathlib import Path
 
@@ -24,6 +25,22 @@ class FakeSSHException(Exception):
 class FakeChannel:
     def settimeout(self, value) -> None:
         self.timeout = value
+
+    def invoke_subsystem(self, name: str) -> None:
+        self.subsystem = name
+
+
+class FakeTransport:
+    def __init__(self, channel: FakeChannel) -> None:
+        self.channel = channel
+        self.keepalive = None
+
+    def set_keepalive(self, value) -> None:
+        self.keepalive = value
+
+    def open_session(self, timeout=None) -> FakeChannel:
+        self.session_timeout = timeout
+        return self.channel
 
 
 class FakeSFTPFile:
@@ -48,6 +65,7 @@ class FakeSFTP:
         self.files: dict[str, bytes] = {}
         self.removed: list[str] = []
         self.closed = False
+        self.channel = FakeChannel()
 
     def listdir(self, path: str) -> list[str]:
         return list(self.files)
@@ -88,6 +106,7 @@ class FakeSFTP:
 class FakeSSH:
     def __init__(self) -> None:
         self.sftp = FakeSFTP()
+        self.transport = FakeTransport(self.sftp.channel)
         self.closed = False
 
     def set_missing_host_key_policy(self, policy) -> None:
@@ -95,6 +114,9 @@ class FakeSSH:
 
     def connect(self, **kwargs) -> None:
         pass
+
+    def get_transport(self) -> FakeTransport:
+        return self.transport
 
     def open_sftp(self) -> FakeSFTP:
         return self.sftp
@@ -148,6 +170,7 @@ def fake_ssh(monkeypatch) -> FakeSSH:
             SSHClient=lambda: ssh,
             AutoAddPolicy=lambda: "auto-add-policy",
             SSHException=FakeSSHException,
+            SFTPClient=lambda chan: ssh.sftp,
         ),
     )
     return ssh
@@ -498,3 +521,25 @@ def test_error_manifest_is_ignored(cfg, fake_ssh):
 
     assert _added(mpd) == []
     assert wavestate.wave(cfg)[1] == []
+
+
+# --- heartbeat / остановка run_forever ------------------------------------
+
+def test_run_forever_calls_heartbeat_and_stops(cfg, fake_ssh, monkeypatch):
+    """watchdog-пульс вызывается каждую итерацию; stop() завершает цикл быстро."""
+    cfg.music_server.poll_interval = 1
+    fetcher = MusicFetcher(cfg, FakeMPD())
+    calls: list[int] = []
+    monkeypatch.setattr(fetcher, "tick", lambda: None)
+    monkeypatch.setattr("radio.music_fetcher.time.sleep", lambda _s: None)
+
+    def heartbeat() -> None:
+        calls.append(1)
+        fetcher.stop()  # выставляем stop — цикл должен завершиться сразу
+
+    th = threading.Thread(target=fetcher.run_forever, kwargs={"heartbeat": heartbeat})
+    th.start()
+    th.join(timeout=2)
+
+    assert not th.is_alive()
+    assert calls, "heartbeat должен быть вызван хотя бы раз"

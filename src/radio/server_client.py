@@ -89,13 +89,19 @@ class MusicServer:
                 f"Не удалось подключиться к music server {self._cfg.host}:{self._cfg.port}"
             ) from last_err
 
-        sftp = ssh.open_sftp()
-        channel = sftp.get_channel()
+        transport = ssh.get_transport()
+        if transport is None:
+            raise ConnectionError("music server: transport not available")
+        transport.set_keepalive(15.0)
+        # open_sftp() не имеет таймаута и на «полумёртвом» TCP висит вечно;
+        # открываем канал с явным сроком (эквивалент SFTPClient.from_transport).
+        chan = transport.open_session(timeout=OP_TIMEOUT)
         try:
-            if channel is not None:
-                channel.settimeout(OP_TIMEOUT)
+            chan.settimeout(OP_TIMEOUT)
         except Exception:  # канал может не поддерживать settimeout — не критично
             log.debug("music server: cannot set sftp channel timeout", exc_info=True)
+        chan.invoke_subsystem("sftp")
+        sftp = paramiko.SFTPClient(chan)
 
         self._ssh = ssh
         self._sftp = sftp
@@ -250,7 +256,9 @@ class MusicServer:
         sftp = self._require_sftp()
         os.makedirs(dest_dir, exist_ok=True)
         local = os.path.join(dest_dir, name)
-        sftp.get(self._remote(name), local)
+        tmp = local + ".part"
+        sftp.get(self._remote(name), tmp)
+        os.replace(tmp, local)
         log.info("music server: downloaded %s -> %s", name, local)
         return local
 

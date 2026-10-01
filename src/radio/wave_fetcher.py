@@ -322,7 +322,16 @@ class WaveFetcher:
         except Exception:
             log.exception("%s: не удалось удалить %s на сервере", self.label, name)
         self._maybe_cover(srv, name)
-        return self._add_local(name)
+        ok = self._add_local(name)
+        if ok:
+            # Сразу обновляем серверный ``known.txt``: следующий такт/волна не
+            # должна повторно качать уже имеющийся трек. Сбой выкладки не должен
+            # ломать добор — ``_sync_known`` сам глотает ошибки, плюс страховка.
+            try:
+                self._sync_known(srv)
+            except Exception:  # noqa: BLE001 — служебный файл не ломает забор
+                log.debug("%s: eager known.txt push failed", self.label, exc_info=True)
+        return ok
 
     def _maybe_cover(self, srv: MusicServer, audio_name: str) -> None:
         """Забрать парную ``.jpg``-обложку, если она есть (и не забрана)."""

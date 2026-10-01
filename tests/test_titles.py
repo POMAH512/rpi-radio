@@ -34,6 +34,25 @@ def test_normalize_empty():
     assert normalize_title("   ") == ""
 
 
+# --- normalize_title: шум/скобки/годы не должны мешать дедупу -------------
+
+def test_normalize_strips_bracket_noise_and_year():
+    """Скобочные группы шума, годы и видео-теги не должны различать один трек."""
+    assert normalize_title(
+        "Кристина Орбакайте — Пьяная Вишня (official video 2018 год)"
+    ) == normalize_title("Кристина Орбакайте — Пьяная Вишня (LIVE)") == (
+        "кристина орбакайте пьяная вишня"
+    )
+
+
+def test_normalize_bracket_year_matches_clean_title():
+    assert normalize_title("Би-2 – Лайки (2016)") == normalize_title("БИ-2 - Лайки")
+
+
+def test_normalize_strips_square_bracket_show():
+    assert normalize_title("X — Y [Big Love Show 2020]") == "x y"
+
+
 # --- match_library -------------------------------------------------------
 
 def test_match_exact():

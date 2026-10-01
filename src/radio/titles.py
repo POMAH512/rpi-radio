@@ -28,9 +28,9 @@ _AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
 #: чтобы ловить словоформы («клип», «клипа», «премьера», «качестве»).
 _NOISE_STEMS = (
     "клип", "премьер", "качеств", "высок", "официальн", "ремастер", "видео",
-    "музык", "аудио", "новинк",
+    "музык", "аудио", "новинк", "трек",
     "premiere", "quality", "official", "remaster", "video", "music", "audio",
-    "lyric", "skit", "feat", "clip", "mood",
+    "lyric", "skit", "feat", "clip", "mood", "live",
 )
 #: Точечные «шумовые» токены.
 _NOISE_EXACT = frozenset({"hd", "hq", "4k", "ft", "re", "rec"})
@@ -53,7 +53,7 @@ _MONTHS = frozenset({
     "september", "october", "november", "december",
 })
 #: Слова-«годы» (для дат).
-_YEAR_WORDS = frozenset({"год", "года", "году", "годов", "годы", "г", "гг"})
+_YEAR_WORDS = frozenset({"год", "года", "году", "годов", "годы", "лет", "г", "гг"})
 _RE_DOTTED_DATE = re.compile(r"\d{1,2}[.\-/]\d{1,2}(?:[.\-/]\d{2,4})?")
 _RE_SPACED_DASH = re.compile(r"\s+[\-\u2013\u2014]+\s+")
 _RE_EDGE_JUNK = " —-–—•|@,.;:"
@@ -153,17 +153,36 @@ def clean_display(name: str) -> str:
     return _RE_SPACES.sub(" ", text).strip()
 
 
-def normalize_title(title: str) -> str:
-    """Нормализовать название для сравнения.
+def _strip_noise_tokens(text: str) -> str:
+    """Выбросить токены-шум (клип/premiere/official/…), годы и слова-«годы»."""
+    out = []
+    for tok in text.split():
+        if _RE_YEAR.fullmatch(tok):
+            continue
+        if tok in _NOISE_EXACT or tok in _YEAR_WORDS:
+            continue
+        if any(tok.startswith(stem) for stem in _NOISE_STEMS):
+            continue
+        out.append(tok)
+    return " ".join(out)
 
-    Приводит регистр к нижнему, удаляет длительности вида ``(3:45)`` и
-    ``[3:45]``, заменяет пунктуацию на пробелы и схлопывает повторные пробелы.
-    Пустая строка/``None`` дают ``""``.
+
+def normalize_title(title: str) -> str:
+    """Нормализовать название для сравнения/дедупа (совпадает с патчем сервера).
+
+    Убирает длительности и **целые скобочные группы** (шум: «(Official Video)»,
+    «(премьера, высокое качество, 2025)», «[Big Love Show 2020]»), хвосты после
+    ``•``/``@``, годы ``19xx/20xx`` и слова-шум (клип/premiere/official/live/…),
+    приводит пунктуацию к пробелам и схлопывает пробелы. Пустая строка/``None``
+    дают ``""``.
     """
     text = (title or "").lower()
-    text = _RE_DURATION_ROUND.sub(" ", text)
-    text = _RE_DURATION_SQUARE.sub(" ", text)
+    text = _RE_BRACKET.sub(" ", text)
+    for sep in _TAIL_SEPS:
+        if sep in text:
+            text = text.split(sep, 1)[0]
     text = _RE_NON_WORD.sub(" ", text)
+    text = _strip_noise_tokens(text)
     return _RE_SPACES.sub(" ", text).strip()
 
 

@@ -16,6 +16,7 @@ import pytest
 
 from radio import server_client, wavestate
 from radio.music_fetcher import MusicFetcher
+from radio.server_client import MusicServer
 
 
 class FakeSSHException(Exception):
@@ -381,6 +382,33 @@ def test_known_push_can_be_disabled(cfg, fake_ssh):
     MusicFetcher(cfg, FakeMPD()).tick()
 
     assert "known.txt" not in fake_ssh.sftp.files
+
+
+def test_known_pushed_eagerly_after_server_download(cfg, fake_ssh):
+    """Сразу после забора трека known.txt уже содержит его (закрываем гонку волны)."""
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 1
+    fake_ssh.sftp.files = {"Fresh.ogg": b"x"}
+    mpd = FakeMPD()
+
+    MusicFetcher(cfg, mpd).tick()
+
+    assert _added(mpd) == ["Fresh.ogg"]
+    assert fake_ssh.sftp.files["known.txt"] == b"Fresh"
+
+
+def test_eager_known_failure_does_not_break_take(cfg, fake_ssh, monkeypatch):
+    """Сбой немедленной выкладки known.txt не должен ломать забор трека."""
+    cfg.music_server.remote_dir = "/remote"
+    fake_ssh.sftp.files = {"Fresh.ogg": b"x"}
+    fetcher = MusicFetcher(cfg, FakeMPD())
+
+    def boom(_srv):
+        raise RuntimeError("known push down")
+
+    monkeypatch.setattr(fetcher, "_sync_known", boom)
+    with MusicServer(cfg) as srv:
+        assert fetcher._take_from_server(srv, "Fresh.ogg") is True
 
 
 # --- флаг «грузится волна» ------------------------------------------------

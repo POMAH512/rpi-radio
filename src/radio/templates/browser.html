@@ -9,6 +9,9 @@
 </head>
 <body>
 
+  <!-- Размытая обложка — ambient-фон всей страницы. Скрыт, если обложки нет. -->
+  <img id="player-cover" class="player-cover hidden" src="{{ url_for('static', filename='cover.jpg') }}" alt="">
+
   <!-- Локальный вывод звука (браузерный канал) -->
   <audio id="audio" preload="none"></audio>
 
@@ -21,7 +24,6 @@
   <!-- ФИКСИРОВАННАЯ ПЛАШКА: СЕЙЧАС ИГРАЕТ -->
   <header class="player-panel">
     <div class="player-main">
-      <img id="player-cover" class="player-cover" src="{{ url_for('static', filename='cover.jpg') }}" alt="">
       <div class="player-info">
         <div class="marquee-container">
           <h1 id="player-title" class="player-title">Загрузка...</h1>

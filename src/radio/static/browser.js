@@ -12,7 +12,6 @@
   const VOLUME_DEBOUNCE_MS = 200;
   const TOAST_MS = 3000;
   const SAFE_DEFAULT_VOLUME = 30;
-  const COVER_PLACEHOLDER = "/static/cover.jpg"; // плейсхолдер, если парного .jpg нет
 
   const $ = (id) => document.getElementById(id);
 
@@ -276,9 +275,16 @@
     const cover = $("player-cover");
     const hasArt = now.source === "song" && player._currentId && player._hasCover;
     if (cover) {
-      const want = hasArt ? coverUrl(player._currentId) : COVER_PLACEHOLDER;
-      if (cover.getAttribute("src") !== want) cover.src = want;
+      if (hasArt) {
+        const want = coverUrl(player._currentId);
+        if (cover.getAttribute("src") !== want) cover.src = want;
+        cover.classList.remove("hidden");
+      } else {
+        cover.classList.add("hidden");
+      }
     }
+    // Глобальный ambient-фон включаем только при реальной обложке
+    document.body.classList.toggle("has-cover", !!hasArt);
     updateMediaSession(now, hasArt);
 
     const playing = now.state === "play";

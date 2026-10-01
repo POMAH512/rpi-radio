@@ -11,7 +11,6 @@
   const VOLUME_DEBOUNCE_MS = 200;
   const TOAST_MS = 3000;
   const SAFE_DEFAULT_VOLUME = 20; // на Pi ночь — не громче 20
-  const COVER_PLACEHOLDER = "/static/cover.jpg"; // плейсхолдер, если парного .jpg нет
 
   const $ = (id) => document.getElementById(id);
 
@@ -94,9 +93,15 @@
 
     const cover = $("player-cover");
     if (cover) {
-      const want = now.cover || COVER_PLACEHOLDER;
-      if (cover.getAttribute("src") !== want) cover.src = want;
+      if (now.cover) {
+        if (cover.getAttribute("src") !== now.cover) cover.src = now.cover;
+        cover.classList.remove("hidden");
+      } else {
+        cover.classList.add("hidden");
+      }
     }
+    // Глобальный ambient-фон включаем только при реальной обложке
+    document.body.classList.toggle("has-cover", !!now.cover);
 
     const playing = now.state === "play";
     $("svg-play").classList.toggle("hidden", playing);

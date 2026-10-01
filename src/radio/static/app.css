@@ -5,8 +5,12 @@
 :root {
   /* Цветовая палитра для глубокой тёмной темы (ночное прослушивание) */
   --bg-color: #0b0d12;         /* Глубокий обсидиановый фоновый цвет */
-  --surface-color: #141722;    /* Цвет карточек и плашек */
-  --surface-hover: #1c202e;    /* Подсветка при касании */
+  --surface-color: #141722;    /* Цвет карточек и плашек (плотный) */
+  --surface-hover: #1c202e;    /* Подсветка при касании (плотная) */
+  /* Лёгкие подсветки состояний вместо тёмных заливок — контентные
+     поверхности прозрачные, чтобы ambient-обложка просвечивала.
+     Плотные --surface-* оставлены для непрозрачных подложек (тосты). */
+  --hover-tint: rgba(255, 255, 255, 0.08);
   --accent-color: #ff9f0a;     /* Уютный янтарный акцентный цвет (play/active) */
   --accent-hover: #e08b00;     /* Более насыщенный янтарный для нажатий */
   --accent-glow: rgba(255, 159, 10, 0.35); /* Свечение активных элементов */
@@ -63,10 +67,12 @@ body {
    ФИКСИРОВАННЫЙ КАРКАС (HEADER / MAIN / NAV)
    ---------------------------------------------------- */
 
-/* Фиксированная верхняя панель плеера */
+/* Фиксированная верхняя панель плеера. Ambient-фон обложки общий для всей
+   страницы (см. .player-cover ниже); плашке оставлена лёгкая полупрозрачная
+   подложка + blur, чтобы транспорт и названия читались поверх картинки. */
 .player-panel {
   flex-shrink: 0;
-  background: rgba(20, 23, 34, 0.85);
+  background: rgba(20, 23, 34, 0.55);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--border-color);
@@ -87,10 +93,11 @@ body {
   z-index: 1;
 }
 
-/* Фиксированная нижняя навигация по табам */
+/* Фиксированная нижняя навигация по табам (подложка чуть плотнее хедера —
+   приглушённые подписи вкладок должны читаться на светлых обложках). */
 .tabs-navigation {
   flex-shrink: 0;
-  background: rgba(20, 23, 34, 0.85);
+  background: rgba(20, 23, 34, 0.62);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border-top: 1px solid var(--border-color);
@@ -112,21 +119,49 @@ body {
   gap: 12px;
 }
 
-/* Обложка играющего трека (или плейсхолдер, если парного .jpg нет) */
+/* Обложка играющего трека — размытый ambient-фон ВСЕЙ страницы (вьюпорта), а не
+   отдельный элемент. Крепится к вьюпорту: лежит под хедером, контентом и табами.
+   Если парного .jpg нет — картинка скрыта (.hidden) и фон обычный тёмный. */
 .player-cover {
-  width: 48px;
-  height: 48px;
-  flex: 0 0 auto;
-  border-radius: var(--border-radius-md);
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
-  background: var(--surface-color);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  transform: scale(1.1); /* убираем прозрачную кромку от blur */
+  filter: blur(7px) saturate(1.35) brightness(0.7);
+  -webkit-filter: blur(7px) saturate(1.35) brightness(0.7);
+  opacity: 1;
+  border-radius: 0;
+  box-shadow: none;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.player-cover.hidden {
+  display: none;
+}
+
+/* Очень лёгкая накладка поверх ambient-фона — только снизу, для читаемости
+   у нижних табов и «хвоста» контента. Картинка видна почти целиком. */
+body.has-cover::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(11, 13, 18, 0) 0%,
+    rgba(11, 13, 18, 0) 55%,
+    rgba(11, 13, 18, 0.3) 100%
+  );
 }
 
 .player-info {
   flex: 1;
   min-width: 0;
-  text-align: left;
+  text-align: center;
 }
 
 /* Бегущая строка или ограничение */
@@ -461,8 +496,8 @@ body {
   justify-content: center;
   text-align: center;
   padding: 48px 16px;
-  background: rgba(255, 255, 255, 0.01);
-  border: 1px dashed rgba(255, 255, 255, 0.06);
+  background: transparent;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
   border-radius: var(--border-radius-lg);
   color: var(--text-secondary);
 }
@@ -490,7 +525,7 @@ body {
 }
 
 .genre-card {
-  background: var(--surface-color);
+  background: transparent;
   border: 1px solid var(--border-color);
   border-radius: var(--border-radius-lg);
   overflow: hidden;
@@ -536,7 +571,7 @@ body {
 
 /* Список станций внутри жанра */
 .genre-stations {
-  border-top: 1px solid rgba(255, 255, 255, 0.03);
+  border-top: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
   max-height: 1000px; /* Достаточно большое значение */
@@ -554,7 +589,7 @@ body {
   width: 100%;
   background: transparent;
   border: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+  border-bottom: 1px solid var(--border-color);
   padding: 12px 16px;
   display: flex;
   align-items: center;
@@ -572,7 +607,7 @@ body {
 }
 
 .station-row:active {
-  background: var(--surface-hover);
+  background: var(--hover-tint);
 }
 
 .station-name {
@@ -625,7 +660,7 @@ body {
    ---------------------------------------------------- */
 
 .order-box {
-  background: var(--surface-color);
+  background: transparent;
   border: 1px solid var(--border-color);
   border-radius: var(--border-radius-lg);
   padding: 16px;
@@ -645,8 +680,8 @@ body {
 
 .order-input {
   flex-grow: 1;
-  background: rgba(0, 0, 0, 0.2);
-  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: var(--border-radius-md);
   color: var(--text-primary);
   padding: 12px 14px;
@@ -699,7 +734,9 @@ body {
    ---------------------------------------------------- */
 
 .tracks-list {
-  background: var(--surface-color);
+  /* Фон несёт сама строка (.track-item), иначе два слоя по 70% давали бы ~91%.
+     Контейнер оставляем прозрачным — только рамка и скругление. */
+  background: transparent;
   border: 1px solid var(--border-color);
   border-radius: var(--border-radius-lg);
   overflow: hidden;
@@ -719,11 +756,11 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
-  background: var(--surface-color);
+  background: transparent;
   position: relative;
   z-index: 1;
   border: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.02);
+  border-bottom: 1px solid var(--border-color);
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
@@ -739,7 +776,7 @@ body {
 }
 
 .track-item:active {
-  background: var(--surface-hover);
+  background: var(--hover-tint);
 }
 
 .track-body {
@@ -774,9 +811,20 @@ body {
   flex-shrink: 0;
 }
 
-/* Выделенный активный трек */
+/* Лёгкая тень под текстом — чтобы он читался прямо на картинке,
+   без тёмных заливок под строками и карточками. */
+.track-title,
+.track-artist,
+.station-name,
+.genre-title,
+.section-header h2,
+.empty-state p {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+/* Выделенный активный трек — без тёмной заливки: акцентная полоса + тинт */
 .track-item.playing-now {
-  background: linear-gradient(var(--accent-bg), var(--accent-bg)), var(--surface-color);
+  background: var(--accent-bg);
   border-left: 3px solid var(--accent-color);
 }
 
@@ -965,7 +1013,7 @@ body {
 }
 
 .track-item.selected {
-  background: linear-gradient(var(--accent-bg), var(--accent-bg)), var(--surface-color);
+  background: var(--accent-bg);
 }
 
 .track-item.selected .track-check {
@@ -984,14 +1032,14 @@ body {
 .track-wrapper {
   position: relative;
   overflow: hidden;
-  background: var(--surface-color);
+  background: transparent;
   touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
 }
 
 .track-item.holding {
-  background: var(--surface-hover);
+  background: var(--accent-bg);
   transform: scale(0.98);
   transition: transform 0.1s ease;
 }
@@ -1011,7 +1059,20 @@ body {
   z-index: 0;
   pointer-events: none;
   border-radius: var(--border-radius-md);
-  transition: opacity 0.15s ease;
+  /* Строки теперь прозрачные, поэтому красно-янтарную подсказку держим
+     скрытой и показываем только во время ведения пальца; задержка гасит
+     вспышку цвета при обычном тапе. */
+  opacity: 0;
+  transition: opacity 0.15s ease 0.12s;
+}
+
+.track-wrapper:active .swipe-hint-bg {
+  opacity: 1;
+}
+
+/* Не показываем подсказку под долгим нажатием (режим выбора в Библиотеке) */
+.track-wrapper:has(.track-item.holding) .swipe-hint-bg {
+  opacity: 0;
 }
 
 .swipe-hint-bg.delete-hint {

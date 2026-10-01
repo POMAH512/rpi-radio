@@ -6,20 +6,18 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
+from .. import library_util
 from .. import stations as stations_mod, titles
 from ..server_client import MusicServer
 from . import state
 from .config import session_server_cfg
 
 logger = logging.getLogger(__name__)
-
-_AUDIO_EXT = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
 
 #: Шаблоны/статика берём из общего пакета radio/ (browser.html, app.css, browser.js).
 _RADIO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,49 +48,25 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     app.config["RADIO_BROWSER_CFG"] = bcfg
 
     def _asset_ver(name: str) -> str:
-        try:
-            with open(os.path.join(app.static_folder, name), "rb") as fh:
-                return hashlib.sha256(fh.read()).hexdigest()[:12]
-        except OSError:
-            return "0"
+        return library_util.asset_ver(app.static_folder, name)
 
     def _basename(path: str) -> str:
-        name = path.replace("\\", "/").rsplit("/", 1)[-1]
-        for ext in _AUDIO_EXT:
-            if name.lower().endswith(ext):
-                return name[: -len(ext)]
-        return name
+        return library_util.basename_no_ext(path)
 
     def _song_view(name: str) -> dict:
-        cover = os.path.splitext(name)[0] + ".jpg"
         return {
             "id": name,
-            "title": titles.clean_display(_basename(name)),
+            "title": titles.clean_display(library_util.basename_no_ext(name)),
             "subtitle": "",
             "duration": 0,
-            "cover": os.path.isfile(os.path.join(cfg.paths.library, cover)),
+            "cover": library_util.cover_exists(cfg.paths.library, name),
         }
 
     def _library_files() -> list[str]:
-        library = cfg.paths.library
-        if not os.path.isdir(library):
-            return []
-        return [
-            n for n in sorted(os.listdir(library))
-            if n.lower().endswith(_AUDIO_EXT) and os.path.isfile(os.path.join(library, n))
-        ]
+        return library_util.library_files(cfg.paths.library)
 
     def _library_path(rel) -> str | None:
-        name = str(rel or "").strip().replace("\\", "/")
-        if not name or name.startswith("/") or ".." in name.split("/"):
-            return None
-        if not name.lower().endswith(_AUDIO_EXT):
-            return None
-        base = os.path.realpath(cfg.paths.library)
-        full = os.path.realpath(os.path.join(base, name))
-        if full != base and not full.startswith(base + os.sep):
-            return None
-        return full
+        return library_util.library_path(cfg.paths.library, rel)
 
     def _server(sid: str = "public"):
         scfg = session_server_cfg(server_cfg, bcfg, sid)
@@ -142,7 +116,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         """Парная обложка ``.jpg`` для трека библиотеки (404, если нет)."""
         path = _library_path(rel)
         if path is not None:
-            cover = os.path.splitext(path)[0] + ".jpg"
+            cover = library_util.cover_path_for(path)
             if os.path.isfile(cover):
                 return send_file(cover, conditional=True)
         abort(404)
@@ -288,7 +262,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             except OSError as exc:
                 logger.warning("browser library delete: %s: %s", rel, exc)
                 continue
-            cover = os.path.splitext(path)[0] + ".jpg"
+            cover = library_util.cover_path_for(path)
             if os.path.isfile(cover):
                 try:
                     os.remove(cover)

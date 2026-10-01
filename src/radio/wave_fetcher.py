@@ -1,0 +1,380 @@
+"""Общий алгоритм фетчера волны для 8081 и 8082.
+
+:class:`WaveFetcher` содержит весь «сложный» общий код: чтение манифеста
+``playlist.txt``, сопоставление названий (сервер/Библиотека), ожидание волны,
+добор в порядке манифеста, забор файлов с сервера (+парная обложка) и выкладку
+``known.txt``. Различия каналов (где живёт очередь, где курсор волны, как зовутся
+файлы сервера, нужен ли ``mpd.update`` после скачивания, где простаивает сессия)
+вынесены в хуки подклассов.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import time
+
+from . import library_util, titles
+from .config import Config
+from .server_client import MusicServer
+
+log = logging.getLogger(__name__)
+
+AUDIO_EXT = library_util.OGG_EXT
+COVER_EXT = library_util.COVER_EXT
+
+
+def is_error_manifest(text: str) -> bool:
+    """Похоже ли содержимое ``playlist.txt`` на сообщение об ошибке сервера.
+
+    Сервер в редкой ветке «не найдено ни по одному запросу» пишет в
+    ``playlist.txt`` текст ошибки, а не список песен.
+    """
+    head = (text or "")[:400]
+    return "НЕ НАЙДЕНО" in head or "🚫" in head
+
+
+class WaveFetcher:
+    """Базовый фетчер: держит очередь в размере ``_list_target()`` по манифесту волны."""
+
+    #: метка для логов
+    label = "fetch"
+    #: 8082: пункт волны при пустом сервере пропускаем сразу, не ждём ``stall``
+    SKIP_WHEN_NO_SERVER_FILES = False
+    #: 8082: «страховочный» забор остатков файлов даже если курсор не дошёл до конца
+    LEFTOVER_ANYTIME = False
+
+    def __init__(self, cfg: Config):
+        self._cfg = cfg
+        self._stop = False
+        #: хэш последнего выложенного ``known.txt`` (для дедупа записи)
+        self._known_sig: str | None = None
+
+    # --- хуки подклассов (что различается между каналами) -----------------
+    def _server(self):
+        """Контекст-менеджер :class:`MusicServer` (свой канал/сессия)."""
+        raise NotImplementedError
+
+    def _list_target(self) -> int:
+        raise NotImplementedError
+
+    def _stall_seconds(self) -> float:
+        raise NotImplementedError
+
+    def _poll_interval(self) -> int:
+        raise NotImplementedError
+
+    def _request_name(self) -> str:
+        raise NotImplementedError
+
+    def _playlist_name(self) -> str:
+        raise NotImplementedError
+
+    def _known_name(self) -> str:
+        raise NotImplementedError
+
+    def _push_known(self) -> bool:
+        raise NotImplementedError
+
+    def _queue_files(self) -> list[str]:
+        """Локальные треки очереди в порядке проигрывания."""
+        raise NotImplementedError
+
+    def _add_local(self, name: str) -> bool:
+        raise NotImplementedError
+
+    def _wave(self) -> tuple[str, list[str], int, float | None]:
+        raise NotImplementedError
+
+    def _set_wave(self, sig: str, titles: list[str]) -> bool:
+        raise NotImplementedError
+
+    def _advance(self, n: int = 1) -> None:
+        raise NotImplementedError
+
+    def _set_stall(self, ts: float | None) -> None:
+        raise NotImplementedError
+
+    def _is_pending(self) -> bool:
+        raise NotImplementedError
+
+    def _set_pending(self, pending: bool, ttl: float | None = None) -> None:
+        raise NotImplementedError
+
+    def _ensure_remote_dir(self, srv: MusicServer) -> None:
+        """Подготовить каталог на сервере (по умолчанию ничего не делаем)."""
+
+    def _after_download(self, name: str) -> None:
+        """Хук после скачивания файла (напр. ``mpd.update``). По умолчанию — нет."""
+
+    def _after_tick(self) -> None:
+        """Хук после такта (напр. cap/автозаказ). По умолчанию — нет."""
+
+    # --- цикл -------------------------------------------------------------
+    def run_forever(self, heartbeat=None) -> None:
+        """Бесконечно крутить :meth:`tick` с паузой ``_poll_interval()``.
+
+        ``heartbeat`` (если задан) вызывается в начале каждой итерации — по нему
+        watchdog сервиса понимает, что цикл жив.
+        """
+        self._stop = False
+        interval = max(1, int(self._poll_interval() or 1))
+        while not self._stop:
+            if heartbeat is not None:
+                heartbeat()
+            try:
+                self.tick()
+            except Exception:
+                log.exception("%s tick failed", self.label)
+            for _ in range(interval):
+                if self._stop:
+                    break
+                time.sleep(1)
+
+    def stop(self) -> None:
+        """Попросить :meth:`run_forever` завершиться после текущего цикла."""
+        self._stop = True
+
+    def tick(self) -> None:
+        """Один такт: манифест → курсор волны → добор → known.txt → pending."""
+        added = False
+        new_wave = False
+        request_gone = False
+        with self._server() as srv:
+            self._ensure_remote_dir(srv)
+            self._sync_known(srv)
+            available = [n for n in srv.list_files() if n.lower().endswith(AUDIO_EXT)]
+            sig, titles_list = self._read_manifest(srv)
+            new_wave = self._set_wave(sig, titles_list)
+            added = self._replenish(srv, available)
+            # Запрос сервер уже скушал (нет request.txt) — значит волна сформирована.
+            request_gone = bool(titles_list) and not srv.exists(self._request_name())
+        if added or new_wave or request_gone:
+            # Волна пришла или в список добавился трек — загрузка окончена.
+            self._set_pending(False)
+        self._after_tick()
+
+    # --- пополнение списка ------------------------------------------------
+    def _replenish(self, srv: MusicServer, available: list[str]) -> bool:
+        """Добрать список до ``_list_target()`` строго в порядке манифеста волны.
+
+        Для пункта волны по курсору: если файл уже скачан сервером — забираем его
+        (скачать → удалить на сервере); если пункт есть в Библиотеке (сервер его не
+        качал, потому что он «известен») — подставляем оттуда. Пункт, которого пока
+        нет нигде, ждём (волна ещё едет); если он так и не появился дольше
+        ``_stall_seconds()`` — пропускаем, чтобы не застрять навсегда.
+        """
+        target = max(0, int(self._list_target()))
+        need = target - len(self._queue_files())
+        if need <= 0:
+            return False
+
+        server_files = [n for n in available if n.lower().endswith(AUDIO_EXT)]
+        _sig, titles_list, cursor, stall_since = self._wave()
+        now = time.time()
+        stall_limit = max(1.0, float(self._stall_seconds()))
+        added = False
+        present = set(self._queue_files())
+
+        while need > 0 and cursor < len(titles_list):
+            title = titles_list[cursor]
+            resolved = self._resolve_title(title, server_files)
+
+            if resolved is None:
+                if self._later_file_exists(titles_list, cursor, server_files):
+                    # Сервер качает волну по порядку: если файл любого следующего
+                    # пункта уже приехал, текущий он пропустил (неизвестен/сбой) —
+                    # ждать его бессмысленно, иначе очередь так и останется пустой.
+                    log.info("%s: пункт волны пропущен (сервер его не качал): %r", self.label, title)
+                    cursor += 1
+                    self._advance(1)
+                    stall_since = None
+                    continue
+                if self._wave_incoming(srv):
+                    break  # волна ещё едет — подождём следующий такт
+                if self.SKIP_WHEN_NO_SERVER_FILES and not server_files:
+                    # Скачивать нечего и волна не едет — пункт недостижим.
+                    cursor += 1
+                    self._advance(1)
+                    stall_since = None
+                    continue
+                if stall_since is None:
+                    self._set_stall(now)
+                    break
+                if now - stall_since < stall_limit:
+                    break
+                log.info("%s: пункт волны пропущен (нет нигде): %r", self.label, title)
+                cursor += 1
+                self._advance(1)
+                stall_since = None
+                continue
+
+            kind, name = resolved
+            if name in present:
+                # Пункт волны уже стоит в очереди (частый случай: волна начинается
+                # с играющего трека) — добавлять нечего, просто идём к следующему.
+                cursor += 1
+                self._advance(1)
+                stall_since = None
+                continue
+
+            if kind == "library":
+                ok = self._add_local(name)
+            else:
+                ok = self._take_from_server(srv, name)
+                try:
+                    server_files.remove(name)
+                except ValueError:
+                    pass
+            if not ok:
+                if name in self._queue_files():
+                    # Трек уже в очереди — не сбой.
+                    present.add(name)
+                    cursor += 1
+                    self._advance(1)
+                    stall_since = None
+                    continue
+                self._set_stall(now)
+                break
+
+            present.add(name)
+            added = True
+            need -= 1
+            cursor += 1
+            self._advance(1)
+            stall_since = None
+
+        # Страховка: на сервере остались незабранные файлы (манифест кончился или
+        # имена не совпали) — забираем, чтобы они не пропали и не мешали волне.
+        if need > 0 and (self.LEFTOVER_ANYTIME or cursor >= len(titles_list)):
+            for name in sorted(server_files):
+                if need <= 0:
+                    break
+                if self._take_from_server(srv, name):
+                    added = True
+                    need -= 1
+
+        return added
+
+    def _resolve_title(self, title: str, server_files: list[str]) -> tuple[str, str] | None:
+        """Откуда взять пункт волны: ``("server", файл)`` / ``("library", файл)``.
+
+        ``None`` — пункта нет ни на сервере, ни в Библиотеке (может быть ещё в пути).
+        Сначала точное совпадение с серверным файлом, затем Библиотека, затем
+        серверный файл по вхождению.
+        """
+        want = titles.normalize_title(title)
+        if not want:
+            return None
+        for name in server_files:
+            if titles.normalize_title(os.path.splitext(name)[0]) == want:
+                return "server", name
+        name = self._library_match(title)
+        if name:
+            return "library", name
+        for name in server_files:
+            if want in titles.normalize_title(os.path.splitext(name)[0]):
+                return "server", name
+        return None
+
+    def _later_file_exists(
+        self, titles_list: list[str], cursor: int, server_files: list[str]
+    ) -> bool:
+        """Есть ли на сервере файл любого пункта волны ПОСЛЕ текущего.
+
+        Сервер качает отобранные треки по порядку манифеста, поэтому такой файл
+        означает: сервер уже перешагнул текущий пункт (он неизвестен или сбой) —
+        значит, текущий пункт не приедет.
+        """
+        for title in titles_list[cursor + 1:]:
+            want = titles.normalize_title(title)
+            if not want:
+                continue
+            for name in server_files:
+                if want in titles.normalize_title(os.path.splitext(name)[0]):
+                    return True
+        return False
+
+    def _wave_incoming(self, srv: MusicServer) -> bool:
+        """Волна ещё в пути: висит запрос на сервере или поднят флаг загрузки.
+
+        Присутствие «каких-то» файлов на сервере само по себе ничего не значит —
+        они могут относиться к другим пунктам волны или остаться от прошлой.
+        """
+        if self._is_pending():
+            return True
+        try:
+            return srv.exists(self._request_name())
+        except Exception:  # noqa: BLE001 — сервер внешний
+            return False
+
+    def _take_from_server(self, srv: MusicServer, name: str) -> bool:
+        """Скачать ``name`` в библиотеку, забрать обложку, удалить на сервере."""
+        try:
+            srv.download(name, self._cfg.paths.library)
+        except Exception:
+            log.exception("%s: download failed for %s", self.label, name)
+            return False
+        self._after_download(name)
+        try:
+            srv.delete(name)
+        except Exception:
+            log.exception("%s: не удалось удалить %s на сервере", self.label, name)
+        self._maybe_cover(srv, name)
+        return self._add_local(name)
+
+    def _maybe_cover(self, srv: MusicServer, audio_name: str) -> None:
+        """Забрать парную ``.jpg``-обложку, если она есть (и не забрана)."""
+        cover = os.path.splitext(audio_name)[0] + COVER_EXT
+        try:
+            if library_util.cover_exists(self._cfg.paths.library, audio_name):
+                return
+            if not srv.exists(cover):
+                return
+            srv.download(cover, self._cfg.paths.library)
+            srv.delete(cover)
+        except Exception:
+            log.debug("%s: обложку %s не забрали", self.label, cover, exc_info=True)
+
+    # --- манифест (что сервер выбрал) -------------------------------------
+    def _read_manifest(self, srv: MusicServer) -> tuple[str, list[str]]:
+        """Прочитать ``playlist.txt`` → ``(sig, titles)``.
+
+        Манифест машинный: одно название на строку. Редкую ветку ошибки сервера
+        («НЕ НАЙДЕНО») считаем пустой волной. ``sig`` — хэш содержимого; по нему
+        хранилище понимает, что пришла новая волна (и сбрасывает курсор).
+        """
+        text = srv.read_text(self._playlist_name()) or ""
+        sig = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if is_error_manifest(text):
+            return sig, []
+        return sig, [line.strip() for line in text.splitlines() if line.strip()]
+
+    def _library_match(self, title: str) -> str | None:
+        """Найти в библиотеке файл, соответствующий названию из манифеста."""
+        return titles.library_match_one(title, library_util.library_files(self._cfg.paths.library))
+
+    def _library_names(self) -> list[str]:
+        """Базовые имена (без расширения) всех ``.ogg`` библиотеки, отсортированы."""
+        return library_util.library_ogg_names(self._cfg.paths.library)
+
+    # --- дедуп: known.txt на сервере --------------------------------------
+    def _sync_known(self, srv: MusicServer) -> None:
+        """Выложить на сервер ``known.txt`` — список уже имеющихся треков.
+
+        Содержимое — базовые имена без расширения, по одному на строку. Сервер
+        пропускает такие треки при скачивании (экономия yt-dlp), а мы подставляем
+        их из Библиотеки по манифесту. Пишем только при изменении (сравниваем хэш).
+        """
+        if not self._push_known():
+            return
+        text = "\n".join(self._library_names())
+        sig = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if sig == self._known_sig:
+            return
+        try:
+            srv.put_text(self._known_name(), text)
+            self._known_sig = sig
+        except Exception:  # noqa: BLE001 — не ломаем забор музыки из-за служебного файла
+            log.exception("%s: не удалось выложить known.txt", self.label)

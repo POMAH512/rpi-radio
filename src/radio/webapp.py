@@ -18,15 +18,21 @@ API (контракт зафиксирован, UI в `templates/index.html` + `
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 from contextlib import contextmanager
-from urllib.parse import quote
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
-from . import announcements, autoplay, queue_ops, stations as stations_mod, titles, wavestate
+from . import (
+    announcements,
+    autoplay,
+    library_util,
+    queue_ops,
+    stations as stations_mod,
+    titles,
+    wavestate,
+)
 from .config import Config
 from .mpd import MPDClient, MPDError
 from .server_client import MusicServer
@@ -52,11 +58,7 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
 
     def _asset_ver(name: str) -> str:
         """Хэш статики для cache-busting (?v=…), как в браузерном канале."""
-        try:
-            with open(os.path.join(app.static_folder, name), "rb") as fh:
-                return hashlib.sha256(fh.read()).hexdigest()[:12]
-        except OSError:
-            return "0"
+        return library_util.asset_ver(app.static_folder, name)
 
     def _songs(rows, key: str = "file") -> list[dict]:
         items: list[dict] = []
@@ -91,47 +93,18 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
         Нужны, чтобы понять происхождение пункта волны для UI: если название
         матчится с файлом Библиотеки — сервер его не качает, трек «с диска».
         """
-        library = cfg.paths.library
-        if not os.path.isdir(library):
-            return []
-        return [
-            n for n in sorted(os.listdir(library))
-            if n.lower().endswith(".ogg") and os.path.isfile(os.path.join(library, n))
-        ]
+        return library_util.library_files(cfg.paths.library)
 
     def _library_path(rel) -> str | None:
-        """Безопасно превратить id трека в путь внутри ``library/``.
-
-        Отклоняем пустое, абсолютное, с ``..``, не-аудио и всё, что выходит за
-        пределы каталога библиотеки (защита от path traversal).
-        """
-        name = str(rel or "").strip().replace("\\", "/")
-        if not name or name.startswith("/") or ".." in name.split("/"):
-            return None
-        if not name.lower().endswith(_AUDIO_EXT):
-            return None
-        base = os.path.realpath(cfg.paths.library)
-        full = os.path.realpath(os.path.join(base, name))
-        if full != base and not full.startswith(base + os.sep):
-            return None
-        return full
+        """Безопасно превратить id трека в путь внутри ``library/`` (path traversal)."""
+        return library_util.library_path(cfg.paths.library, rel)
 
     def _cover_url(file: str) -> str | None:
         """URL обложки для локального трека (``None``, если парного ``.jpg`` нет)."""
-        if not file:
-            return None
-        base = os.path.splitext(os.path.basename(file))[0]
-        if not os.path.isfile(os.path.join(cfg.paths.library, base + ".jpg")):
-            return None
-        return "/api/cover/" + quote(file)
+        return library_util.cover_url(file, cfg.paths.library, "/api/cover/")
 
     def _remove_cover(audio_path: str) -> None:
-        cover = os.path.splitext(audio_path)[0] + ".jpg"
-        if os.path.isfile(cover):
-            try:
-                os.remove(cover)
-            except OSError:
-                logger.debug("library delete: не удалось удалить обложку %s", cover, exc_info=True)
+        library_util.remove_cover(audio_path)
 
     def _purge_from_live_queue(client: MPDClient, names: list[str]) -> None:
         """Убрать удалённые треки из ТЕКУЩЕЙ очереди MPD (если там остались).

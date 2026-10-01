@@ -150,7 +150,7 @@ def test_fetcher_autoplay_requests_when_empty(cfg):
     state.set_wave(cfg, "s", ["seed"])        # волна исчерпана
     server = FakeServer(files={}, manifest="seed\n")
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
-    f._maybe_request()
+    f._fetcher("public")._maybe_request()
     assert server.requests == ["seed"]
 
 

@@ -27,6 +27,7 @@ import re
 import threading
 import time
 
+from .. import wave_store
 from ..config import Config
 
 log = logging.getLogger(__name__)
@@ -203,86 +204,44 @@ def set_queue(cfg: Config, names: list[str], sid: str = "public") -> None:
 
 # --- волна ----------------------------------------------------------------
 def wave(cfg: Config, sid: str = "public") -> tuple[str, list[str], int, float | None]:
-    data = _load(cfg, sid)
-    titles = [str(t) for t in (data.get("titles") or []) if str(t).strip()]
-    try:
-        cursor = int(data.get("cursor") or 0)
-    except (TypeError, ValueError):
-        cursor = 0
-    cursor = max(0, min(cursor, len(titles)))
-    raw = data.get("stall_since")
-    try:
-        stall = float(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        stall = None
-    return str(data.get("sig") or ""), titles, cursor, stall
+    return wave_store.wave_read(_load(cfg, sid))
 
 
 def set_wave(cfg: Config, sig: str, titles: list[str], sid: str = "public") -> bool:
     """Зафиксировать манифест. ``True`` — это новая волна (sig изменился)."""
-    titles = [str(t) for t in titles if str(t).strip()]
-    if not titles:
-        return False
     with _LOCK:
         data = _load(cfg, sid)
-        if str(data.get("sig") or "") == sig:
-            return False
-        data["sig"] = sig
-        data["titles"] = titles
-        data["cursor"] = 0
-        data.pop("stall_since", None)
-        _save(cfg, data, sid)
-        return True
+        changed = wave_store.wave_set(data, sig, titles)
+        if changed:
+            _save(cfg, data, sid)
+        return changed
 
 
 def advance(cfg: Config, n: int = 1, sid: str = "public") -> None:
     with _LOCK:
         data = _load(cfg, sid)
-        titles = [str(t) for t in (data.get("titles") or [])]
-        try:
-            cursor = int(data.get("cursor") or 0)
-        except (TypeError, ValueError):
-            cursor = 0
-        data["cursor"] = max(0, min(len(titles), cursor + max(0, int(n))))
-        data.pop("stall_since", None)
+        wave_store.wave_advance(data, n)
         _save(cfg, data, sid)
 
 
 def set_stall(cfg: Config, ts: float | None, sid: str = "public") -> None:
     with _LOCK:
         data = _load(cfg, sid)
-        if ts is None:
-            data.pop("stall_since", None)
-        else:
-            data["stall_since"] = float(ts)
+        wave_store.wave_stall(data, ts)
         _save(cfg, data, sid)
 
 
 def remaining(cfg: Config, sid: str = "public") -> list[str]:
-    _sig, titles, cursor, _stall = wave(cfg, sid)
+    _sig, titles, cursor, _stall = wave_store.wave_read(_load(cfg, sid))
     return titles[cursor:]
 
 
 def set_pending(cfg: Config, pending: bool, ttl: float | None = None, sid: str = "public") -> None:
     with _LOCK:
         data = _load(cfg, sid)
-        data["pending"] = bool(pending)
-        if pending and ttl:
-            data["until"] = time.time() + float(ttl)
-        else:
-            data.pop("until", None)
+        wave_store.pending_set(data, pending, ttl)
         _save(cfg, data, sid)
 
 
 def is_pending(cfg: Config, sid: str = "public") -> bool:
-    data = _load(cfg, sid)
-    if not data.get("pending"):
-        return False
-    until = data.get("until")
-    if until is not None:
-        try:
-            if time.time() >= float(until):
-                return False
-        except (TypeError, ValueError):
-            return False
-    return True
+    return wave_store.pending_get(_load(cfg, sid))

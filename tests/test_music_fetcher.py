@@ -452,7 +452,7 @@ def test_unavailable_wave_title_skipped_after_stall(cfg, fake_ssh, monkeypatch):
     fake_ssh.sftp.files = {"playlist.txt": "Ghost\nReal\n".encode("utf-8")}
 
     t = [1000.0]
-    monkeypatch.setattr("radio.music_fetcher.time.time", lambda: t[0])
+    monkeypatch.setattr("radio.wave_fetcher.time.time", lambda: t[0])
     mpd = FakeMPD()
     fetcher = MusicFetcher(cfg, mpd)
 
@@ -531,7 +531,7 @@ def test_run_forever_calls_heartbeat_and_stops(cfg, fake_ssh, monkeypatch):
     fetcher = MusicFetcher(cfg, FakeMPD())
     calls: list[int] = []
     monkeypatch.setattr(fetcher, "tick", lambda: None)
-    monkeypatch.setattr("radio.music_fetcher.time.sleep", lambda _s: None)
+    monkeypatch.setattr("radio.wave_fetcher.time.sleep", lambda _s: None)
 
     def heartbeat() -> None:
         calls.append(1)

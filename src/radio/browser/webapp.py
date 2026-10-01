@@ -15,6 +15,7 @@ from flask import Flask, abort, jsonify, render_template, request, send_file
 from .. import stations as stations_mod, titles
 from ..server_client import MusicServer
 from . import state
+from .config import session_server_cfg
 
 logger = logging.getLogger(__name__)
 
@@ -93,11 +94,22 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             return None
         return full
 
-    def _server():
+    def _server(sid: str = "public"):
+        scfg = session_server_cfg(server_cfg, bcfg, sid)
         if server_factory is not None:
-            return server_factory(server_cfg)
+            return server_factory(scfg)
         from .config import server_holder
-        return MusicServer(server_holder(server_cfg))
+        return MusicServer(server_holder(scfg))
+
+    def _sid() -> str:
+        """Идентификатор устройства из заголовка ``X-Client-Id``.
+
+        Санитизируем (``[A-Za-z0-9_-]``, ≤64); пусто/невалидно -> ``"public"``
+        (легаси-канал). Отмечаем активность сессии (``state.touch``).
+        """
+        sid = state.safe_sid(request.headers.get("X-Client-Id", ""))
+        state.touch(cfg, sid)
+        return sid
 
     def _fallback_view(name):
         st = stations_mod.by_id(name) if name else None
@@ -146,11 +158,12 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
 
     @app.get("/api/browser/queue")
     def api_queue():
-        items = [_song_view(n) for n in state.get_queue(cfg)]
+        sid = _sid()
+        items = [_song_view(n) for n in state.get_queue(cfg, sid)]
         # Хвост — весь манифест волны без дублей с локальными (как на 8081).
         local_norms = [titles.normalize_title(_basename(it["id"])) for it in items]
         library_names = _library_files()
-        for i, title in enumerate(state.wave(cfg)[1]):
+        for i, title in enumerate(state.wave(cfg, sid)[1]):
             want = titles.normalize_title(title)
             if not want:
                 continue
@@ -169,24 +182,25 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                 # свайп-подложку «Убрать» (и она просвечивала через opacity волны).
                 "removable": False,
             })
-        pending = state.is_pending(cfg)
+        pending = state.is_pending(cfg, sid)
         fallback = None
-        if not state.get_queue(cfg) and bcfg.fallback_enabled:
+        if not state.get_queue(cfg, sid) and bcfg.fallback_enabled:
             fallback = _fallback_view(bcfg.fallback_station)
         return jsonify({"items": items, "pending": pending, "fallback": fallback})
 
     # --- управление -------------------------------------------------------
     @app.post("/api/browser/play")
     def api_play():
+        sid = _sid()
         data = request.get_json(silent=True) or request.form.to_dict()
         source = data.get("source")
         if source == "orders":
-            queue = state.get_queue(cfg)
+            queue = state.get_queue(cfg, sid)
             if not queue:
                 return jsonify({"ok": False, "error": "Список пуст"}), 400
             index = max(0, min(int(data.get("index") or 0), len(queue) - 1))
             name = queue[index]
-            state.move_to_front(cfg, name)
+            state.move_to_front(cfg, name, sid)
             return jsonify({"ok": True, "item": _song_view(name)})
         if source == "library":
             files = _library_files()
@@ -194,7 +208,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                 return jsonify({"ok": False, "error": "Библиотека пуста"}), 400
             index = max(0, min(int(data.get("index") or 0), len(files) - 1))
             name = files[index]
-            state.move_to_front(cfg, name)
+            state.move_to_front(cfg, name, sid)
             return jsonify({"ok": True, "item": _song_view(name)})
         if source == "radio":
             st = stations_mod.by_id(str(data.get("station_id", "")))
@@ -205,47 +219,53 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
 
     @app.post("/api/browser/advance")
     def api_advance():
+        sid = _sid()
         data = request.get_json(silent=True) or request.form.to_dict()
         name = str(data.get("id", "")).strip()
         if name:
-            state.remove_items(cfg, [name])
-        queue = state.get_queue(cfg)
+            state.remove_items(cfg, [name], sid)
+        queue = state.get_queue(cfg, sid)
         return jsonify({"ok": True, "item": _song_view(queue[0]) if queue else None})
 
     @app.post("/api/browser/remove")
     def api_remove():
+        sid = _sid()
         data = request.get_json(silent=True) or request.form.to_dict()
         raw = data.get("items")
         if isinstance(raw, str):
             raw = [raw]
         if not isinstance(raw, list) or not raw:
             return jsonify({"ok": False, "error": "Не выбраны треки"}), 400
-        removed = state.remove_items(cfg, [str(x) for x in raw])
+        removed = state.remove_items(cfg, [str(x) for x in raw], sid)
         if removed == 0:
             return jsonify({"ok": False, "error": "Нечего убирать"}), 400
         return jsonify({"ok": True, "removed": removed})
 
     @app.post("/api/browser/order")
     def api_order():
+        sid = _sid()
         data = request.get_json(silent=True) or request.form.to_dict()
         query = str(data.get("query", "")).strip()
         if not query:
             return jsonify({"ok": False, "error": "Пустой запрос"}), 400
 
-        # Смена волны: текущий и следующий остаются, хвост уходит.
-        queue = state.get_queue(cfg)
-        state.set_queue(cfg, queue[:2])
-        state.set_pending(cfg, True, ttl=bcfg.pending_seconds)
-
         try:
-            with _server() as srv:
+            with _server(sid) as srv:
+                srv.ensure_dir()
                 if srv.exists(bcfg.request_name):
-                    # Сервер занят (чужой/наш запрос уже висит) — не мешаем.
+                    # Сервер занят (чужой/наш запрос уже висит) — не мешаем и
+                    # НЕ трогаем очередь/pending: заказ фактически не отправлен.
                     return jsonify({"ok": True, "busy": True})
                 srv.put_request(query)
         except Exception as exc:  # noqa: BLE001 — сервер внешний
             logger.warning("browser order: %s", exc)
             return jsonify({"ok": False, "error": str(exc)}), 502
+
+        # Запрос реально отправлен — только теперь меняем волну: текущий и
+        # следующий треки остаются, хвост уходит.
+        queue = state.get_queue(cfg, sid)
+        state.set_queue(cfg, queue[:2], sid=sid)
+        state.set_pending(cfg, True, ttl=bcfg.pending_seconds, sid=sid)
         return jsonify({"ok": True})
 
     @app.post("/api/browser/library/delete")

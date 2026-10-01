@@ -1,7 +1,11 @@
 """Состояние браузерного канала: своя очередь + свой курсор волны.
 
-Живёт в ``data/browser_state.json`` и никак не пересекается с ``wave_state.json``
-и живой очередью MPD (8081). Структура:
+Однопользовательский режим (как раньше) живёт в ``data/browser_state.json``.
+В многопользовательском режиме у каждой сессии ``sid`` — свой файл
+``data/browser_sessions/<sid>.json``; ``"public"`` всегда указывает на легаси-файл
+(обратная совместимость: запросы без ``sid`` работают как раньше).
+
+Структура файла::
 
     {
       "queue": ["track1.ogg", ...],   # локальные треки браузера в порядке игры
@@ -19,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -27,31 +32,49 @@ from ..config import Config
 log = logging.getLogger(__name__)
 
 _NAME = "browser_state.json"
+_SESSIONS_DIR = "browser_sessions"
 _LOCK = threading.Lock()
 
 AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
 
 
-def _path(cfg: Config) -> str:
-    return os.path.join(cfg.paths.data, _NAME)
+def safe_sid(sid) -> str:
+    """Санитизация id сессии: только ``[A-Za-z0-9_-]``, максимум 64 символа.
+
+    Пусто/невалидно → ``"public"`` (легаси-канал).
+    """
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:64]
+    return cleaned or "public"
 
 
-def _load(cfg: Config) -> dict:
+def _sessions_dir(cfg: Config) -> str:
+    return os.path.join(cfg.paths.data, _SESSIONS_DIR)
+
+
+def _path(cfg: Config, sid: str = "public") -> str:
+    safe = safe_sid(sid)
+    if safe == "public":
+        return os.path.join(cfg.paths.data, _NAME)
+    return os.path.join(_sessions_dir(cfg), safe + ".json")
+
+
+def _load(cfg: Config, sid: str = "public") -> dict:
     try:
-        with open(_path(cfg), "r", encoding="utf-8") as fh:
+        with open(_path(cfg, sid), "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
-def _save(cfg: Config, data: dict) -> None:
+def _save(cfg: Config, data: dict, sid: str = "public") -> None:
+    path = _path(cfg, sid)
     try:
-        os.makedirs(cfg.paths.data, exist_ok=True)
-        tmp = _path(cfg) + ".tmp"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False)
-        os.replace(tmp, _path(cfg))
+        os.replace(tmp, path)
     except OSError:
         log.debug("browser state: не удалось сохранить", exc_info=True)
 
@@ -60,65 +83,127 @@ def is_audio(name: str) -> bool:
     return bool(name) and name.lower().endswith(AUDIO_EXTS)
 
 
+# --- сессии ---------------------------------------------------------------
+def touch(cfg: Config, sid: str = "public") -> None:
+    """Убедиться, что файл сессии существует, и обновить его mtime.
+
+    Нет файла — создаём пустой ``{}``; есть — делаем ``os.utime`` (отметка
+    активности, по которой работает :func:`gc`).
+    """
+    path = _path(cfg, sid)
+    with _LOCK:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.exists(path):
+                os.utime(path, None)
+            else:
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({}, fh)
+                os.replace(tmp, path)
+        except OSError:
+            log.debug("browser state: не удалось обновить сессию %s", sid, exc_info=True)
+
+
+def list_sessions(cfg: Config) -> list[str]:
+    """Список активных сессий: ``"public"`` (если есть легаси-файл) + сессии."""
+    out: list[str] = []
+    if os.path.isfile(_path(cfg, "public")):
+        out.append("public")
+    try:
+        names = os.listdir(_sessions_dir(cfg))
+    except OSError:
+        names = []
+    stems = sorted(os.path.splitext(n)[0] for n in names if n.endswith(".json"))
+    out.extend(stems)
+    return out
+
+
+def gc(cfg: Config, ttl_seconds: float) -> int:
+    """Удалить файлы сессий старше ``ttl_seconds`` по mtime.
+
+    Легаси-файл ``browser_state.json`` не трогаем никогда. Возвращает число
+    удалённых файлов.
+    """
+    d = _sessions_dir(cfg)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    now = time.time()
+    removed = 0
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(d, name)
+        try:
+            if now - os.path.getmtime(path) > float(ttl_seconds):
+                os.remove(path)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 # --- очередь --------------------------------------------------------------
-def get_queue(cfg: Config) -> list[str]:
-    return [str(x) for x in (_load(cfg).get("queue") or []) if str(x)]
+def get_queue(cfg: Config, sid: str = "public") -> list[str]:
+    return [str(x) for x in (_load(cfg, sid).get("queue") or []) if str(x)]
 
 
-def add_local(cfg: Config, name: str) -> bool:
+def add_local(cfg: Config, name: str, sid: str = "public") -> bool:
     """Дописать трек в конец очереди (без дублей). ``True`` — добавили."""
     if not is_audio(name):
         return False
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         queue = [str(x) for x in (data.get("queue") or []) if str(x)]
         if name in queue:
             return False
         queue.append(name)
         data["queue"] = queue
-        _save(cfg, data)
+        _save(cfg, data, sid)
         return True
 
 
-def move_to_front(cfg: Config, name: str) -> bool:
+def move_to_front(cfg: Config, name: str, sid: str = "public") -> bool:
     """Поставить трек первым (добавив, если его нет)."""
     if not is_audio(name):
         return False
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         queue = [str(x) for x in (data.get("queue") or []) if str(x)]
         queue = [x for x in queue if x != name]
         queue.insert(0, name)
         data["queue"] = queue
-        _save(cfg, data)
+        _save(cfg, data, sid)
         return True
 
 
-def remove_items(cfg: Config, names: list[str]) -> int:
+def remove_items(cfg: Config, names: list[str], sid: str = "public") -> int:
     """Убрать перечисленные треки из очереди. Возвращает число удалённых."""
     wanted = {n for n in names if n}
     if not wanted:
         return 0
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         queue = [str(x) for x in (data.get("queue") or []) if str(x)]
         new = [x for x in queue if x not in wanted]
         removed = len(queue) - len(new)
         data["queue"] = new
-        _save(cfg, data)
+        _save(cfg, data, sid)
         return removed
 
 
-def set_queue(cfg: Config, names: list[str]) -> None:
+def set_queue(cfg: Config, names: list[str], sid: str = "public") -> None:
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         data["queue"] = [str(n) for n in names if str(n)]
-        _save(cfg, data)
+        _save(cfg, data, sid)
 
 
 # --- волна ----------------------------------------------------------------
-def wave(cfg: Config) -> tuple[str, list[str], int, float | None]:
-    data = _load(cfg)
+def wave(cfg: Config, sid: str = "public") -> tuple[str, list[str], int, float | None]:
+    data = _load(cfg, sid)
     titles = [str(t) for t in (data.get("titles") or []) if str(t).strip()]
     try:
         cursor = int(data.get("cursor") or 0)
@@ -133,26 +218,26 @@ def wave(cfg: Config) -> tuple[str, list[str], int, float | None]:
     return str(data.get("sig") or ""), titles, cursor, stall
 
 
-def set_wave(cfg: Config, sig: str, titles: list[str]) -> bool:
+def set_wave(cfg: Config, sig: str, titles: list[str], sid: str = "public") -> bool:
     """Зафиксировать манифест. ``True`` — это новая волна (sig изменился)."""
     titles = [str(t) for t in titles if str(t).strip()]
     if not titles:
         return False
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         if str(data.get("sig") or "") == sig:
             return False
         data["sig"] = sig
         data["titles"] = titles
         data["cursor"] = 0
         data.pop("stall_since", None)
-        _save(cfg, data)
+        _save(cfg, data, sid)
         return True
 
 
-def advance(cfg: Config, n: int = 1) -> None:
+def advance(cfg: Config, n: int = 1, sid: str = "public") -> None:
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         titles = [str(t) for t in (data.get("titles") or [])]
         try:
             cursor = int(data.get("cursor") or 0)
@@ -160,37 +245,37 @@ def advance(cfg: Config, n: int = 1) -> None:
             cursor = 0
         data["cursor"] = max(0, min(len(titles), cursor + max(0, int(n))))
         data.pop("stall_since", None)
-        _save(cfg, data)
+        _save(cfg, data, sid)
 
 
-def set_stall(cfg: Config, ts: float | None) -> None:
+def set_stall(cfg: Config, ts: float | None, sid: str = "public") -> None:
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         if ts is None:
             data.pop("stall_since", None)
         else:
             data["stall_since"] = float(ts)
-        _save(cfg, data)
+        _save(cfg, data, sid)
 
 
-def remaining(cfg: Config) -> list[str]:
-    _sig, titles, cursor, _stall = wave(cfg)
+def remaining(cfg: Config, sid: str = "public") -> list[str]:
+    _sig, titles, cursor, _stall = wave(cfg, sid)
     return titles[cursor:]
 
 
-def set_pending(cfg: Config, pending: bool, ttl: float | None = None) -> None:
+def set_pending(cfg: Config, pending: bool, ttl: float | None = None, sid: str = "public") -> None:
     with _LOCK:
-        data = _load(cfg)
+        data = _load(cfg, sid)
         data["pending"] = bool(pending)
         if pending and ttl:
             data["until"] = time.time() + float(ttl)
         else:
             data.pop("until", None)
-        _save(cfg, data)
+        _save(cfg, data, sid)
 
 
-def is_pending(cfg: Config) -> bool:
-    data = _load(cfg)
+def is_pending(cfg: Config, sid: str = "public") -> bool:
+    data = _load(cfg, sid)
     if not data.get("pending"):
         return False
     until = data.get("until")

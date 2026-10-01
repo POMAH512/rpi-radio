@@ -133,6 +133,29 @@ class MusicServer:
     def _remote(self, name: str) -> str:
         return posixpath.join(self._cfg.remote_dir, name)
 
+    def ensure_dir(self) -> None:
+        """Создать ``remote_dir`` на сервере (``mkdir -p``, best-effort).
+
+        Нужно перед записью ``request.txt``/``known.txt`` в только что
+        заведённый per-user канал. Если каталог уже есть (или создать не
+        удалось) — молча продолжаем: реальные операции сами сообщат об ошибке.
+        """
+        remote = str(self._cfg.remote_dir or "")
+        if not remote:
+            return
+        sftp = self._require_sftp()
+        parts = [p for p in remote.split("/") if p]
+        cur = "/" if remote.startswith("/") else ""
+        for part in parts:
+            cur = posixpath.join(cur, part) if cur else part
+            try:
+                sftp.stat(cur)
+            except (IOError, OSError):
+                try:
+                    sftp.mkdir(cur)
+                except (IOError, OSError):
+                    log.debug("music server: mkdir %s failed", cur, exc_info=True)
+
     # --- публичный API ----------------------------------------------------
     def put_request(self, text: str) -> None:
         """Записать текстовый поисковый запрос в remote ``request.txt``.

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import time
 from pathlib import Path
 
 from radio.browser import state
@@ -21,12 +23,16 @@ class FakeServer:
         self.deleted: list[str] = []
         self.texts: dict[str, str] = {}
         self._put: set[str] = set()
+        self.ensured = 0
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
         return False
+
+    def ensure_dir(self):
+        self.ensured += 1
 
     def list_files(self):
         return list(self.files)
@@ -279,3 +285,249 @@ def test_library_items_report_cover_flag(cfg):
     client = _client(cfg, FakeServer())
     items = client.get("/api/browser/library").get_json()["items"]
     assert {it["id"]: it["cover"] for it in items} == {"a.ogg": True, "b.ogg": False}
+
+
+# --- многопользовательские сессии -----------------------------------------
+
+def _session_dir(cfg, sid):
+    return Path(cfg.paths.data) / "browser_sessions" / f"{sid}.json"
+
+
+def test_state_sessions_are_isolated(cfg):
+    state.add_local(cfg, "pub.ogg")                      # public (легаси)
+    state.add_local(cfg, "a.ogg", sid="alice")
+    state.add_local(cfg, "b.ogg", sid="bob")
+
+    assert state.get_queue(cfg) == ["pub.ogg"]
+    assert state.get_queue(cfg, sid="alice") == ["a.ogg"]
+    assert state.get_queue(cfg, sid="bob") == ["b.ogg"]
+
+    state.set_wave(cfg, "ws", ["X"], sid="alice")
+    assert state.wave(cfg, sid="alice")[1] == ["X"]
+    assert state.wave(cfg, sid="bob")[1] == []
+
+    state.set_pending(cfg, True, ttl=100, sid="bob")
+    assert state.is_pending(cfg, sid="bob") is True
+    assert state.is_pending(cfg, sid="alice") is False
+    assert state.is_pending(cfg) is False
+
+    # public пишет в легаси-файл, сессии — в свои
+    assert (Path(cfg.paths.data) / "browser_state.json").exists()
+    assert _session_dir(cfg, "alice").exists()
+    assert _session_dir(cfg, "bob").exists()
+
+
+def test_state_sid_sanitized_and_empty_falls_back_to_public(cfg):
+    state.add_local(cfg, "x.ogg", sid="../../evil")
+    assert state.get_queue(cfg, sid="evil") == ["x.ogg"]
+
+    state.add_local(cfg, "y.ogg", sid="невалид !!!")
+    # кириллица/пробелы/«!» вырезаны → пусто → public
+    assert state.get_queue(cfg) == ["y.ogg"]
+
+    # контракт: sid ≤ 64 символов
+    state.add_local(cfg, "z.ogg", sid="a" * 100)
+    assert state.get_queue(cfg, sid="a" * 64) == ["z.ogg"]
+
+
+def test_state_touch_creates_and_lists_sessions(cfg):
+    assert state.list_sessions(cfg) == []          # нет ни легаси, ни сессий
+
+    state.touch(cfg, "carol")
+    assert _session_dir(cfg, "carol").exists()
+    assert "carol" in state.list_sessions(cfg)
+
+    state.touch(cfg, "public")                     # создаёт легаси-файл
+    assert (Path(cfg.paths.data) / "browser_state.json").exists()
+    assert "public" in state.list_sessions(cfg)
+    # активность бампает mtime
+    old = time.time() - 10_000
+    os.utime(_session_dir(cfg, "carol"), (old, old))
+    state.touch(cfg, "carol")
+    assert os.path.getmtime(_session_dir(cfg, "carol")) > old
+
+
+def test_state_list_sessions_sorted_and_gc_removes_only_old(cfg):
+    state.add_local(cfg, "pub.ogg")                # public — неприкосновенный
+    for sid in ("zeta", "alpha", "mid"):
+        state.add_local(cfg, "t.ogg", sid=sid)
+
+    sids = state.list_sessions(cfg)
+    assert sids[0] == "public"
+    assert [s for s in sids if s != "public"] == ["alpha", "mid", "zeta"]
+
+    old = time.time() - 10_000
+    os.utime(_session_dir(cfg, "alpha"), (old, old))
+    os.utime(_session_dir(cfg, "mid"), (old, old))
+    os.utime(Path(cfg.paths.data) / "browser_state.json", (old, old))
+
+    removed = state.gc(cfg, ttl_seconds=3600)
+    assert removed == 2
+    remaining = state.list_sessions(cfg)
+    assert "alpha" not in remaining and "mid" not in remaining
+    assert "zeta" in remaining
+    assert "public" in remaining                   # легаси-файл не удаляем
+    assert (Path(cfg.paths.data) / "browser_state.json").exists()
+
+    # слишком большой ttl — ничего не удаляем
+    assert state.gc(cfg, ttl_seconds=10**9) == 0
+
+
+def test_fetcher_multiuser_independent_sessions(cfg):
+    bcfg = BrowserConfig(
+        multiuser=True,
+        channels_root="/tmp/web",
+        list_target=3,
+    )
+    alice = FakeServer(files={"Alice - One.ogg": b"a"}, manifest="Alice - One\n")
+    bob = FakeServer(files={"Bob - Two.ogg": b"b"}, manifest="Bob - Two\n")
+    mapping = {"/tmp/web/alice": alice, "/tmp/web/bob": bob}
+    seen: list[str] = []
+
+    def factory(scfg):
+        seen.append(scfg.remote_dir)
+        return mapping[scfg.remote_dir]
+
+    state.touch(cfg, "alice")
+    state.touch(cfg, "bob")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=factory)
+    f.tick()
+
+    assert state.get_queue(cfg, sid="alice") == ["Alice - One.ogg"]
+    assert state.get_queue(cfg, sid="bob") == ["Bob - Two.ogg"]
+    assert "Alice - One.ogg" in alice.deleted
+    assert "Bob - Two.ogg" in bob.deleted
+    # у каждой сессии — свой канал на сервере
+    assert set(mapping).issubset(set(seen))
+    # базовый канал остаётся нетронутым (используется только public)
+    assert _scfg(cfg).remote_dir not in mapping
+
+
+def test_fetcher_multiuser_does_not_touch_base_channel_without_public(cfg):
+    bcfg = BrowserConfig(multiuser=True, channels_root="/tmp/web")
+    base = FakeServer()
+    calls = []
+
+    def factory(scfg):
+        calls.append(scfg.remote_dir)
+        return base
+
+    state.touch(cfg, "alice")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=factory)
+    f.tick()
+    assert calls and all(c == "/tmp/web/alice" for c in calls)
+
+
+def test_session_server_cfg_helper(cfg):
+    from radio.browser.config import session_server_cfg
+
+    base = _scfg(cfg, remote_dir="/base")
+    off = BrowserConfig(multiuser=False, channels_root="/tmp/web")
+    assert session_server_cfg(base, off, "alice").remote_dir == "/base"
+    on = BrowserConfig(multiuser=True, channels_root="/tmp/web")
+    assert session_server_cfg(base, on, "alice").remote_dir == "/tmp/web/alice"
+    assert session_server_cfg(base, on, "public").remote_dir == "/base"
+    assert session_server_cfg(base, on, "").remote_dir == "/base"
+
+
+def _client_for(cfg, bcfg, server):
+    app = create_app(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    app.testing = True
+    return app.test_client()
+
+
+def test_webapp_queue_isolated_by_client_id(cfg):
+    state.set_queue(cfg, ["pub.ogg"])
+    state.set_queue(cfg, ["alice.ogg"], sid="alice")
+    client = _client(cfg, FakeServer())
+
+    alice = client.get("/api/browser/queue", headers={"X-Client-Id": "alice"}).get_json()
+    pub = client.get("/api/browser/queue").get_json()
+    assert [it["id"] for it in alice["items"]] == ["alice.ogg"]
+    assert [it["id"] for it in pub["items"]] == ["pub.ogg"]
+
+
+def test_webapp_missing_header_behaves_as_public(cfg):
+    state.set_queue(cfg, ["pub.ogg"])
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue").get_json()
+    assert [it["id"] for it in data["items"]] == ["pub.ogg"]
+    assert (Path(cfg.paths.data) / "browser_state.json").exists()
+
+
+def test_webapp_invalid_client_id_falls_back_to_public(cfg):
+    state.set_queue(cfg, ["pub.ogg"])
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue", headers={"X-Client-Id": "./../"}).get_json()
+    assert [it["id"] for it in data["items"]] == ["pub.ogg"]
+
+
+def test_webapp_play_and_remove_use_session(cfg):
+    state.set_queue(cfg, ["a.ogg", "b.ogg"], sid="alice")
+    state.set_queue(cfg, ["pub.ogg"])
+    client = _client(cfg, FakeServer())
+
+    data = client.post(
+        "/api/browser/play",
+        json={"source": "orders", "index": 1},
+        headers={"X-Client-Id": "alice"},
+    ).get_json()
+    assert data["ok"] and data["item"]["id"] == "b.ogg"
+    assert state.get_queue(cfg, sid="alice") == ["b.ogg", "a.ogg"]
+    assert state.get_queue(cfg) == ["pub.ogg"]           # public не тронут
+
+    client.post(
+        "/api/browser/remove",
+        json={"items": ["b.ogg"]},
+        headers={"X-Client-Id": "alice"},
+    )
+    assert state.get_queue(cfg, sid="alice") == ["a.ogg"]
+
+
+def test_order_writes_into_session_dir(cfg):
+    bcfg = BrowserConfig(multiuser=True, channels_root="/tmp/web")
+    servers: dict[str, FakeServer] = {}
+
+    def factory(scfg):
+        return servers.setdefault(scfg.remote_dir, FakeServer())
+
+    app = create_app(cfg, bcfg, _scfg(cfg), server_factory=factory)
+    app.testing = True
+    client = app.test_client()
+
+    state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"], sid="alice")
+    data = client.post(
+        "/api/browser/order",
+        json={"query": "jazz"},
+        headers={"X-Client-Id": "alice"},
+    ).get_json()
+
+    assert data["ok"]
+    assert "/tmp/web/alice" in servers
+    assert servers["/tmp/web/alice"].requests == ["jazz"]
+    assert servers["/tmp/web/alice"].ensured >= 1
+    # хвост обрезан, pending выставлен (запрос реально ушёл)
+    assert state.get_queue(cfg, sid="alice") == ["a.ogg", "b.ogg"]
+    assert state.is_pending(cfg, sid="alice") is True
+
+
+def test_order_busy_does_not_trim_or_pend(cfg):
+    bcfg = BrowserConfig(multiuser=True, channels_root="/tmp/web")
+    srv = FakeServer()
+    srv._put.add("request.txt")     # сервер занят
+    app = create_app(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: srv)
+    app.testing = True
+    client = app.test_client()
+
+    state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"], sid="alice")
+    data = client.post(
+        "/api/browser/order",
+        json={"query": "jazz"},
+        headers={"X-Client-Id": "alice"},
+    ).get_json()
+
+    assert data["ok"] and data.get("busy") is True
+    assert srv.requests == []
+    # заказ не отправлен — очередь не трогаем и pending не ставим
+    assert state.get_queue(cfg, sid="alice") == ["a.ogg", "b.ogg", "c.ogg"]
+    assert state.is_pending(cfg, sid="alice") is False

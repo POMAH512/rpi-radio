@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import posixpath
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -45,6 +46,12 @@ class BrowserConfig:
     fallback_station: str = "europa-plus"
     #: Как часто фетчер проверяет канал, сек.
     poll_interval: int = 10
+    #: Многопользовательский режим: у каждого `sid` — своя очередь/волна/канал.
+    multiuser: bool = False
+    #: Корень per-user каналов на сервере; канал = ``channels_root/<sid>``.
+    channels_root: str = "/home/Roman/youtubot/downloads/web"
+    #: Через сколько секунд без активности сессию можно чистить (7 дней).
+    session_ttl_seconds: float = 604800.0
 
 
 def load(path: str | os.PathLike | None = None):
@@ -79,3 +86,15 @@ def load(path: str | os.PathLike | None = None):
 def server_holder(server_cfg):
     """Обёртка для ``MusicServer``: он читает ``cfg.music_server``."""
     return SimpleNamespace(music_server=server_cfg)
+
+
+def session_server_cfg(server_cfg, bcfg, sid):
+    """Конфиг сервера для сессии ``sid``.
+
+    В однопользовательском режиме (или для ``"public"``) отдаём базовый
+    ``server_cfg`` без изменений. Иначе подменяем ``remote_dir`` на
+    ``<channels_root>/<sid>`` — своя обменная папка у каждого устройства.
+    """
+    if not bcfg.multiuser or sid in ("", "public"):
+        return server_cfg
+    return dataclasses.replace(server_cfg, remote_dir=posixpath.join(bcfg.channels_root, sid))

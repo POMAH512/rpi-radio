@@ -15,6 +15,25 @@
 
   const $ = (id) => document.getElementById(id);
 
+  /* Идентификатор устройства: своя очередь/волна у каждого браузера.
+     Генерируем один раз и храним в localStorage. "public" не используем —
+     это легаси-канал без сессии. */
+  function deviceSid() {
+    let sid = null;
+    try { sid = localStorage.getItem("radio_sid"); } catch (_e) { sid = null; }
+    if (!sid || sid === "public") {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        sid = window.crypto.randomUUID();
+      } else {
+        sid = "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      }
+      try { localStorage.setItem("radio_sid", sid); } catch (_e) { /* приватный режим */ }
+    }
+    return sid;
+  }
+
+  const SID = deviceSid();
+
   function coverUrl(id) {
     return "/api/browser/cover/" + encodeURIComponent(id);
   }
@@ -34,7 +53,7 @@
   /* ---------- Сеть ---------- */
 
   async function apiGet(path) {
-    const res = await fetch(path, { headers: { Accept: "application/json" } });
+    const res = await fetch(path, { headers: { Accept: "application/json", "X-Client-Id": SID } });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
@@ -43,7 +62,7 @@
   async function apiPost(path, body) {
     const res = await fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Client-Id": SID },
       body: JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));

@@ -97,3 +97,10 @@ browser:
   fallback_enabled: true      # пока очередь пуста — играть станцию (без тишины)
   fallback_station: europa-plus
   poll_interval: 10           # сек между проверками канала
+  # --- Мультипользовательский режим (несколько устройств на 8082) ---
+  # true -> у каждого устройства (sid из заголовка X-Client-Id) СВОЙ канал
+  # <channels_root>/<sid> на сервере и своя очередь/волна. Требует, чтобы
+  # серверный pi.py авто-обнаруживал папки в channels_root (см. <notes-file>).
+  multiuser: false
+  channels_root: /home/Roman/youtubot/downloads/web
+  session_ttl_seconds: 604800   # 7 дней без активности -> сессию можно чистить

@@ -86,6 +86,8 @@
     _stations: {},        // id -> {id,name,url,genreName}
     _stationIds: [],
     _ordersLocal: [],
+    _history: [],         // проигранные локальные треки (для «назад»)
+    _future: [],          // треки, от которых вернулись «назад» (для «вперёд»)
 
     init() {
       this._audio = $("audio");
@@ -115,8 +117,8 @@
       if (n.source === "radio") { n.has_next = true; n.has_prev = true; return; }
       if (n.source === "song") {
         const idx = this._ordersLocal.findIndex((q) => q.id === this._currentId);
-        n.has_next = idx >= 0 && idx < this._ordersLocal.length - 1;
-        n.has_prev = idx > 0;
+        n.has_next = this._future.length > 0 || (idx >= 0 && idx < this._ordersLocal.length - 1);
+        n.has_prev = this._history.length > 0 || idx > 0;
       } else { n.has_next = false; n.has_prev = false; }
     },
 
@@ -126,6 +128,8 @@
       this._fallbackActive = !!fallback;
       this._currentId = null;
       this._hasCover = false;
+      this._history.length = 0;
+      this._future.length = 0;
       this._wantPlay = true;
       this._audio.src = s.url;
       try { await this._audio.play(); } catch (_e) {}
@@ -143,7 +147,14 @@
       this._playFile(it.id, it.title, it.subtitle, it.cover);
     },
 
-    _playFile(file, title, subtitle, hasCover) {
+    _playFile(file, title, subtitle, hasCover, fromNav) {
+      // История для кнопок «назад/вперёд»: запоминаем текущий трек, когда
+      // переходим на другой (кроме переходов по самой истории/будущему).
+      if (!fromNav && this._source === "song" && this._currentId && this._currentId !== file) {
+        this._history.push({ id: this._currentId, title: state.now.title, subtitle: state.now.subtitle, hasCover: this._hasCover });
+        if (this._history.length > 50) this._history.shift();
+        this._future.length = 0;
+      }
       this._currentId = file;
       this._source = "song";
       this._hasCover = !!hasCover;
@@ -161,6 +172,8 @@
       this._audio.pause();
       this._currentId = null;
       this._hasCover = false;
+      this._history.length = 0;
+      this._future.length = 0;
       state.now = { state: "stop", volume: Math.round(this._audio.volume * 100), source: this._source, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false };
     },
 
@@ -184,10 +197,11 @@
           break;
         case "next":
           if (this._source === "radio") this._neighbour(1);
-          else if (this._source === "song") await this.advance();
+          else if (this._source === "song") await this._goNext();
           break;
         case "prev":
           if (this._source === "radio") this._neighbour(-1);
+          else if (this._source === "song") this._goPrev();
           break;
       }
     },
@@ -229,6 +243,36 @@
       if (item && item.id) this._playFile(item.id, item.title, item.subtitle, item.cover);
       else { this._stopLocal(); }
       loadOrders({ silent: true }).catch(() => {});
+    },
+
+    // «Вперёд»: сначала — трек, от которого вернулись «назад», иначе следующий
+    // в очереди с сервера (как у станций — переключение, а не перемотка).
+    async _goNext() {
+      if (this._future.length) {
+        const item = this._future.pop();
+        if (this._currentId && this._currentId !== item.id) {
+          this._history.push({ id: this._currentId, title: state.now.title, subtitle: state.now.subtitle, hasCover: this._hasCover });
+        }
+        this._playFile(item.id, item.title, item.subtitle, item.hasCover, true);
+        return;
+      }
+      // Переключать есть куда только если текущий трек не последний в очереди.
+      const idx = this._ordersLocal.findIndex((q) => q.id === this._currentId);
+      if (idx >= 0 && idx < this._ordersLocal.length - 1) await this.advance();
+    },
+
+    // «Назад»: возврат к предыдущему проигранному треку; если истории нет —
+    // начинаем текущий трек сначала (для живого потока не вызывается).
+    _goPrev() {
+      if (this._history.length) {
+        const item = this._history.pop();
+        if (this._currentId && this._currentId !== item.id) {
+          this._future.push({ id: this._currentId, title: state.now.title, subtitle: state.now.subtitle, hasCover: this._hasCover });
+        }
+        this._playFile(item.id, item.title, item.subtitle, item.hasCover, true);
+        return;
+      }
+      if (this._audio) this._audio.currentTime = 0;
     },
 
     setVolume(volume) {
@@ -351,29 +395,10 @@
      только в secure context (https или localhost); по http на LAN браузер
      API не даёт — поэтому всё под guard и молча ничего не делает. */
 
-  const SEEK_STEP_SECONDS = 10;
   let mediaHandlersBound = false;
-  let lastPositionUpdateAt = 0;
 
-  // Активный <audio> и признак «можно перематывать» (только локальный трек,
-  // не живой поток: у потока duration = Infinity/NaN).
-  function mediaAudio() {
-    return player._audio || null;
-  }
-
-  function isSeekable() {
-    const a = mediaAudio();
-    return player._source === "song" && !!a
-      && Number.isFinite(a.duration) && a.duration > 0;
-  }
-
-  function seekStep(details) {
-    const off = details && Number(details.seekOffset);
-    return Number.isFinite(off) && off > 0 ? off : SEEK_STEP_SECONDS;
-  }
-
-  // Обработчики кнопок регистрируем РОВНО ОДИН РАЗ (идемпотентно):
-  // play/pause/stop/next/prev неизменны, перемотка — динамическая (setSeekHandlers).
+  // Обработчики медиакнопок: play/pause/stop — один раз; «вперёд/назад» —
+  // динамически (setNavHandlers), чтобы ОС скрывала их, когда переключать нечего.
   function bindMediaSessionHandlers() {
     if (!("mediaSession" in navigator) || mediaHandlersBound) return;
     mediaHandlersBound = true;
@@ -382,67 +407,23 @@
     ms.setActionHandler("play", call("play"));
     ms.setActionHandler("pause", call("pause"));
     ms.setActionHandler("stop", call("stop"));
-    ms.setActionHandler("nexttrack", call("next"));
-    ms.setActionHandler("previoustrack", call("prev"));
-    const a = mediaAudio();
-    if (a) {
-      a.addEventListener("timeupdate", () => {
-        const t = Date.now();
-        if (t - lastPositionUpdateAt < 1000) return;   // троттлинг ~1/с
-        lastPositionUpdateAt = t;
-        updatePositionState();
-      });
-    }
+    // 10-секундную перемотку НЕ поддерживаем — явно отключаем, чтобы ОС не
+    // показывала её «запасным» действием, когда нет next/prev.
+    ms.setActionHandler("seekbackward", null);
+    ms.setActionHandler("seekforward", null);
+    ms.setActionHandler("seekto", null);
   }
 
-  // Кнопки «перемотки»: включаем только для локального трека, иначе null —
-  // чтобы ОС не показывала их для живого потока.
-  function setSeekHandlers() {
+  // Вперёд/назад = переключение (станция/трек), без 10-секундной перемотки.
+  // ВАЖНО: обработчики ставим ВСЕГДА (никогда не null) — иначе Opera вместо
+  // next/prev показывает «запасную» 10-секундную перемотку. Когда переключать
+  // нечего, действие просто ничего не делает.
+  function setNavHandlers() {
     if (!("mediaSession" in navigator)) return;
     const ms = navigator.mediaSession;
-    if (!isSeekable()) {
-      ms.setActionHandler("seekbackward", null);
-      ms.setActionHandler("seekforward", null);
-      ms.setActionHandler("seekto", null);
-      return;
-    }
-    ms.setActionHandler("seekbackward", (details) => {
-      const a = mediaAudio();
-      if (!a) return;
-      a.currentTime = Math.max(0, a.currentTime - seekStep(details));
-      updatePositionState();
-    });
-    ms.setActionHandler("seekforward", (details) => {
-      const a = mediaAudio();
-      if (!a) return;
-      const max = Number.isFinite(a.duration) && a.duration > 0
-        ? a.duration - 0.25
-        : Infinity;
-      a.currentTime = Math.min(max, a.currentTime + seekStep(details));
-      updatePositionState();
-    });
-    ms.setActionHandler("seekto", (details) => {
-      const a = mediaAudio();
-      if (!a || !details || !Number.isFinite(details.seekTime)) return;
-      const limit = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : details.seekTime;
-      a.currentTime = Math.min(Math.max(details.seekTime, 0), limit);
-      updatePositionState();
-    });
-  }
-
-  // Прогресс/скраббер на локскрине — только для локального трека.
-  function updatePositionState() {
-    if (!("mediaSession" in navigator)
-      || typeof navigator.mediaSession.setPositionState !== "function") return;
-    const a = mediaAudio();
-    if (!a || player._source !== "song" || !Number.isFinite(a.duration) || a.duration <= 0) return;
-    try {
-      navigator.mediaSession.setPositionState({
-        duration: a.duration,
-        playbackRate: a.playbackRate || 1,
-        position: Math.min(Math.max(a.currentTime || 0, 0), a.duration),
-      });
-    } catch (_e) { /* невалидное состояние — игнорируем */ }
+    const call = (action) => () => { player.control(action); };
+    ms.setActionHandler("nexttrack", call("next"));
+    ms.setActionHandler("previoustrack", call("prev"));
   }
 
   function updateMediaSession(now, hasArt) {
@@ -450,7 +431,7 @@
     bindMediaSessionHandlers();
     if (!now || !now.title || now.source === null) {
       try { navigator.mediaSession.metadata = null; } catch (_e) {}
-      setSeekHandlers();
+      setNavHandlers();
       return;
     }
     if (typeof MediaMetadata !== "undefined") {
@@ -463,8 +444,7 @@
         artwork,
       });
     }
-    setSeekHandlers();
-    updatePositionState();
+    setNavHandlers();
   }
 
   let pollCounter = 0;

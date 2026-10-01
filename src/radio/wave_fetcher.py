@@ -194,9 +194,22 @@ class WaveFetcher:
                 if self._wave_incoming(srv):
                     break  # волна ещё едет — подождём следующий такт
                 if self.SKIP_WHEN_NO_SERVER_FILES and not server_files:
-                    # Скачивать нечего и волна не едет — пункт недостижим.
-                    cursor += 1
-                    self._advance(1)
+                    # Файлов на сервере нет. Но при только что пришедшем манифесте
+                    # сервер мог ещё качать .ogg (playlist.txt уже есть, файлы — нет):
+                    # раньше пункт пропускали сразу, и вся свежая волна «выгорала»,
+                    # очередь оставалась пустой. Даём окно ``wave_stall_seconds``;
+                    # если файлов так и нет — волна пустая, пропускаем весь остаток
+                    # манифеста РАЗОМ (чтобы сразу дойти до автозаказа новой волны).
+                    if stall_since is None:
+                        self._set_stall(now)
+                        break
+                    if now - stall_since < stall_limit:
+                        break
+                    _rem = len(titles_list) - cursor
+                    if _rem > 0:
+                        self._advance(_rem)
+                    cursor = len(titles_list)
+                    self._set_stall(None)
                     stall_since = None
                     continue
                 if stall_since is None:

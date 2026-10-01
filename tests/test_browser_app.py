@@ -136,13 +136,23 @@ def test_fetcher_takes_leftover_files_when_manifest_unmatched(cfg):
     assert set(server.deleted) == {"Полина Гагарина - Кукушка.ogg", "Би-2 – Молитва.ogg"}
 
 
-def test_fetcher_skips_unreachable_titles_when_nothing_to_fetch(cfg):
-    """Нет файлов и волна не едет — пункты манифеста пропускаем, не ждём 120с."""
+def test_fetcher_waits_fresh_wave_then_skips_unreachable(cfg, monkeypatch):
+    """Пустой сервер: свежую волну НЕ выжигаем сразу (сервер может ещё качать),
+    но после окна wave_stall_seconds пустой манифест пропускаем разом."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    bcfg = _bcfg()
     server = FakeServer(files={}, manifest="X\nY\nZ\n")
-    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
     f.tick()
-    _sig, titles, cursor, _stall = state.wave(cfg)
-    assert cursor == 3  # все недостижимые пункты пропущены
+    assert state.wave(cfg)[2] == 0            # свежую волну не пропускаем
+
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+    assert state.wave(cfg)[2] == 3            # пусто — пропускаем весь хвост разом
 
 
 def test_fetcher_autoplay_requests_when_empty(cfg):

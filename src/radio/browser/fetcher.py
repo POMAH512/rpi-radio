@@ -31,6 +31,8 @@ log = logging.getLogger(__name__)
 
 #: Как часто (сек) в многопользовательском режиме чистим старые сессии.
 _GC_INTERVAL = 3600.0
+#: Пустые сессии (нет очереди/волны/pending) удаляем раньше общего TTL.
+_EMPTY_TTL = 3600.0
 
 
 class _BrowserWaveFetcher(WaveFetcher):
@@ -196,6 +198,10 @@ class BrowserFetcher:
                 # Легаси-канал `pi-browser` в мультиюзере не обслуживаем: иначе
                 # фетчер вечно гоняет волны для канала без слушателя.
                 continue
+            if state.is_empty(self._cfg, sid):
+                # Пустой огрызок (зашли и не заказывали / остался от устройства):
+                # не открываем зря SFTP. Реальная сессия станет непустой после заказа.
+                continue
             try:
                 self._fetcher(sid).tick()
             except Exception:
@@ -208,7 +214,7 @@ class BrowserFetcher:
             return
         self._last_gc = now
         try:
-            removed = state.gc(self._cfg, self._b.session_ttl_seconds)
+            removed = state.gc(self._cfg, self._b.session_ttl_seconds, empty_ttl=_EMPTY_TTL)
             if removed:
                 log.info("browser sessions gc: removed %d", removed)
         except Exception:  # noqa: BLE001 — уборка не должна ронять цикл

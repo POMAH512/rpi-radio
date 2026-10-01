@@ -388,8 +388,8 @@ def test_fetcher_multiuser_independent_sessions(cfg):
         seen.append(scfg.remote_dir)
         return mapping[scfg.remote_dir]
 
-    state.touch(cfg, "alice")
-    state.touch(cfg, "bob")
+    state.set_wave(cfg, "seed", ["Seed"], sid="alice")
+    state.set_wave(cfg, "seed", ["Seed"], sid="bob")
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=factory)
     f.tick()
 
@@ -412,7 +412,7 @@ def test_fetcher_multiuser_does_not_touch_base_channel_without_public(cfg):
         calls.append(scfg.remote_dir)
         return base
 
-    state.touch(cfg, "alice")
+    state.set_wave(cfg, "seed", ["Seed"], sid="alice")
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=factory)
     f.tick()
     assert calls and all(c == "/tmp/web/alice" for c in calls)
@@ -531,3 +531,59 @@ def test_order_busy_does_not_trim_or_pend(cfg):
     # заказ не отправлен — очередь не трогаем и pending не ставим
     assert state.get_queue(cfg, sid="alice") == ["a.ogg", "b.ogg", "c.ogg"]
     assert state.is_pending(cfg, sid="alice") is False
+
+
+# --- пустые сессии: is_empty / gc / пропуск в фетчере --------------------
+
+def test_is_empty_session(cfg):
+    assert state.is_empty(cfg, "brandnew") is True     # нет файла -> пусто
+    state.set_queue(cfg, ["a.ogg"], sid="brandnew")
+    assert state.is_empty(cfg, "brandnew") is False
+
+
+def test_is_empty_false_when_wave_titles(cfg):
+    state.set_wave(cfg, "sig", ["Track"], sid="wavesid")
+    assert state.is_empty(cfg, "wavesid") is False
+
+
+def test_gc_removes_old_empty_session(cfg):
+    p = _session_dir(cfg, "oldempty")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}", encoding="utf-8")
+    old = time.time() - 7200
+    os.utime(p, (old, old))
+    assert state.gc(cfg, ttl_seconds=604800, empty_ttl=3600) == 1
+    assert not p.exists()
+
+
+def test_gc_keeps_recent_empty_session(cfg):
+    p = _session_dir(cfg, "fresh")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}", encoding="utf-8")
+    assert state.gc(cfg, ttl_seconds=604800, empty_ttl=3600) == 0
+    assert p.exists()
+
+
+def test_gc_keeps_old_nonempty_session(cfg):
+    p = _session_dir(cfg, "busy")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"queue": ["a.ogg"]}', encoding="utf-8")
+    old = time.time() - 7200
+    os.utime(p, (old, old))
+    assert state.gc(cfg, ttl_seconds=604800, empty_ttl=3600) == 0
+    assert p.exists()
+
+
+def test_fetcher_skips_empty_session(cfg):
+    """Пустую сессию (touch без заказа) фетчер не обслуживает — без SFTP."""
+    bcfg = BrowserConfig(multiuser=True, channels_root="/tmp/web")
+    calls: list[str] = []
+
+    def factory(scfg):
+        calls.append(scfg.remote_dir)
+        return FakeServer()
+
+    state.touch(cfg, "ghost")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=factory)
+    f.tick()
+    assert calls == []

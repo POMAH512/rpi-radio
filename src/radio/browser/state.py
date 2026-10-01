@@ -120,11 +120,31 @@ def list_sessions(cfg: Config) -> list[str]:
     return out
 
 
-def gc(cfg: Config, ttl_seconds: float) -> int:
-    """Удалить файлы сессий старше ``ttl_seconds`` по mtime.
+def _is_empty_data(data: dict) -> bool:
+    """Сессия без очереди, волны и pending — фактически пустой огрызок."""
+    if not data:
+        return True
+    if data.get("queue") or data.get("titles"):
+        return False
+    return not wave_store.pending_get(data)
 
-    Легаси-файл ``browser_state.json`` не трогаем никогда. Возвращает число
-    удалённых файлов.
+
+def is_empty(cfg: Config, sid: str = "public") -> bool:
+    """Пустая ли сессия (нет очереди/волны/pending).
+
+    Фетчер такие сессии пропускает (не открывает лишних SFTP-соединений), а GC
+    удаляет их раньше общего TTL — см. :func:`gc`.
+    """
+    return _is_empty_data(_load(cfg, sid))
+
+
+def gc(cfg: Config, ttl_seconds: float, empty_ttl: float = 3600.0) -> int:
+    """Удалить устаревшие файлы сессий. Легаси-файл ``browser_state.json`` не трогаем.
+
+    Файл удаляется, если он не трогали дольше ``ttl_seconds`` ИЛИ если он
+    **пустой** (нет очереди/волны/pending) и не тронут дольше ``empty_ttl``
+    (пустые огрызки вроде оставшегося от старого устройства ``{}``).
+    Возвращает число удалённых файлов.
     """
     d = _sessions_dir(cfg)
     try:
@@ -138,9 +158,23 @@ def gc(cfg: Config, ttl_seconds: float) -> int:
             continue
         path = os.path.join(d, name)
         try:
-            if now - os.path.getmtime(path) > float(ttl_seconds):
+            age = now - os.path.getmtime(path)
+        except OSError:
+            continue
+        try:
+            if age > float(ttl_seconds):
                 os.remove(path)
                 removed += 1
+                continue
+            if age > float(empty_ttl):
+                try:
+                    with open(path, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
+                except (OSError, ValueError):
+                    data = {}
+                if _is_empty_data(data if isinstance(data, dict) else {}):
+                    os.remove(path)
+                    removed += 1
         except OSError:
             continue
     return removed

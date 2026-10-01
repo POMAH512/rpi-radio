@@ -26,7 +26,9 @@
   --info-color: #0a84ff;       /* Синий инфо-цвет */
   
   /* Размеры интерфейса */
-  --panel-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
+  /* Тень плашки убрана: вместе с заливкой она и давала «тёмную полосу» сверху.
+     Переменная используется только .player-panel. */
+  --panel-shadow: none;
   --border-radius-lg: 14px;
   --border-radius-md: 10px;
   --transition-smooth: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
@@ -67,15 +69,20 @@ body {
    ФИКСИРОВАННЫЙ КАРКАС (HEADER / MAIN / NAV)
    ---------------------------------------------------- */
 
-/* Фиксированная верхняя панель плеера. Ambient-фон обложки общий для всей
-   страницы (см. .player-cover ниже); плашке оставлена лёгкая полупрозрачная
-   подложка + blur, чтобы транспорт и названия читались поверх картинки. */
+/* Фиксированная верхняя панель плеера. Никакой плотной заливки: мягкий тинт
+   сверху вниз к полностью прозрачному, чтобы картинка просвечивала и плашка
+   не читалась тёмной полосой. Читаемость имён/управления даёт тень текста и
+   иконок (см. .player-title/.btn-control), а не тёмная плёнка. */
 .player-panel {
   flex-shrink: 0;
-  background: rgba(20, 23, 34, 0.55);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border-bottom: 1px solid var(--border-color);
+  background: linear-gradient(
+    180deg,
+    rgba(11, 13, 18, 0.45) 0%,
+    rgba(11, 13, 18, 0.25) 45%,
+    rgba(11, 13, 18, 0.08) 80%,
+    rgba(11, 13, 18, 0) 100%
+  );
+  border-bottom: none;
   box-shadow: var(--panel-shadow);
   padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 16px 16px;
   z-index: 10;
@@ -224,6 +231,13 @@ body.has-cover::after {
   height: 24px;
 }
 
+/* Иконки читаются прямо на картинке за счёт тени (play/pause исключён —
+   он стоит на плотной янтарной подложке). */
+.btn-control:not(.btn-play-pause) svg,
+.volume-icon svg {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+}
+
 .btn-control:disabled {
   opacity: 0.25;
   cursor: not-allowed;
@@ -281,7 +295,9 @@ body.has-cover::after {
   display: flex;
   align-items: center;
   gap: 12px;
-  background: rgba(255, 255, 255, 0.03);
+  /* Лёгкая подложка только под ползунком: у самого низа плашки тинт уже
+     прозрачный, и трек слайдера иначе терялся бы на светлой обложке. */
+  background: rgba(11, 13, 18, 0.3);
   padding: 6px 12px;
   border-radius: 30px;
   border: 1px solid var(--border-color);
@@ -813,12 +829,15 @@ body.has-cover::after {
 
 /* Лёгкая тень под текстом — чтобы он читался прямо на картинке,
    без тёмных заливок под строками и карточками. */
+.player-title,
+.player-subtitle,
 .track-title,
 .track-artist,
 .station-name,
 .genre-title,
 .section-header h2,
-.empty-state p {
+.empty-state p,
+.volume-val {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
 }
 

@@ -267,6 +267,28 @@
 
   /* ---------- Плеер «сейчас играет» ---------- */
 
+  // Светлая ли обложка — для адаптации текста к фону. Считаем один раз при
+  // смене обложки: рисуем в canvas 16x16 и берём среднюю яркость (0..255).
+  let lastCoverUrl = null;
+  function applyCoverTone(url) {
+    document.body.classList.remove("cover-light");
+    if (!url) return;
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const n = 16, cv = document.createElement("canvas");
+        cv.width = n; cv.height = n;
+        const ctx = cv.getContext("2d");
+        ctx.drawImage(img, 0, 0, n, n);
+        const d = ctx.getImageData(0, 0, n, n).data;
+        let sum = 0;
+        for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+        document.body.classList.toggle("cover-light", sum / (d.length / 4) >= 150);
+      } catch (_e) { /* canvas недоступен — оставляем тёмную тему */ }
+    };
+    img.src = url;
+  }
+
   function renderNow(now) {
     state.now = now;
     $("player-title").textContent = now.title || (now.station_id ? "Радио" : "Ничего не играет");
@@ -285,6 +307,11 @@
     }
     // Глобальный ambient-фон включаем только при реальной обложке
     document.body.classList.toggle("has-cover", !!hasArt);
+    const coverNow = hasArt ? coverUrl(player._currentId) : null;
+    if (coverNow !== lastCoverUrl) {
+      lastCoverUrl = coverNow;
+      applyCoverTone(coverNow);
+    }
     updateMediaSession(now, hasArt);
 
     const playing = now.state === "play";

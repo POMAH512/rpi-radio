@@ -712,6 +712,25 @@ body.has-cover::after {
   box-shadow: 0 0 5px var(--accent-glow);
 }
 
+/* Плейсхолдер: яркость ровно между подписью «с диска» (--text-secondary)
+   и названием волнового трека (--text-primary), как в хвосте списка. */
+.order-input::placeholder {
+  color: #c9cdd4; /* fallback: середина --text-primary/--text-secondary */
+  color: color-mix(in srgb, var(--text-primary) 50%, var(--text-secondary) 50%);
+  opacity: 0.6;
+}
+
+/* Светлая обложка (body.cover-light ставит JS по яркости картинки):
+   текст поля делаем тёмным (наш фон-цвет #0b0d12); плейсхолдер им же @ 0.6. */
+body.cover-light .order-input {
+  color: #0b0d12;
+  border-color: rgba(0, 0, 0, 0.35);
+}
+body.cover-light .order-input::placeholder {
+  color: #0b0d12;
+  opacity: 0.6;
+}
+
 .btn-submit {
   background: var(--accent-color);
   color: var(--bg-color);

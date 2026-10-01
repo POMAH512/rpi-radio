@@ -84,7 +84,7 @@ radio-music-copy.timer   # system systemd-таймер, ежедневно 03:00
 
 ```powershell
 cd D:\AI\rpi_audio\radio
-.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 256 passed
+.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 308 passed
 ```
 
 Модули — чистый Python, тестируются локально (сеть и MPD мокаются).
@@ -94,13 +94,25 @@ cd D:\AI\rpi_audio\radio
 ## Состав
 
 ```
-src/radio/   config, mpd, stations, server_client, music_fetcher, tts, weather,
-             holidays, schedule, announcements, jingles, webapp, service
-             templates/index.html, static/app.css, static/app.js   # мобильный UI
-deploy/      mpd.conf, schedule.txt, bin/ensure-jbl.sh, systemd/*.service
-docs/        SPEC.md, LEGACY_NOTES.md
+src/radio/   config, mpd, server_client, library_util, wave_store, wave_fetcher,
+             music_fetcher, autoplay, queue_ops, wavestate, titles, weather,
+             holidays, schedule, tts, announcements, jingles, stations, webapp, service
+             browser/    # отдельный канал 8082 (config, state, fetcher, webapp, app)
+             templates/index.html, static/app.css, static/app.js   # UI 8081
+             templates/browser.html, static/browser.js             # UI 8082
+deploy/      mpd.conf, schedule.txt, bin/*.sh, systemd/*, samba/*
+docs/        INDEX, ARCHITECTURE, OPERATIONS, SERVER_CONTRACT, TESTING, CHANGELOG,
+             ROADMAP, SPEC, LEGACY_NOTES
 tests/       pytest (unit)
 ```
+
+## Документация
+
+- [`<notes-file>`](<notes-file>) — хэндбук агента (правила, доступ, инварианты).
+- [`docs/INDEX.md`](docs/INDEX.md) — карта всех доков.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/OPERATIONS.md`](docs/OPERATIONS.md) ·
+  [`docs/SERVER_CONTRACT.md`](docs/SERVER_CONTRACT.md) · [`docs/TESTING.md`](docs/TESTING.md) ·
+  [`docs/CHANGELOG.md`](docs/CHANGELOG.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Что НЕ трогать
 

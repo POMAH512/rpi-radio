@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Домашнее Радио</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
-  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v={{ asset_css }}">
+  <script src="{{ url_for('static', filename='app.js') }}?v={{ asset_js }}" defer></script>
 </head>
 <body>
 

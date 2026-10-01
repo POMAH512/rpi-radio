@@ -18,6 +18,7 @@ API (контракт зафиксирован, UI в `templates/index.html` + `
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from contextlib import contextmanager
@@ -48,6 +49,14 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
             yield client
         finally:
             client.close()
+
+    def _asset_ver(name: str) -> str:
+        """Хэш статики для cache-busting (?v=…), как в браузерном канале."""
+        try:
+            with open(os.path.join(app.static_folder, name), "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()[:12]
+        except OSError:
+            return "0"
 
     def _songs(rows, key: str = "file") -> list[dict]:
         items: list[dict] = []
@@ -233,7 +242,11 @@ def create_app(cfg: Config, server_factory=MusicServer, mpd_factory=MPDClient) -
     # --- страница --------------------------------------------------------
     @app.get("/")
     def index():
-        return render_template("index.html")
+        return render_template(
+            "index.html",
+            asset_css=_asset_ver("app.css"),
+            asset_js=_asset_ver("app.js"),
+        )
 
     # --- чтение ----------------------------------------------------------
     @app.get("/api/now")

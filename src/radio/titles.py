@@ -38,6 +38,8 @@ _NOISE_EXACT = frozenset({"hd", "hq", "4k", "ft", "re", "rec"})
 _TAIL_SEPS = ("•", "@")
 _RE_PIPE = re.compile(r"[|｜]")
 _RE_BRACKET = re.compile(r"[\(\[\{]([^\(\)\[\]\{\}]*)[\)\]\}]")
+#: Непарная открывающая скобка в хвосте (битый/обрезанный источник) — срезаем.
+_RE_UNCLOSED_TAIL = re.compile(r"\s*[\(\[\{][^\)\]\}]*$")
 #: Хэштеги YouTube (#music, #hit …).
 _RE_HASHTAG = re.compile(r"#\S+")
 #: Отдельные слова-«годы» (год/года/…) — при показе считаем шумом.
@@ -119,6 +121,17 @@ def clean_display(name: str) -> str:
     if ext.lower() in _AUDIO_EXTS:
         text = stem
 
+    # Скобки: убираем содержимое и сами скобки. Исключение — ровно ``(Remix)``.
+    # ВАЖНО: делаем это ДО обрезки хвостов ``•``/``@`` — иначе хвост ВНУТРИ
+    # скобок (напр. ``(LIVE @ Авторадио)``) оставлял бы висячую ``(LIVE``.
+    # Если после удаления не остаётся ни букв, ни цифр — не трогаем (не обнуляем).
+    stripped = _RE_BRACKET.sub(
+        lambda m: m.group(0) if _is_remix_group(m.group(1)) else "",
+        text,
+    )
+    if any(ch.isalnum() for ch in stripped):
+        text = stripped
+
     for sep in _TAIL_SEPS:
         if sep in text:
             text = text.split(sep, 1)[0]
@@ -127,15 +140,6 @@ def clean_display(name: str) -> str:
     meaningful = [seg for seg in segments if seg.strip() and not _is_noise_group(seg)]
     if meaningful:
         text = " ".join(meaningful)
-
-    # Скобки: убираем содержимое и сами скобки. Исключение — ровно ``(Remix)``.
-    # Если после удаления не остаётся ни букв, ни цифр — не трогаем (не обнуляем).
-    stripped = _RE_BRACKET.sub(
-        lambda m: m.group(0) if _is_remix_group(m.group(1)) else "",
-        text,
-    )
-    if any(ch.isalnum() for ch in stripped):
-        text = stripped
 
     # Хэштеги YouTube (#music, #hit …) — убираем.
     text = _RE_HASHTAG.sub(" ", text)
@@ -149,6 +153,8 @@ def clean_display(name: str) -> str:
         text = " — ".join(kept)
 
     text = _RE_SPACED_DASH.sub(" — ", text)
+    # Непарная открывающая скобка в хвосте (битый/обрезанный источник) — срезаем.
+    text = _RE_UNCLOSED_TAIL.sub("", text)
     text = _RE_SPACES.sub(" ", text).strip(_RE_EDGE_JUNK)
     return _RE_SPACES.sub(" ", text).strip()
 

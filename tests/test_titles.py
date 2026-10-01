@@ -201,3 +201,23 @@ def test_library_match_one_ignores_tokens_only():
 def test_library_match_one_ignores_non_ogg():
     assert library_match_one("a", ["a.mp3", "a.flac"]) is None
     assert library_match_one("a", ["a.ogg"]) == "a.ogg"
+
+
+# --- clean_display: хвосты внутри скобок / непарные скобки ---------------
+
+def test_clean_display_tail_inside_brackets_no_dangling():
+    # ``@`` был внутри ``( … )`` — скобки снимаем ДО обрезки хвоста,
+    # чтобы не осталось висячей ``(LIVE``.
+    assert clean_display("Zivert - ЯТЛ (LIVE @ Авторадио)") == "Zivert — ЯТЛ"
+
+
+def test_clean_display_bullet_inside_brackets():
+    assert clean_display("Artist - Track (X • Y)") == "Artist — Track"
+
+
+def test_clean_display_unclosed_bracket_tail_removed():
+    assert clean_display("Artist - Song (LIVE") == "Artist — Song"
+
+
+def test_clean_display_remix_kept_with_tail():
+    assert clean_display("Song (Remix) @channel") == "Song (Remix)"

@@ -37,6 +37,17 @@ def test_library_path_safety(tmp_path):
     assert lu.library_path(str(tmp_path), "") is None
 
 
+def test_resolve_in_any_root_and_exts(tmp_path):
+    (tmp_path / "a.ogg").write_bytes(b"x")
+    (tmp_path / "a.jpg").write_bytes(b"y")
+    assert lu.resolve_in(str(tmp_path), "a.ogg") == str(tmp_path / "a.ogg")
+    assert lu.resolve_in(str(tmp_path), "../secret.ogg") is None
+    assert lu.resolve_in(str(tmp_path), "/abs.ogg") is None
+    assert lu.resolve_in(str(tmp_path), "a.jpg") is None          # по умолчанию только аудио
+    assert lu.resolve_in(str(tmp_path), "a.jpg", exts=(lu.COVER_EXT,)) == str(tmp_path / "a.jpg")
+    assert lu.resolve_in(str(tmp_path), "") is None
+
+
 def test_cover_helpers(tmp_path):
     (tmp_path / "a.ogg").write_bytes(b"x")
     assert lu.cover_path_for(str(tmp_path / "a.ogg")) == str(tmp_path / "a.jpg")

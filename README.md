@@ -84,7 +84,7 @@ radio-music-copy.timer   # system systemd-таймер, ежедневно 03:00
 
 ```powershell
 cd D:\AI\rpi_audio\radio
-.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 308 passed
+.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 334 passed
 ```
 
 Модули — чистый Python, тестируются локально (сеть и MPD мокаются).

@@ -52,6 +52,10 @@ class BrowserConfig:
     channels_root: str = "/home/Roman/youtubot/downloads/web"
     #: Через сколько секунд без активности сессию можно чистить (7 дней).
     session_ttl_seconds: float = 604800.0
+    #: Готовый JSON-плейлист библиотеки (read-only API ``/api/browser/playlist``).
+    playlist_path: str = "/home/pi/radio/data/library_playlist.json"
+    #: Корень «дисковой» ветки библиотеки (source="disk").
+    archive_dir: str = "/media/pi/1TB/Music"
 
 
 def load(path: str | os.PathLike | None = None):

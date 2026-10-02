@@ -42,13 +42,10 @@
     now: { state: "stop", volume: SAFE_DEFAULT_VOLUME, source: null, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false },
     loaded: { radio: false },
     volumeTimer: null,
-    library: { selectMode: false, selected: new Set() },
     activeTab: "radio",
-    signatures: { orders: "", library: "" },
+    signatures: { orders: "" },
     activeGesture: false,
   };
-
-  const CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
   /* ---------- Сеть ---------- */
 
@@ -79,7 +76,8 @@
   const player = {
     _audio: null,
     _currentId: null,
-    _source: null,        // "radio" | "song" | null
+    _source: null,        // "radio" | "song" | "playlist" | null
+    _coverUrl: null,      // полный URL текущей обложки (song/playlist) или null
     _hasCover: false,
     _wantPlay: false,
     _fallbackActive: false,
@@ -93,7 +91,10 @@
       this._audio = $("audio");
       if (!this._audio) return;
       this._audio.volume = SAFE_DEFAULT_VOLUME / 100;
-      this._audio.addEventListener("ended", () => { if (this._source === "song") this.advance(); });
+      this._audio.addEventListener("ended", () => {
+        if (this._source === "song") this.advance();
+        else if (this._source === "playlist" && window.RadioLibraryPlayer) window.RadioLibraryPlayer.onEnded();
+      });
       this._audio.addEventListener("play", () => { state.now.state = "play"; renderNow(state.now); });
       this._audio.addEventListener("pause", () => { if (!this._audio.ended) { state.now.state = "pause"; renderNow(state.now); } });
     },
@@ -115,6 +116,7 @@
     _refreshNav() {
       const n = state.now;
       if (n.source === "radio") { n.has_next = true; n.has_prev = true; return; }
+      if (n.source === "playlist") { n.has_next = true; n.has_prev = true; return; }
       if (n.source === "song") {
         const idx = this._ordersLocal.findIndex((q) => q.id === this._currentId);
         n.has_next = this._future.length > 0 || (idx >= 0 && idx < this._ordersLocal.length - 1);
@@ -128,6 +130,7 @@
       this._fallbackActive = !!fallback;
       this._currentId = null;
       this._hasCover = false;
+      this._coverUrl = null;
       this._history.length = 0;
       this._future.length = 0;
       this._wantPlay = true;
@@ -135,6 +138,34 @@
       try { await this._audio.play(); } catch (_e) {}
       state.now = { state: "play", volume: Math.round(this._audio.volume * 100), source: "radio", station_id: s.id, title: s.name, subtitle: s.genreName || (fallback ? "заглушка" : ""), has_next: true, has_prev: true };
       try { await apiPost("/api/browser/play", { source: "radio", station_id: s.id }); } catch (_e) {}
+      renderNow(state.now);
+      highlightPlaying();
+    },
+
+    /* Плейлист библиотеки (SSD/РПи). Играем прямо из <audio> по статичному
+       url из /api/browser/playlist. НИКАКИХ обращений к /api/browser/play,
+       advance, remove — очередь волны/сид не трогаются вообще. */
+    playPlaylist(item, subtitle) {
+      if (!item || !item.url) return;
+      this._source = "playlist";
+      this._fallbackActive = false;
+      this._currentId = null;
+      this._coverUrl = item.cover_url || null;
+      this._hasCover = !!item.cover_url;
+      this._wantPlay = true;
+      this._audio.src = item.url;
+      try { this._audio.play(); } catch (_e) {}
+      state.now = {
+        state: "play",
+        volume: Math.round(this._audio.volume * 100),
+        source: "playlist",
+        station_id: null,
+        track_id: item.id,
+        title: item.title || "",
+        subtitle: subtitle || "",
+        has_next: true,
+        has_prev: true,
+      };
       renderNow(state.now);
       highlightPlaying();
     },
@@ -158,6 +189,7 @@
       this._currentId = file;
       this._source = "song";
       this._hasCover = !!hasCover;
+      this._coverUrl = hasCover ? coverUrl(file) : null;
       this._fallbackActive = false;
       this._wantPlay = true;
       this._audio.src = streamUrl(file);
@@ -198,10 +230,12 @@
         case "next":
           if (this._source === "radio") this._neighbour(1);
           else if (this._source === "song") await this._goNext();
+          else if (this._source === "playlist" && window.RadioLibraryPlayer) window.RadioLibraryPlayer.next();
           break;
         case "prev":
           if (this._source === "radio") this._neighbour(-1);
           else if (this._source === "song") this._goPrev();
+          else if (this._source === "playlist" && window.RadioLibraryPlayer) window.RadioLibraryPlayer.prev();
           break;
       }
     },
@@ -213,6 +247,11 @@
         return;
       }
       if (this._source === "song" && this._currentId && this._audio.getAttribute("src")) {
+        this._wantPlay = true;
+        try { await this._audio.play(); } catch (_e) {}
+        return;
+      }
+      if (this._source === "playlist" && this._audio.getAttribute("src")) {
         this._wantPlay = true;
         try { await this._audio.play(); } catch (_e) {}
         return;
@@ -325,7 +364,7 @@
     document.querySelectorAll(".tab-content").forEach((s) => s.classList.toggle("active", s.id === `tab-content-${tab}`));
     closeAllSwipedRows();
     if (tab === "orders") loadOrders();
-    if (tab === "library") loadLibrary();
+    if (tab === "library") refreshLibraryView();
   }
 
   /* ---------- Плеер «сейчас играет» ---------- */
@@ -358,11 +397,12 @@
     $("player-subtitle").textContent = now.subtitle || "";
 
     const cover = $("player-cover");
-    const hasArt = now.source === "song" && player._currentId && player._hasCover;
+    // Обложка есть у локального трека (song) и у записи плейлиста (playlist);
+    // url хранится в player._coverUrl (плейлист отдаёт готовый cover_url).
+    const hasArt = !!(player._coverUrl && (now.source === "song" || now.source === "playlist"));
     if (cover) {
       if (hasArt) {
-        const want = coverUrl(player._currentId);
-        if (cover.getAttribute("src") !== want) cover.src = want;
+        if (cover.getAttribute("src") !== player._coverUrl) cover.src = player._coverUrl;
         cover.classList.remove("hidden");
       } else {
         cover.classList.add("hidden");
@@ -370,7 +410,7 @@
     }
     // Глобальный ambient-фон включаем только при реальной обложке
     document.body.classList.toggle("has-cover", !!hasArt);
-    const coverNow = hasArt ? coverUrl(player._currentId) : null;
+    const coverNow = hasArt ? player._coverUrl : null;
     if (coverNow !== lastCoverUrl) {
       lastCoverUrl = coverNow;
       applyCoverTone(coverNow);
@@ -436,7 +476,7 @@
     }
     if (typeof MediaMetadata !== "undefined") {
       const artwork = hasArt
-        ? [{ src: coverUrl(player._currentId), sizes: "512x512", type: "image/jpeg" }]
+        ? [{ src: player._coverUrl, sizes: "512x512", type: "image/jpeg" }]
         : [];
       navigator.mediaSession.metadata = new MediaMetadata({
         title: now.title,
@@ -457,8 +497,8 @@
     pollCounter++;
     if (state.activeTab === "orders") {
       await loadOrders({ silent: true }).catch(() => {});
-    } else if (state.activeTab === "library" && !state.library.selectMode) {
-      if (pollCounter % 5 === 0) await loadLibrary({ silent: true }).catch(() => {});
+    } else if (state.activeTab === "library") {
+      if (pollCounter % 5 === 0) await refreshLibraryView({ silent: true }).catch(() => {});
     }
   }
 
@@ -529,29 +569,24 @@
   /* ---------- Списки треков ---------- */
 
   function renderTracks(listEl, items, source, options = {}) {
-    const selectable = !!options.selectable && state.library.selectMode;
     listEl.innerHTML = "";
     items.forEach((item, index) => {
       const li = document.createElement("li");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "track-item";
+
+      const isOrders = (source === "orders");
+      const isPlaylist = (source === "playlist");
+      const isWave = item.state === "wave";
+      // Плейлист библиотеки: свайп вправо убирает строку из JSON (и disk, и
+      // internal) — ровно как в «Моём плейлисте». Файл на SSD/в library при
+      // этом НЕ трогаем. Физического удаления из плейлиста нет.
+      const swipeRemove = isPlaylist;
+
       btn.dataset.title = item.title || "";
       btn.dataset.id = item.id || "";
-
-      const isLibrary = (source === "library");
-      const isOrders = (source === "orders");
-      const isWave = item.state === "wave";
       if (isWave) btn.classList.add("wave");
-
-      if (selectable) {
-        const on = state.library.selected.has(item.id);
-        if (on) btn.classList.add("selected");
-        const check = document.createElement("span");
-        check.className = "track-check";
-        check.innerHTML = on ? CHECK_SVG : "";
-        btn.appendChild(check);
-      }
 
       const body = document.createElement("div");
       body.className = "track-body";
@@ -571,11 +606,11 @@
 
       btn.append(body, dur);
 
-      if (isLibrary && !selectable) {
+      if (swipeRemove) {
         li.className = "track-wrapper";
         const hint = document.createElement("div");
-        hint.className = "swipe-hint-bg delete-hint";
-        hint.textContent = "Удалить";
+        hint.className = "swipe-hint-bg remove-hint";
+        hint.textContent = "Убрать";
         li.appendChild(hint);
       } else if (isOrders) {
         li.className = "track-wrapper";
@@ -587,8 +622,6 @@
         }
       }
 
-      let pressTimer = null;
-      let isLongPress = false;
       let pointerStartX = 0;
       let pointerStartY = 0;
       let isDragging = false;
@@ -596,12 +629,11 @@
       let swipeDistance = 0;
       let toastShown = false;
 
-      if ((isLibrary || isOrders) && !isWave) {
+      if ((swipeRemove || isOrders) && !isWave) {
         li.className = "track-wrapper";
 
         btn.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
-          if (isLibrary && state.library.selectMode) return;
           pointerStartX = e.clientX;
           pointerStartY = e.clientY;
           isDragging = true;
@@ -610,27 +642,14 @@
           toastShown = false;
           state.activeGesture = true;
           btn.setPointerCapture(e.pointerId);
-          if (isLibrary && !state.library.selectMode) {
-            isLongPress = false;
-            btn.classList.add("holding");
-            pressTimer = setTimeout(() => {
-              isLongPress = true;
-              btn.classList.remove("holding");
-              if (navigator.vibrate) navigator.vibrate(50);
-              setLibrarySelectMode(true);
-              toggleLibrarySelection(item.id, btn);
-            }, 500);
-          }
         });
 
         btn.addEventListener("pointermove", (e) => {
           if (!isDragging) return;
-          if (isLibrary && state.library.selectMode) return;
           const dx = e.clientX - pointerStartX;
           const dy = e.clientY - pointerStartY;
           if (!isSwiping && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.5) {
             isSwiping = true;
-            if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; btn.classList.remove("holding"); }
           }
           if (isSwiping) {
             if (isOrders && item.removable === false) {
@@ -652,25 +671,24 @@
               btn.style.transform = "translateX(0)";
             }
           }
-          if (pressTimer && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
-            clearTimeout(pressTimer); pressTimer = null; btn.classList.remove("holding");
-          }
         });
 
         btn.addEventListener("pointerup", (e) => {
           if (!isDragging) return;
           isDragging = false;
-          if (isLibrary && state.library.selectMode) return;
           btn.releasePointerCapture(e.pointerId);
-          if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
-          btn.classList.remove("holding");
           if (isSwiping) {
             const threshold = btn.offsetWidth * 0.5;
             if (swipeDistance > threshold) {
               btn.style.transition = "transform 0.15s ease-out";
               btn.style.transform = "translateX(100%)";
-              if (isLibrary) setTimeout(() => deleteSingleTrack(item.id, item.title || "Без названия", btn), 150);
-              else if (isOrders) setTimeout(() => removeSingleOrder(item.id, btn), 150);
+              if (swipeRemove) {
+                setTimeout(() => {
+                  if (window.RadioLibraryPlayer) window.RadioLibraryPlayer.remove(item.id, item.title || "Без названия", btn);
+                }, 150);
+              } else if (isOrders) {
+                setTimeout(() => removeSingleOrder(item.id, btn), 150);
+              }
             } else {
               btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
               btn.style.transform = "translateX(0)";
@@ -681,8 +699,6 @@
         });
 
         btn.addEventListener("pointercancel", () => {
-          if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
-          btn.classList.remove("holding");
           btn.style.transition = "transform 0.2s ease";
           btn.style.transform = "translateX(0)";
           isDragging = false; isSwiping = false; state.activeGesture = false;
@@ -691,10 +707,12 @@
 
       btn.addEventListener("click", (e) => {
         if (isWave) { e.preventDefault(); e.stopPropagation(); return; }
-        if (source === "library" && isLongPress) { isLongPress = false; e.preventDefault(); e.stopPropagation(); return; }
         if (isSwiping) { e.preventDefault(); e.stopPropagation(); return; }
-        if (selectable) toggleLibrarySelection(item.id, btn);
-        else playTrack(source, index, item);
+        if (isPlaylist) {
+          if (typeof options.onPlay === "function") options.onPlay(index, item);
+        } else {
+          playTrack(source, index, item);
+        }
       });
 
       li.appendChild(btn);
@@ -739,7 +757,8 @@
       const signature = `${pending}|` + rawItems.map(item => `${item.id}_${item.removable !== false}_${item.title === isPlayingTitle}`).join("|");
       if (silent && state.signatures.orders === signature) {
         updateOrdersWave(pending);
-        player.maybeResume();
+        // Пока играет плейлист библиотеки — НЕ возобновляем волну/заглушку.
+        if (player._source !== "playlist") player.maybeResume();
         player._refreshNav();
         return;
       }
@@ -761,6 +780,14 @@
         wrap.classList.remove("hidden");
       }
 
+      // ИЗОЛЯЦИЯ: пока играет плейлист библиотеки, опрос очереди не запускает
+      // ни fallback-станцию, ни автовозобновление волны. Список «Мой плейлист»
+      // при этом продолжает отрисовываться/обновляться как обычно.
+      if (player._source === "playlist") {
+        player._refreshNav();
+        return;
+      }
+
       // Заглушка: очередь пуста, а есть fallback-станция — играем её (если слушаем).
       if (!local.length && fallback && player._wantPlay && !player._fallbackActive) {
         player.playStation(fallback, true).catch(() => {});
@@ -776,127 +803,15 @@
     }
   }
 
-  async function loadLibrary(options = {}) {
-    const silent = !!options.silent;
-    if (!silent) {
-      closeAllSwipedRows();
-      $("library-loading").classList.remove("hidden");
-      $("library-empty").classList.add("hidden");
-      $("library-list-container").classList.add("hidden");
-    }
-    try {
-      const data = await apiGet("/api/browser/library");
-      const items = data.items || [];
-      const isPlayingTitle = state.now.source === "song" ? state.now.title : "";
-      const signature = items.map(item => `${item.id}_${item.title === isPlayingTitle}`).join("|");
-      if (silent && state.signatures.library === signature) return;
-      state.signatures.library = signature;
-
-      const empty = $("library-empty");
-      const wrap = $("library-list-container");
-      if (items.length === 0) {
-        empty.classList.remove("hidden");
-        wrap.classList.add("hidden");
-        state.library.selectMode = false;
-        state.library.selected.clear();
-        $("btn-library-select").classList.add("hidden");
-        $("library-edit-actions").classList.add("hidden");
-      } else {
-        empty.classList.add("hidden");
-        renderTracks($("library-list"), items, "library", { selectable: true });
-        wrap.classList.remove("hidden");
-        $("btn-library-select").classList.remove("hidden");
-      }
-    } catch (_e) {
-      if (!silent) toast("Не удалось загрузить библиотеку", "error");
-    } finally {
-      if (!silent) $("library-loading").classList.add("hidden");
-      highlightPlaying();
-    }
-  }
-
-  /* ---------- Библиотека: выбор и удаление ---------- */
-
-  function updateLibraryActions() {
-    const btn = $("btn-library-delete-selected");
-    if (!btn) return;
-    const count = state.library.selected.size;
-    btn.textContent = `Удалить (${count})`;
-    btn.disabled = count === 0;
-  }
-
-  function setLibrarySelectMode(on) {
-    closeAllSwipedRows();
-    state.library.selectMode = on;
-    state.library.selected.clear();
-    const btnSelect = $("btn-library-select");
-    btnSelect.textContent = on ? "Отмена" : "Выбрать";
-    btnSelect.classList.toggle("active-cancel", on);
-    $("library-edit-actions").classList.toggle("hidden", !on);
-    updateLibraryActions();
-    loadLibrary();
-  }
-
-  function toggleLibrarySelection(id, btn) {
-    const check = btn.querySelector(".track-check");
-    if (state.library.selected.has(id)) {
-      state.library.selected.delete(id);
-      btn.classList.remove("selected");
-      if (check) check.innerHTML = "";
-    } else {
-      state.library.selected.add(id);
-      btn.classList.add("selected");
-      if (check) check.innerHTML = CHECK_SVG;
-    }
-    updateLibraryActions();
-  }
-
-  function setAllLibrarySelection(selected) {
-    state.library.selected.clear();
-    document.querySelectorAll("#library-list .track-item").forEach((btn) => {
-      const check = btn.querySelector(".track-check");
-      if (selected) {
-        state.library.selected.add(btn.dataset.id);
-        btn.classList.add("selected");
-        if (check) check.innerHTML = CHECK_SVG;
-      } else {
-        btn.classList.remove("selected");
-        if (check) check.innerHTML = "";
-      }
-    });
-    updateLibraryActions();
-  }
-
-  async function deleteSelectedLibrary() {
-    const ids = [...state.library.selected];
-    if (ids.length === 0) return;
-    if (!window.confirm(`Удалить выбранные треки (${ids.length})? Это необратимо.`)) return;
-    const btn = $("btn-library-delete-selected");
-    btn.disabled = true;
-    try {
-      const res = await apiPost("/api/browser/library/delete", { items: ids });
-      toast(`Удалено: ${res.deleted != null ? res.deleted : ids.length}`, "success");
-      state.library.selected.clear();
-      setLibrarySelectMode(false);
-    } catch (_e) {
-      toast("Не удалось удалить треки", "error");
-      updateLibraryActions();
-    }
-  }
-
-  async function deleteSingleTrack(id, title, btn) {
-    if (!window.confirm(`Удалить «${title}»? Это необратимо.`)) {
-      if (btn) { btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)"; btn.style.transform = "translateX(0)"; }
-      return;
-    }
-    try {
-      const res = await apiPost("/api/browser/library/delete", { items: [id] });
-      toast(`Удалено: ${res.deleted != null ? res.deleted : 1}`, "success");
-      loadLibrary();
-    } catch (_e) {
-      toast("Не удалось удалить трек", "error");
-      if (btn) { btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)"; btn.style.transform = "translateX(0)"; }
-    }
+  /* Вкладка «Библиотека» = список воспроизведения из /api/browser/playlist
+     (модуль library_player.js). Это ЕДИНСТВЕННЫЙ путь воспроизведения
+     библиотеки: старый список /api/browser/library удалён, чтобы вкладка
+     гарантированно не могла подмешать трек в волну через /api/browser/play. */
+  function refreshLibraryView(options = {}) {
+    if (window.RadioLibraryPlayer) return window.RadioLibraryPlayer.refresh(options);
+    const loader = $("library-loading");
+    if (loader) loader.classList.add("hidden");
+    return Promise.resolve();
   }
 
   async function removeSingleOrder(id, btn) {
@@ -917,13 +832,6 @@
     });
   }
 
-  function initLibraryToolbar() {
-    $("btn-library-select").addEventListener("click", () => setLibrarySelectMode(!state.library.selectMode));
-    $("btn-library-select-all").addEventListener("click", () => setAllLibrarySelection(true));
-    $("btn-library-deselect-all").addEventListener("click", () => setAllLibrarySelection(false));
-    $("btn-library-delete-selected").addEventListener("click", deleteSelectedLibrary);
-  }
-
   /* ---------- Подсветка активного ---------- */
 
   function highlightPlaying() {
@@ -934,9 +842,16 @@
       const eq = row.querySelector(".playing-eq");
       if (eq) eq.classList.toggle("hidden", !active);
     });
-    document.querySelectorAll(".track-item").forEach((row) => {
+    // Локальные треки очереди: подсветка по названию (только список «Мой
+    // плейлист», чтобы строки плейлиста библиотеки не подсвечивались ложно).
+    document.querySelectorAll("#orders-list .track-item").forEach((row) => {
       const active = now.source === "song" && now.title && row.dataset.title === now.title;
       row.classList.toggle("playing-now", !!active);
+    });
+    // Плейлист библиотеки: подсветка по стабильному id записи.
+    const libId = now.source === "playlist" ? now.track_id : null;
+    document.querySelectorAll("#library-list .track-item").forEach((row) => {
+      row.classList.toggle("playing-now", !!libId && row.dataset.id === libId);
     });
   }
 
@@ -1012,7 +927,6 @@
     initControls();
     initVolume();
     initOrderForm();
-    initLibraryToolbar();
     loadRadio();
     pollNow();
     setInterval(pollNow, POLL_MS);
@@ -1020,10 +934,25 @@
       if (!document.hidden) {
         pollNow();
         if (state.activeTab === "orders" && !state.activeGesture) loadOrders({ silent: true }).catch(() => {});
-        else if (state.activeTab === "library" && !state.activeGesture && !state.library.selectMode) loadLibrary({ silent: true }).catch(() => {});
+        else if (state.activeTab === "library" && !state.activeGesture) refreshLibraryView({ silent: true }).catch(() => {});
       }
     });
   }
+
+  /* ---------- Мост для library_player.js ---------- */
+
+  // Небольшой публичный фасад: отдельный модуль «Библиотеки» играет через общий
+  // <audio>, читает «сейчас играет» и переиспользует рендер списка с жестами.
+  // Никаких сетевых вызовов play/advance/remove здесь нет — изоляция от волны.
+  window.RadioBrowser = {
+    player,
+    apiGet,
+    apiPost,
+    toast,
+    renderTracks,
+    highlight: highlightPlaying,
+    getNow: () => state.now,
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);

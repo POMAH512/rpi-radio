@@ -6,6 +6,7 @@
   <title>Домашнее Радио — Браузер</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v={{ asset_css }}">
   <script src="{{ url_for('static', filename='browser.js') }}?v={{ asset_js }}" defer></script>
+  <script src="{{ url_for('static', filename='library_player.js') }}?v={{ asset_lib if asset_lib is defined else asset_js }}" defer></script>
 </head>
 <body>
 
@@ -129,17 +130,22 @@
 
     <!-- ВКЛАДКА 3: БИБЛИОТЕКА -->
     <section id="tab-content-library" class="tab-content">
-      <div class="section-header">
-        <h2>Локальная библиотека</h2>
-        <button id="btn-library-select" class="btn-select-mode hidden" type="button">Выбрать</button>
+      <div class="order-box">
+        <form id="library-order-form" class="order-form">
+          <div class="input-group">
+            <input type="text" id="library-order-input" class="order-input" placeholder="Исполнитель, песня..." required>
+            <button type="submit" id="library-order-submit" class="btn-submit">
+              <span id="library-submit-text">Заказать</span>
+              <svg id="library-submit-spinner" class="spinner hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+                <circle cx="12" cy="12" r="10" stroke-dasharray="40 20"/>
+              </svg>
+            </button>
+          </div>
+        </form>
       </div>
 
-      <div id="library-edit-actions" class="edit-actions-bar hidden">
-        <div class="edit-actions-left">
-          <button id="btn-library-select-all" class="btn-sub-action" type="button">Выбрать все</button>
-          <button id="btn-library-deselect-all" class="btn-sub-action" type="button">Снять всё</button>
-        </div>
-        <button id="btn-library-delete-selected" class="btn-delete-action" type="button" disabled>Удалить (0)</button>
+      <div class="section-header">
+        <h2>Локальная библиотека</h2>
       </div>
 
       <div id="library-loading" class="tab-loader">

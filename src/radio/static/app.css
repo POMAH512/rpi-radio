@@ -935,7 +935,7 @@ body.cover-light .order-input::placeholder {
 }
 
 /* ----------------------------------------------------
-   БИБЛИОТЕКА: РЕЖИМ ВЫБОРА И УДАЛЕНИЕ
+   ЗАГОЛОВОК РАЗДЕЛА (таб-контент)
    ---------------------------------------------------- */
 
 .section-header {
@@ -943,124 +943,6 @@ body.cover-light .order-input::placeholder {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-
-.btn-select-mode {
-  background: transparent;
-  border: 1px solid var(--border-color);
-  color: var(--text-secondary);
-  border-radius: var(--border-radius-md);
-  padding: 8px 14px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  min-height: 40px;
-  cursor: pointer;
-  transition: var(--transition-smooth);
-  flex-shrink: 0;
-}
-
-.btn-select-mode.active-cancel {
-  background: var(--accent-color);
-  color: var(--bg-color);
-  border: none;
-  border-radius: var(--border-radius-md);
-  padding: 9px 14px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  min-height: 38px;
-  box-shadow: 0 0 10px var(--accent-glow);
-}
-
-.btn-select-mode:active {
-  transform: scale(0.96);
-  color: var(--accent-color);
-  border-color: var(--accent-color);
-}
-
-.edit-actions-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.edit-actions-left {
-  display: flex;
-  gap: 8px;
-}
-
-.btn-sub-action {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--border-color);
-  color: var(--text-secondary);
-  border-radius: var(--border-radius-md);
-  padding: 8px 12px;
-  font-size: 0.8rem;
-  font-weight: 500;
-  min-height: 38px;
-  cursor: pointer;
-  transition: var(--transition-smooth);
-}
-
-.btn-sub-action:active {
-  transform: scale(0.96);
-  color: var(--text-primary);
-}
-
-.btn-delete-action {
-  background: var(--error-color);
-  color: #fff;
-  border: none;
-  border-radius: var(--border-radius-md);
-  padding: 9px 14px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  min-height: 38px;
-  cursor: pointer;
-  transition: var(--transition-smooth);
-}
-
-.btn-delete-action:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.btn-delete-action:not(:disabled):active {
-  transform: scale(0.96);
-}
-
-/* Чекбокс выбора трека */
-.track-check {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2px solid var(--text-muted);
-  margin-right: 12px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--bg-color);
-  transition: var(--transition-smooth);
-}
-
-.track-check svg {
-  width: 14px;
-  height: 14px;
-}
-
-.track-item.selected {
-  background: var(--accent-bg);
-}
-
-.track-item.selected .track-check {
-  background: var(--accent-color);
-  border-color: var(--accent-color);
-}
-
-.track-item.selected .track-title {
-  color: var(--accent-color);
 }
 
 /* ----------------------------------------------------

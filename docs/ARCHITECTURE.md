@@ -161,6 +161,9 @@ src/radio/
 `source:"disk"|"server"`); `pending` — «едет волна».
 
 **8082** `browser/webapp.py`: `GET /`, `GET /api/browser/radio|queue|library|stream/<file>|cover/<file>`,
+`GET /api/browser/playlist|track/<source>/<file>|trackcover/<source>/<file>` (API плеера
+библиотеки, без состояния/очереди),
+`POST /api/browser/playlist/remove` (правит только JSON-плейлист),
 `POST /api/browser/play|advance|remove|order`. Stateful‑запросы читают `X-Client-Id`.
 `/api/browser/queue` = `{items, pending, fallback}`.
 

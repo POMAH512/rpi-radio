@@ -20,6 +20,6 @@
 ## TL;DR для агента
 - Опасность №1: **не трогать docker‑контейнеры** на Pi (`flat_finder_*`, `hiddify`).
 - Доступ/деплой — только через хелперы `../tools/rpi_{run,put,put_dir}.py`.
-- Тесты: `.venv\Scripts\python.exe -m pytest tests -q` (321 passed).
+- Тесты: `.venv\Scripts\python.exe -m pytest tests -q` (334 passed).
 - Перед пушем — `D:\AI\.opencode\scripts\secret_scan.ps1`.
 - Секреты — в `config.yaml`/env, в git не коммитить.

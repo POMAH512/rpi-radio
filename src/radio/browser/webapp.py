@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import threading
+from urllib.parse import quote
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
@@ -18,6 +21,10 @@ from . import state
 from .config import session_server_cfg
 
 logger = logging.getLogger(__name__)
+
+#: Сериализует read-modify-write JSON-плейлиста (две параллельные «свайп-удалялки»
+#: не должны потерять одну из правок). Модульный — один на процесс/весь app.
+_PLAYLIST_LOCK = threading.Lock()
 
 #: Шаблоны/статика берём из общего пакета radio/ (browser.html, app.css, browser.js).
 _RADIO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,6 +75,87 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     def _library_path(rel) -> str | None:
         return library_util.library_path(cfg.paths.library, rel)
 
+    # --- library playlist (read-only, НЕ трогает очередь/состояние) --------
+    def _root_for(source: str) -> str | None:
+        """Корень для источника трека: ``internal`` → library, ``disk`` → архив."""
+        if source == "internal":
+            return cfg.paths.library
+        if source == "disk":
+            return bcfg.archive_dir
+        return None
+
+    def _playlist_item(track: dict) -> dict:
+        """Пункт плейлиста: исходные ключи трека + ``url`` + ``cover_url``."""
+        item = dict(track)
+        source = str(track.get("source") or "")
+        file = str(track.get("file") or "")
+        item["url"] = f"/api/browser/track/{source}/{quote(file)}"
+        item["cover_url"] = None
+        root = _root_for(source)
+        if root is not None and file:
+            audio_path = library_util.resolve_in(root, file)
+            if audio_path is not None:
+                cover = library_util.cover_path_for(audio_path)
+                if os.path.isfile(cover):
+                    cover_name = os.path.splitext(file)[0] + library_util.COVER_EXT
+                    item["cover_url"] = (
+                        f"/api/browser/trackcover/{source}/{quote(cover_name)}"
+                    )
+        return item
+
+    def _load_playlist() -> dict:
+        """Прочитать JSON-плейлист; при любой ошибке — пустой ответ (без краха)."""
+        empty = {"version": 1, "count": 0, "items": []}
+        try:
+            with open(bcfg.playlist_path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            return empty
+        if not isinstance(raw, dict):
+            return empty
+        tracks = raw.get("tracks")
+        if not isinstance(tracks, list):
+            return empty
+        items = [_playlist_item(t) for t in tracks if isinstance(t, dict)]
+        version = raw.get("version")
+        if not isinstance(version, int):
+            version = 1
+        return {"version": version, "count": len(items), "items": items}
+
+    def _remove_playlist_items(remove_ids: set[str]) -> None:
+        """Удалить из сырого JSON треки с ``id`` из ``remove_ids`` (атомарно).
+
+        Сохраняем исходную структуру (``version``/``name``/…), фильтруем только
+        ``tracks``. При любой ошибке чтения/записи — тихо выходим (роут не 500).
+        """
+        if not remove_ids:
+            return
+        try:
+            with open(bcfg.playlist_path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict) or not isinstance(raw.get("tracks"), list):
+            return
+        kept = [
+            t for t in raw["tracks"]
+            if not (isinstance(t, dict) and str(t.get("id")) in remove_ids)
+        ]
+        if len(kept) == len(raw["tracks"]):
+            return  # ничего не совпало — файл не трогаем
+        raw["tracks"] = kept
+        tmp = bcfg.playlist_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(raw, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, bcfg.playlist_path)
+        except OSError as exc:
+            logger.warning("playlist remove write: %s", exc)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
     def _server(sid: str = "public"):
         scfg = session_server_cfg(server_cfg, bcfg, sid)
         if server_factory is not None:
@@ -99,6 +187,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             "browser.html",
             asset_js=_asset_ver("browser.js"),
             asset_css=_asset_ver("app.css"),
+            asset_lib=_asset_ver("library_player.js"),
         ))
         resp.headers["Cache-Control"] = "no-cache, must-revalidate"
         return resp
@@ -120,6 +209,55 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             if os.path.isfile(cover):
                 return send_file(cover, conditional=True)
         abort(404)
+
+    # --- плейлист библиотеки (изолированный read-only API) ----------------
+    @app.get("/api/browser/playlist")
+    def api_playlist():
+        """Отдать готовый JSON-плейлист с ``url``/``cover_url`` (без состояния)."""
+        return jsonify(_load_playlist())
+
+    @app.post("/api/browser/playlist/remove")
+    def api_playlist_remove():
+        """Убрать треки из JSON-плейлиста по ``id`` и вернуть остаток.
+
+        Изолирован от волны/очереди/сессии: никаких ``_sid``/state. При
+        отсутствии/битом файле — пустой ответ (HTTP 200, без 500).
+        """
+        data = request.get_json(silent=True) or request.form.to_dict()
+        raw = data.get("items")
+        remove_ids = {str(x) for x in raw} if isinstance(raw, list) else set()
+        with _PLAYLIST_LOCK:
+            _remove_playlist_items(remove_ids)
+            payload = _load_playlist()
+        return jsonify({"ok": True, "count": payload["count"], "items": payload["items"]})
+
+    @app.get("/api/browser/track/<source>/<path:rel>")
+    def api_track(source: str, rel: str):
+        """Стримить аудио из корня источника (Range); иначе 404."""
+        root = _root_for(source)
+        if root is None:
+            abort(404)
+        path = library_util.resolve_in(root, rel)
+        if path is None or not os.path.isfile(path):
+            abort(404)
+        return send_file(path, conditional=True)
+
+    @app.get("/api/browser/trackcover/<source>/<path:rel>")
+    def api_trackcover(source: str, rel: str):
+        """Стримить парную ``.jpg``-обложку трека (404, если нет)."""
+        root = _root_for(source)
+        if root is None:
+            abort(404)
+        # Контракт допускает и имя аудио, и уже готовое имя ``.jpg``.
+        path = library_util.resolve_in(root, rel)
+        if path is None:
+            path = library_util.resolve_in(root, rel, exts=(library_util.COVER_EXT,))
+        if path is None:
+            abort(404)
+        cover = library_util.cover_path_for(path)
+        if not os.path.isfile(cover):
+            abort(404)
+        return send_file(cover, conditional=True)
 
     # --- чтение -----------------------------------------------------------
     @app.get("/api/browser/radio")

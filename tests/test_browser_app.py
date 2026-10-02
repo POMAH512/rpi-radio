@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import time
 from pathlib import Path
@@ -11,6 +12,7 @@ from radio.browser import state
 from radio.browser.config import BrowserConfig
 from radio.browser.fetcher import BrowserFetcher
 from radio.browser.webapp import create_app
+from radio import library_util
 
 
 class FakeServer:
@@ -748,3 +750,254 @@ def test_fetcher_skips_empty_session(cfg):
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=factory)
     f.tick()
     assert calls == []
+
+
+# --- изолированный read-only API плейлиста библиотеки --------------------
+
+def _playlist_bcfg(tmp_path, playlist_path=None):
+    """BrowserConfig с временными ``playlist_path``/``archive_dir``."""
+    return dataclasses.replace(
+        _bcfg(),
+        playlist_path=str(playlist_path or (tmp_path / "playlist.json")),
+        archive_dir=str(tmp_path / "archive"),
+    )
+
+
+def _write_playlist(path, tracks, version=1):
+    path.write_text(
+        json.dumps({"version": version, "name": "library", "tracks": tracks}),
+        encoding="utf-8",
+    )
+
+
+def test_playlist_endpoint_items_with_url_and_cover(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "disk song.ogg").write_bytes(b"D")
+    (arc / "disk song.jpg").write_bytes(b"DJ")
+    (Path(cfg.paths.library) / "int song.ogg").write_bytes(b"I")
+
+    p = tmp_path / "playlist.json"
+    _write_playlist(
+        p,
+        [
+            {"id": "disk:disk song.ogg", "source": "disk", "file": "disk song.ogg",
+             "title": "D", "artist": "A", "cover": True, "duration": None},
+            {"id": "internal:int song.ogg", "source": "internal", "file": "int song.ogg",
+             "title": "I", "artist": "B", "cover": True, "duration": None},
+        ],
+        version=2,
+    )
+    bcfg = _playlist_bcfg(tmp_path, p)
+    data = _client_for(cfg, bcfg, FakeServer()).get("/api/browser/playlist").get_json()
+
+    assert data["version"] == 2 and data["count"] == 2
+    by_id = {it["id"]: it for it in data["items"]}
+    disk = by_id["disk:disk song.ogg"]
+    assert disk["url"] == "/api/browser/track/disk/disk%20song.ogg"
+    assert disk["cover_url"] == "/api/browser/trackcover/disk/disk%20song.jpg"
+    internal = by_id["internal:int song.ogg"]
+    assert internal["url"] == "/api/browser/track/internal/int%20song.ogg"
+    assert internal["cover_url"] is None            # нет парного .jpg
+    # исходные ключи трека сохранены
+    assert disk["duration"] is None and disk["artist"] == "A"
+    assert internal["source"] == "internal" and internal["file"] == "int song.ogg"
+
+
+def test_playlist_missing_or_invalid_returns_empty(cfg, tmp_path):
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    assert client.get("/api/browser/playlist").get_json() == {
+        "version": 1, "count": 0, "items": [],
+    }
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path, bad), FakeServer())
+    assert client.get("/api/browser/playlist").get_json() == {
+        "version": 1, "count": 0, "items": [],
+    }
+
+
+def test_track_route_serves_both_roots(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "disk.ogg").write_bytes(b"DISK")
+    (Path(cfg.paths.library) / "int.ogg").write_bytes(b"INT")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    assert client.get("/api/browser/track/internal/int.ogg").data == b"INT"
+    assert client.get("/api/browser/track/disk/disk.ogg").data == b"DISK"
+
+
+def test_track_route_rejects_traversal_absolute_and_non_audio(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "ok.ogg").write_bytes(b"x")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    for source in ("internal", "disk"):
+        assert client.get(f"/api/browser/track/{source}/../../etc/passwd").status_code == 404
+        assert client.get(f"/api/browser/track/{source}/notaudio.txt").status_code == 404
+    assert client.get("/api/browser/track/disk/missing.ogg").status_code == 404
+
+    # Абсолютный путь через HTTP всегда приходит без ведущего «/» (слаг пути),
+    # поэтому защиту от него проверяем на самом резолвере — он же используется
+    # обоими корнями.
+    assert library_util.resolve_in(cfg.paths.library, "/etc/passwd") is None
+    assert library_util.resolve_in(str(arc), "/etc/passwd") is None
+
+
+def test_track_route_unknown_source_is_404(cfg, tmp_path):
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    assert client.get("/api/browser/track/bogus/x.ogg").status_code == 404
+    assert client.get("/api/browser/trackcover/bogus/x.jpg").status_code == 404
+
+
+def test_trackcover_route_serves_and_404(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "d.ogg").write_bytes(b"D")
+    (arc / "d.jpg").write_bytes(b"DJ")
+    (Path(cfg.paths.library) / "i.ogg").write_bytes(b"I")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    # контракт: URL строится как quote(base + '.jpg')
+    assert client.get("/api/browser/trackcover/disk/d.jpg").data == b"DJ"
+    # и по имени аудио парная обложка тоже выводится
+    assert client.get("/api/browser/trackcover/disk/d.ogg").data == b"DJ"
+    assert client.get("/api/browser/trackcover/internal/i.jpg").status_code == 404
+    assert client.get("/api/browser/trackcover/internal/i.ogg").status_code == 404
+
+
+def test_playlist_api_is_read_only(cfg, tmp_path):
+    """Три новых роута не создают состояние/очередь/sid и ничего не пишут."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "d.ogg").write_bytes(b"D")
+    p = tmp_path / "playlist.json"
+    _write_playlist(p, [{"id": "disk:d.ogg", "source": "disk", "file": "d.ogg",
+                         "title": "D", "artist": "", "cover": False, "duration": None}])
+    client = _client_for(cfg, _playlist_bcfg(tmp_path, p), FakeServer())
+
+    assert client.get("/api/browser/playlist").status_code == 200
+    assert client.get("/api/browser/track/disk/d.ogg").status_code == 200
+    assert not (Path(cfg.paths.data) / "browser_state.json").exists()
+    assert not (Path(cfg.paths.data) / "browser_sessions").exists()
+
+
+# --- удаление из JSON-плейлиста (POST .../playlist/remove) -----------------
+
+def _track(tid, source, file):
+    return {"id": tid, "source": source, "file": file, "title": file,
+            "artist": "", "cover": False, "duration": None}
+
+
+def _three_track_playlist(tmp_path, version=3):
+    p = tmp_path / "playlist.json"
+    _write_playlist(
+        p,
+        [_track("disk:a.ogg", "disk", "a.ogg"),
+         _track("internal:b.ogg", "internal", "b.ogg"),
+         _track("disk:c.ogg", "disk", "c.ogg")],
+        version=version,
+    )
+    return p
+
+
+def test_playlist_remove_one(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    p = _three_track_playlist(tmp_path)
+    client = _client_for(cfg, _playlist_bcfg(tmp_path, p), FakeServer())
+
+    data = client.post(
+        "/api/browser/playlist/remove", json={"items": ["disk:a.ogg"]}
+    ).get_json()
+
+    assert data["ok"] is True and data["count"] == 2
+    ids = [it["id"] for it in data["items"]]
+    assert "disk:a.ogg" not in ids
+    assert ids == ["internal:b.ogg", "disk:c.ogg"]
+    # оставшиеся пункты — того же shape, что у GET
+    assert data["items"][0]["url"] == "/api/browser/track/internal/b.ogg"
+
+    # файл на диске обновлён, сырая структура сохранена
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    assert raw["version"] == 3 and raw["name"] == "library"
+    assert [t["id"] for t in raw["tracks"]] == ["internal:b.ogg", "disk:c.ogg"]
+    assert not (tmp_path / "playlist.json.tmp").exists()   # tmp убран
+
+    # последующий GET отражает удаление
+    assert client.get("/api/browser/playlist").get_json()["count"] == 2
+
+
+def test_playlist_remove_multiple(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    p = _three_track_playlist(tmp_path)
+    client = _client_for(cfg, _playlist_bcfg(tmp_path, p), FakeServer())
+
+    data = client.post(
+        "/api/browser/playlist/remove",
+        json={"items": ["disk:a.ogg", "internal:b.ogg"]},
+    ).get_json()
+
+    assert data["count"] == 1
+    assert [it["id"] for it in data["items"]] == ["disk:c.ogg"]
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    assert [t["id"] for t in raw["tracks"]] == ["disk:c.ogg"]
+
+
+def test_playlist_remove_unknown_and_malformed_is_noop(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    p = _three_track_playlist(tmp_path)
+    before = p.read_text(encoding="utf-8")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path, p), FakeServer())
+
+    data = client.post(
+        "/api/browser/playlist/remove", json={"items": ["bogus:id"]}
+    ).get_json()
+    assert data["ok"] is True and data["count"] == 3
+    assert [it["id"] for it in data["items"]] == [
+        "disk:a.ogg", "internal:b.ogg", "disk:c.ogg",
+    ]
+    # неизвестный id — действительно no-op: файл побайтово не изменился
+    assert p.read_text(encoding="utf-8") == before
+
+    # отсутствующий/не-список items — тоже no-op
+    for body in ({}, {"items": "disk:a.ogg"}, {"items": None}):
+        resp = client.post("/api/browser/playlist/remove", json=body).get_json()
+        assert resp["ok"] is True and resp["count"] == 3
+    assert p.read_text(encoding="utf-8") == before
+
+
+def test_playlist_remove_missing_or_invalid_file(cfg, tmp_path):
+    # файла нет
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    assert client.post(
+        "/api/browser/playlist/remove", json={"items": ["disk:a.ogg"]}
+    ).get_json() == {"ok": True, "count": 0, "items": []}
+
+    # файл битый
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path, bad), FakeServer())
+    assert client.post(
+        "/api/browser/playlist/remove", json={"items": ["disk:a.ogg"]}
+    ).get_json() == {"ok": True, "count": 0, "items": []}
+
+
+def test_playlist_remove_is_isolated_from_state(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    p = _three_track_playlist(tmp_path)
+    client = _client_for(cfg, _playlist_bcfg(tmp_path, p), FakeServer())
+
+    assert client.post(
+        "/api/browser/playlist/remove", json={"items": ["disk:a.ogg"]}
+    ).status_code == 200
+    # волна/очередь/sid не созданы и не тронуты
+    assert not (Path(cfg.paths.data) / "browser_state.json").exists()
+    assert not (Path(cfg.paths.data) / "browser_sessions").exists()
+    assert state.get_queue(cfg) == []

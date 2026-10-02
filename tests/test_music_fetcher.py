@@ -359,6 +359,25 @@ def test_tick_pushes_known_list(cfg, fake_ssh):
     assert fake_ssh.sftp.files["known.txt"] == b"a\nb"
 
 
+def test_known_skips_empty_normalized_names(cfg, fake_ssh):
+    """Имя, нормализующееся в пустую строку, НЕ попадает в known.txt.
+
+    Иначе серверный ``is_known`` через ``"" in n`` счёл бы «известным» любой
+    длинный трек и ничего не качал (наблюдалось на 8082: волна вырождалась).
+    """
+    cfg.music_server.remote_dir = "/remote"
+    lib = Path(cfg.paths.library)
+    (lib / "good.ogg").write_bytes(b"x")
+    (lib / "@FILATOV & KARAS feat. Masha – Лирика ｜ Премьера клипа.ogg").write_bytes(b"x")
+    fake_ssh.sftp.files = {"readme.txt": b"x"}
+
+    MusicFetcher(cfg, FakeMPD()).tick()
+
+    content = fake_ssh.sftp.files["known.txt"].decode("utf-8")
+    assert "good" in content
+    assert "FILATOV" not in content
+
+
 def test_known_not_rewritten_when_unchanged(cfg, fake_ssh):
     cfg.music_server.remote_dir = "/remote"
     Path(cfg.paths.library, "a.ogg").write_bytes(b"a")

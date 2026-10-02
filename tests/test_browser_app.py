@@ -101,6 +101,14 @@ def test_state_wave_and_pending(cfg):
     assert state.is_pending(cfg) is False
 
 
+def test_state_seed(cfg):
+    assert state.get_seed(cfg) == ""
+    state.set_seed(cfg, "Track")
+    assert state.get_seed(cfg) == "Track"
+    state.set_seed(cfg, "   ")  # пустое значение игнорируем
+    assert state.get_seed(cfg) == "Track"
+
+
 # --- fetcher --------------------------------------------------------------
 
 def test_fetcher_downloads_manifest_into_queue(cfg):
@@ -134,6 +142,37 @@ def test_fetcher_takes_leftover_files_when_manifest_unmatched(cfg):
     assert len(q) == 2
     assert "Полина Гагарина - Кукушка.ogg" in q
     assert set(server.deleted) == {"Полина Гагарина - Кукушка.ogg", "Би-2 – Молитва.ogg"}
+    # Регресс: забор «несовпавшего» файла должен приписываться пункту манифеста и
+    # двигать курсор, иначе пункт залипает на stall и очередь остаётся недобранной.
+    assert state.wave(cfg)[2] == 2
+    assert state.wave(cfg)[3] is None
+
+
+def test_fetcher_leftover_advances_cursor_and_fills_target(cfg):
+    """Манифест со смешанными пунктами: часть — из Библиотеки, один скачан сервером
+    под несовпадающим (локализованным) именем. Курсор не должен застревать, а очередь
+    должна дойти до ``list_target`` за один такт."""
+    for stem in ("A", "C", "D"):
+        (Path(cfg.paths.library) / f"{stem}.ogg").write_bytes(b"x")
+    server = FakeServer(files={"B_X.ogg": b"x"}, manifest="A\nB English\nC\nD\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert state.get_queue(cfg) == ["A.ogg", "B_X.ogg", "C.ogg"]
+    assert state.wave(cfg)[2] == 3          # курсор прошёл и «B English», и хвост
+    assert state.wave(cfg)[3] is None        # stall снят
+    assert "B_X.ogg" in server.deleted       # файл забрали с сервера
+
+
+def test_fetcher_does_not_steal_file_needed_by_later_slot(cfg):
+    """Незабранный файл, совпадающий с ПОСЛЕДУЮЩИМ пунктом, нельзя приписывать
+    текущему — иначе последующий пункт останется без файла."""
+    server = FakeServer(files={"B.ogg": b"x"}, manifest="A English\nB\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert state.get_queue(cfg) == ["B.ogg"]
+    assert state.wave(cfg)[2] == 2          # «A English» пропущен, затем B взят
 
 
 def test_fetcher_waits_fresh_wave_then_skips_unreachable(cfg, monkeypatch):
@@ -162,6 +201,103 @@ def test_fetcher_autoplay_requests_when_empty(cfg):
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
     f._fetcher("public")._maybe_request()
     assert server.requests == ["seed"]
+
+
+def test_fetcher_autoplay_waits_while_wave_not_exhausted(cfg):
+    """На сервере 1 незабранный файл, но волна ещё не пройдена — новую не заказываем.
+
+    Регресс: раньше условие порога проверяло ``remaining`` только при ``untaken == 0``,
+    поэтому один оставшийся файл (сервер ещё качал свежую волну) запускал лишний
+    заказ — «Загружаю волну» висело при полном буфере, а текущая волна заменялась.
+    """
+    state.set_queue(cfg, ["seed.ogg"])
+    state.set_wave(cfg, "s", ["A", "B", "C", "D", "E", "F"])
+    server = FakeServer(files={"leftover.ogg": b"x"}, manifest="A\nB\nC\nD\nE\nF\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f._fetcher("public")._maybe_request()
+    assert server.requests == []
+
+
+def test_fetcher_does_not_order_while_server_file_left(cfg):
+    """Последний незабранный файл сервера: новую волну НЕ заказываем.
+
+    Регресс: раньше заказ шёл, пока на сервере был 1 файл (порог
+    ``server_refill_at``), а сервер при новой пачке СТИРАЕТ старые файлы —
+    последний трек исчезал, не попав ни в очередь, ни в Библиотеку.
+    """
+    state.set_queue(cfg, ["seed.ogg"])
+    state.set_wave(cfg, "s", ["seed"])          # волна исчерпана
+    state.advance(cfg, 1)
+    assert state.remaining(cfg) == []
+    server = FakeServer(files={"last.ogg": b"x"}, manifest="seed\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f._fetcher("public")._maybe_request()
+    assert server.requests == []
+
+
+def test_fetcher_resets_throttle_when_wave_arrives(cfg, monkeypatch):
+    """Регресс: после выдачи волны внутренние гейты самопродления снимаются.
+
+    Иначе сессия ещё ждёт ``pending_until`` (pending_seconds) / ``cooldown`` и
+    залипает на последнем треке или заглушке, хотя сервер уже свободен.
+    """
+    import radio.browser.fetcher as bf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(bf.time, "time", lambda: t[0])
+    state.set_queue(cfg, [])
+    state.set_seed(cfg, "X")
+    server = FakeServer(files={})
+    bcfg = dataclasses.replace(_bcfg(), list_target=1)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    fe._maybe_request()
+    assert server.requests == ["X"]
+    assert fe._pending_until > t[0]
+
+    # Волна пришла (манифест + 1 файл сервера + 2 трека из Библиотеки),
+    # сервер скушал request.txt. Добор её НЕ исчерпывает (остаток > порога).
+    for stem in ("Y", "Z"):
+        (Path(cfg.paths.library) / f"{stem}.ogg").write_bytes(b"x")
+    server.manifest = "X\nY\nZ\n"
+    server.files["X.ogg"] = b"x"
+    server._put.discard("request.txt")
+    f.tick()                                   # non-multiuser → public
+    assert state.get_queue(cfg) == ["X.ogg"]
+    assert state.remaining(cfg) == ["Y", "Z"]
+    assert fe._pending_until == 0.0
+    assert fe._last_request_at == 0.0
+
+    # Волна выедена, сервер пуст — заказ уходит сразу (без паузы 300с).
+    server.files.clear()
+    server.manifest = ""
+    state.advance(cfg, 2)
+    fe._maybe_request()
+    assert server.requests == ["X", "X"]
+
+
+def test_fetcher_autoplay_uses_remembered_seed_when_queue_empty(cfg):
+    """Очередь проиграна в ноль, волна исчерпана — заказываем по запомненному сиду.
+
+    Регресс: без сида из очереди автопродление молчало и канал залипал на заглушке.
+    """
+    state.set_queue(cfg, [])
+    state.set_seed(cfg, "Last Played")
+    state.set_wave(cfg, "s", ["A"])
+    state.advance(cfg, 1)   # волна исчерпана
+    server = FakeServer(files={})
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f._fetcher("public")._maybe_request()
+    assert server.requests == ["Last Played"]
+
+
+def test_fetcher_records_seed_on_add(cfg):
+    """Каждый добавленный в очередь трек запоминается как сид."""
+    server = FakeServer(files={"A.ogg": b"x"}, manifest="A\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    assert state.get_seed(cfg) == "A"
 
 
 # --- webapp ---------------------------------------------------------------
@@ -219,6 +355,21 @@ def test_queue_fallback_when_empty(cfg):
     data = client.get("/api/browser/queue").get_json()
     assert data["items"] == []
     assert data["fallback"] and data["fallback"]["url"]
+
+
+def test_queue_hides_consumed_wave_items(cfg):
+    """Проигранные/забранные пункты волны не должны всплывать в хвосте заново.
+
+    Регресс: хвост строился из ВСЕГО манифеста, поэтому при пустой очереди в нём
+    висели уже израсходованные строки — список выглядел полным, хотя играть нечего.
+    """
+    state.set_wave(cfg, "sig", ["A", "B", "C"])
+    state.advance(cfg, 3)                       # волна целиком пройдена
+    state.set_queue(cfg, ["A.ogg"])             # остался один реальный трек
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue").get_json()
+    assert [it["id"] for it in data["items"]] == ["A.ogg"]
+    assert all(it.get("state") != "wave" for it in data["items"])
 
 
 def test_play_orders_moves_to_front(cfg):

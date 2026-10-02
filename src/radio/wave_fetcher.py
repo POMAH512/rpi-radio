@@ -182,6 +182,28 @@ class WaveFetcher:
             resolved = self._resolve_title(title, server_files)
 
             if resolved is None:
+                # Сервер пишет в манифест ЛОКАЛИЗОВАННЫЙ заголовок (часто английский),
+                # а файл сохраняет под реальным названием видео (обычно русским):
+                # «Natasha Koroljova - Blue Swans» ↔ «Наташа Королёва - Синие Лебеди».
+                # По имени такой пункт не сопоставить. Тогда приписываем текущему
+                # пункту один незабранный файл сервера, который не нужен ни одному
+                # СЛЕДУЮЩЕМУ пункту (иначе он их). Так курсор не залипает на stall,
+                # а очередь доходит до ``list_target``.
+                claim = None
+                if self.LEFTOVER_ANYTIME:
+                    claim = self._claimable_server_file(titles_list, cursor, server_files)
+                if claim is not None and self._take_from_server(srv, claim):
+                    try:
+                        server_files.remove(claim)
+                    except ValueError:
+                        pass
+                    present.add(claim)
+                    added = True
+                    need -= 1
+                    cursor += 1
+                    self._advance(1)
+                    stall_since = None
+                    continue
                 if self._later_file_exists(titles_list, cursor, server_files):
                     # Сервер качает волну по порядку: если файл любого следующего
                     # пункта уже приехал, текущий он пропустил (неизвестен/сбой) —
@@ -269,6 +291,26 @@ class WaveFetcher:
                     need -= 1
 
         return added
+
+    def _claimable_server_file(
+        self, titles_list: list[str], cursor: int, server_files: list[str]
+    ) -> str | None:
+        """Файл сервера, который можно приписать текущему неразобранному пункту.
+
+        Берём файл, не совпадающий по имени ни с одним ПОСЛЕДУЮЩИМ пунктом
+        манифеста: такие файлы заведомо не нужны будущим пунктам, значит это
+        «сирота» от текущего (или уже пропущенного) — его можно забрать сейчас.
+        """
+        later = [titles.normalize_title(t) for t in titles_list[cursor + 1:]]
+        later = [w for w in later if w]
+        for name in sorted(server_files):
+            want = titles.normalize_title(os.path.splitext(name)[0])
+            if not want:
+                continue
+            if any(w in want for w in later):
+                continue
+            return name
+        return None
 
     def _resolve_title(self, title: str, server_files: list[str]) -> tuple[str, str] | None:
         """Откуда взять пункт волны: ``("server", файл)`` / ``("library", файл)``.
@@ -391,7 +433,12 @@ class WaveFetcher:
         """
         if not self._push_known():
             return
-        text = "\n".join(self._library_names())
+        # Не выкладываем имена, нормализующиеся в пустую строку: серверный ``is_known``
+        # делает ``k in n`` → ``"" in n`` = True для любого длинного названия и счёл
+        # бы «известным» ВСЁ (сервер ничего не качает, волна вырождается). Такие
+        # «мусорные» заголовки (напр. начинающиеся с ``@``) просто пропускаем.
+        names = [n for n in self._library_names() if titles.normalize_title(n)]
+        text = "\n".join(names)
         sig = hashlib.sha256(text.encode("utf-8")).hexdigest()
         if sig == self._known_sig:
             return

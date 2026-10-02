@@ -187,6 +187,22 @@ def test_library_match_one_substring():
     assert library_match_one("brothers", names) == "Dire Straits - Brothers In Arms.ogg"
 
 
+def test_library_match_one_reverse_substring():
+    # Библиотечное имя — подстрока длинного названия из манифеста (серверный
+    # ``is_known`` фаззи считает такой трек «known» и не качает его).
+    names = ["Хали-гали, паратрупер.ogg"]
+    assert library_match_one(
+        "ЛЕПРИКОНСЫ - Хали-гали, паратрупер. 1999", names
+    ) == "Хали-гали, паратрупер.ogg"
+
+
+def test_library_match_one_reverse_needs_long_query():
+    # Обратное вхождение включается только для длинных запросов (как is_known ≥10).
+    names = ["Хит.ogg"]
+    assert library_match_one("хит", names) == "Хит.ogg"  # exact
+    assert library_match_one("Мой хит", names) is None   # короткий запрос — без фаззи
+
+
 def test_library_match_one_no_match():
     assert library_match_one("Unknown", ["Other.ogg"]) is None
     assert library_match_one("", ["Other.ogg"]) is None

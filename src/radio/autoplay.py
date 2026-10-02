@@ -140,10 +140,13 @@ class Autoplay:
         with self._server_factory(cfg) as srv:
             files = srv.list_files()
             untaken = sum(1 for n in files if n.lower().endswith(".ogg"))
-            if untaken > threshold:
+            # Пока на сервере есть незабранные .ogg — новую волну не заказываем:
+            # сервер при новой пачке СТИРАЕТ старые файлы, и последний трек ушёл бы
+            # в никуда (в легаси файл сначала забирали, а потом слали запрос).
+            if untaken > 0:
                 log.debug("autoplay: на сервере ещё %s незабранных — жду фетчер", untaken)
                 return
-            if untaken == 0 and remaining > threshold:
+            if remaining > threshold:
                 # Текущая волна ещё не исчерпана (её пункты есть в манифесте,
                 # но сервер их не качал — они «известны»). Не меняем волну зря.
                 log.debug("autoplay: в волне ещё %s непройденных пунктов — жду", remaining)

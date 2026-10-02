@@ -134,10 +134,12 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     def api_queue():
         sid = _sid()
         items = [_song_view(n) for n in state.get_queue(cfg, sid)]
-        # Хвост — весь манифест волны без дублей с локальными (как на 8081).
+        # Хвост — только ЕЩЁ НЕ забранные пункты волны (от курсора), как на 8081.
+        # Если показывать весь манифест, уже проигранные/забранные пункты всплывают
+        # в хвосте заново — список выглядит полным, хотя очередь пуста.
         local_norms = [titles.normalize_title(_basename(it["id"])) for it in items]
         library_names = _library_files()
-        for i, title in enumerate(state.wave(cfg, sid)[1]):
+        for i, title in enumerate(state.remaining(cfg, sid)):
             want = titles.normalize_title(title)
             if not want:
                 continue
@@ -175,6 +177,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             index = max(0, min(int(data.get("index") or 0), len(queue) - 1))
             name = queue[index]
             state.move_to_front(cfg, name, sid)
+            state.set_seed(cfg, os.path.splitext(os.path.basename(name))[0], sid)
             return jsonify({"ok": True, "item": _song_view(name)})
         if source == "library":
             files = _library_files()
@@ -183,6 +186,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             index = max(0, min(int(data.get("index") or 0), len(files) - 1))
             name = files[index]
             state.move_to_front(cfg, name, sid)
+            state.set_seed(cfg, os.path.splitext(os.path.basename(name))[0], sid)
             return jsonify({"ok": True, "item": _song_view(name)})
         if source == "radio":
             st = stations_mod.by_id(str(data.get("station_id", "")))

@@ -1,7 +1,8 @@
 """Офлайн-тесты autoplay.Autoplay (MPD и музыкальный сервер — фейки).
 
-Модель: запрос шлём, когда на сервере осталось <= ``autoplay.server_refill_at``
-незабранных ``.ogg`` (по умолчанию 1) и нет висящего ``request.txt``.
+Модель: запрос шлём, только когда на сервере НЕ осталось незабранных ``.ogg``
+(иначе сервер сотрёт последний файл при новой пачке) и пройдено не больше
+``autoplay.server_refill_at`` пунктов волны; плюс нет висящего ``request.txt``.
 """
 
 from __future__ import annotations
@@ -112,9 +113,17 @@ def test_requests_seed_when_server_empty(cfg):
     assert server.requests == ["Band Song"]
 
 
-def test_requests_when_one_unfetched_left(cfg):
-    # ровно один незабранный — это и есть порог «пора заказывать новую пачку»
+def test_does_not_request_while_last_file_unfetched(cfg):
+    # Остался ровно один незабранный .ogg — его сперва должен забрать фетчер:
+    # при новой пачке сервер сотрёт старый файл, и трек пропал бы бесследно.
     server = FakeServer(files=["last.ogg", "last.jpg"])
+    _autoplay(cfg, FakeMPD(), server).tick()
+    assert server.requests == []
+
+
+def test_requests_after_last_file_taken(cfg):
+    # Файлов на сервере не осталось — можно заказывать новую пачку.
+    server = FakeServer(files=["last.jpg"])
     _autoplay(cfg, FakeMPD(), server).tick()
     assert server.requests == ["Band Song"]
 

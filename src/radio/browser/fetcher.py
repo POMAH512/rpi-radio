@@ -6,8 +6,10 @@
 поэтому браузерный канал отдаёт и уже скачанное.
 
 Дополнительно — простое самопродление: когда очередь/сервер пустеют, шлём
-``request.txt`` с сидом (первый трек очереди). Признак «сервер занят» — висящий
-``request.txt``; тогда просто ждём (клиент в это время играет fallback).
+``request.txt`` с сидом. Сид — первый трек очереди, а если очередь пуста (всё
+прослушали, новой волны ещё нет) — последний запомненный трек (см.
+``state.set_seed``). Признак «сервер занят» — висящий ``request.txt``; тогда просто
+ждём (клиент в это время играет fallback).
 
 В многопользовательском режиме (``browser.multiuser``) у каждой сессии ``sid``
 свой канал ``<channels_root>/<sid>`` и своя очередь; ``tick()`` обходит все
@@ -91,7 +93,14 @@ class _BrowserWaveFetcher(WaveFetcher):
         return state.get_queue(self._cfg, self._sid)
 
     def _add_local(self, name: str) -> bool:
-        return state.add_local(self._cfg, name, self._sid)
+        ok = state.add_local(self._cfg, name, self._sid)
+        if ok:
+            # Запоминаем трек-сид: если очередь позже проиграется «в ноль»,
+            # автопродление сможет заказать новую волну (см. ``_maybe_request``).
+            state.set_seed(
+                self._cfg, os.path.splitext(os.path.basename(name))[0], self._sid
+            )
+        return ok
 
     def _wave(self) -> tuple[str, list[str], int, float | None]:
         return state.wave(self._cfg, self._sid)
@@ -110,6 +119,15 @@ class _BrowserWaveFetcher(WaveFetcher):
 
     def _set_pending(self, pending: bool, ttl: float | None = None) -> None:
         state.set_pending(self._cfg, pending, ttl=ttl, sid=self._sid)
+        if not pending:
+            # Волна пришла (или добор сдвинулся) — снимаем внутренние гейты
+            # самопродления. Иначе после выдачи волны сессия ещё ждёт
+            # ``pending_until`` (pending_seconds) и ``cooldown`` и залипает на
+            # последнем треке/заглушке, хотя сервер уже свободен и буфер пуст.
+            # Защита от лишних заказов остаётся: не шлём, пока в текущем
+            # манифесте/на сервере есть незабранные пункты (см. ``_maybe_request``).
+            self._pending_until = 0.0
+            self._last_request_at = 0.0
 
     def _after_tick(self) -> None:
         self._maybe_request()
@@ -122,11 +140,14 @@ class _BrowserWaveFetcher(WaveFetcher):
         if now - self._last_request_at < max(1.0, float(self._b.cooldown_seconds)):
             return
 
-        # Сид — первый трек очереди (что слушается/будет слушаться).
+        # Сид — первый трек очереди (что слушается/будет слушаться). Если очередь
+        # пуста (всё прослушали, а новая волна ещё не пришла), берём последний
+        # запомненный трек — иначе автопродление навсегда застревало на заглушке.
         queue = state.get_queue(self._cfg, self._sid)
-        if not queue:
-            return
-        seed = os.path.splitext(queue[0])[0]
+        if queue:
+            seed = os.path.splitext(queue[0])[0]
+        else:
+            seed = state.get_seed(self._cfg, self._sid)
         if not seed:
             return
 
@@ -135,9 +156,15 @@ class _BrowserWaveFetcher(WaveFetcher):
         with self._server() as srv:
             files = srv.list_files()
             untaken = sum(1 for n in files if n.lower().endswith(AUDIO_EXT))
-            if untaken > threshold:
+            # НЕ заказываем новую волну, пока на сервере остались незабранные .ogg:
+            # сервер при новой пачке СТИРАЕТ старые файлы, и последний трек текущей
+            # волны исчез бы, не попав ни в очередь, ни в Библиотеку (в легаси файл
+            # сначала забирали, а уже потом слали запрос). Сначала фетчер добирает
+            # их в очередь (`_replenish`/страховочный забор), только затем заказ.
+            if untaken > 0:
                 return
-            if untaken == 0 and remaining > threshold:
+            # Текущая волна ещё не исчерпана — не заменяем её зря.
+            if remaining > threshold:
                 return
             if srv.exists(self._b.request_name):
                 return

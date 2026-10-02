@@ -14,7 +14,8 @@
       "cursor": 2,                    # сколько пунктов волны уже забрано
       "pending": false,               # «Загружаю волну…»
       "until": 0.0,                   # TTL pending
-      "stall_since": null             # упёрлись в недоступный пункт
+      "stall_since": null,            # упёрлись в недоступный пункт
+      "seed": "Last Track"            # последний трек (заказ волны при пустой очереди)
     }
 """
 
@@ -233,6 +234,23 @@ def set_queue(cfg: Config, names: list[str], sid: str = "public") -> None:
     with _LOCK:
         data = _load(cfg, sid)
         data["queue"] = [str(n) for n in names if str(n)]
+        _save(cfg, data, sid)
+
+
+# --- сид автопродления ----------------------------------------------------
+def get_seed(cfg: Config, sid: str = "public") -> str:
+    """Последний запомненный трек (для заказа новой волны, когда очередь пуста)."""
+    return str(_load(cfg, sid).get("seed") or "")
+
+
+def set_seed(cfg: Config, seed: str, sid: str = "public") -> None:
+    """Запомнить трек-сид (имя без расширения). Пустое значение игнорируем."""
+    seed = str(seed or "").strip()
+    if not seed:
+        return
+    with _LOCK:
+        data = _load(cfg, sid)
+        data["seed"] = seed
         _save(cfg, data, sid)
 
 

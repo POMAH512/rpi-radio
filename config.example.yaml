@@ -59,7 +59,7 @@ schedule:
 autoplay:
   enabled: true               # «бесконечное радио»: сами заказываем похожее
   list_target: 3              # целевой размер «Моего плейлиста» (живой очереди)
-  server_refill_at: 1         # запрашивать, когда на сервере осталось <= N незабранных .ogg
+  server_refill_at: 1         # заказ при <= N непройденных пунктов волны (незабранных .ogg быть не должно)
   cooldown_seconds: 180       # не чаще одного автозапроса за N секунд
   pending_seconds: 300        # пауза после запроса (сервер готовит пачку)
   seed_cooldown_seconds: 1800 # не повторять один и тот же сид чаще, чем раз в N сек
@@ -90,7 +90,7 @@ browser:
   known_name: known.txt
   push_known: true
   list_target: 3              # сколько локальных треков держать в очереди браузера
-  server_refill_at: 1
+  server_refill_at: 1         # порог непройденных пунктов волны (незабранных .ogg быть не должно)
   cooldown_seconds: 180
   pending_seconds: 300
   wave_stall_seconds: 120

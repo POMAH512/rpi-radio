@@ -254,6 +254,124 @@ def set_seed(cfg: Config, seed: str, sid: str = "public") -> None:
         _save(cfg, data, sid)
 
 
+# --- здоровье загрузки (сервер vs откат в Библиотеку) ----------------------
+#: Здоровье серверной загрузки — ГЛОБАЛЬНОЕ (свойство сервера/YouTube, не сессии).
+def _health_path(cfg: Config) -> str:
+    return os.path.join(cfg.paths.data, "download_health.json")
+
+
+def _load_health(cfg: Config) -> dict:
+    """Прочитать глобальный файл здоровья (``{}`` если нет/битый)."""
+    try:
+        with open(_health_path(cfg), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_health(cfg: Config, data: dict) -> None:
+    """Атомарно записать глобальный файл здоровья (tmp + ``os.replace``)."""
+    path = _health_path(cfg)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        log.debug("browser state: не удалось сохранить download_health", exc_info=True)
+
+
+def _legacy_health(cfg: Config) -> tuple[float | None, float | None]:
+    """Максимумы timestamp'ов из старых PER-SESSION записей (для self-heal)."""
+    best_ok: float | None = None
+    best_fb: float | None = None
+
+    def _scan(data) -> None:
+        nonlocal best_ok, best_fb
+        if not isinstance(data, dict):
+            return
+        ok = data.get("download_last_server_ok")
+        fb = data.get("download_last_fallback")
+        if ok is not None:
+            best_ok = float(ok) if best_ok is None else max(best_ok, float(ok))
+        if fb is not None:
+            best_fb = float(fb) if best_fb is None else max(best_fb, float(fb))
+
+    _scan(_load(cfg, "public"))
+    sessions = _sessions_dir(cfg)
+    try:
+        names = os.listdir(sessions)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(sessions, name), "r", encoding="utf-8") as fh:
+                _scan(json.load(fh))
+        except (OSError, ValueError):
+            continue
+    return best_ok, best_fb
+
+
+def set_download_health(
+    cfg: Config,
+    sid: str = "public",
+    *,
+    last_server_ok_ts: float | None = None,
+    last_fallback_ts: float | None = None,
+) -> None:
+    """Отметить последнюю удачную серверную загрузку и/или откат в Библиотеку.
+
+    Здоровье ГЛОБАЛЬНОЕ (скачивание с YouTube — свойство сервера, а не сессии),
+    поэтому ``sid`` принимается для совместимости сигнатуры, но в хранилище
+    игнорируется. Пишем только переданные ключи (частичное обновление не
+    затирает второй).
+    """
+    with _LOCK:
+        data = _load_health(cfg)
+        if last_server_ok_ts is not None:
+            data["download_last_server_ok"] = float(last_server_ok_ts)
+        if last_fallback_ts is not None:
+            data["download_last_fallback"] = float(last_fallback_ts)
+        _save_health(cfg, data)
+
+
+def get_download_health(
+    cfg: Config, sid: str = "public"
+) -> tuple[float | None, float | None]:
+    """Глобальный ``(download_last_server_ok, download_last_fallback)``.
+
+    Читает общий файл ``data/download_health.json`` (``sid`` игнорируется). Если
+    в нём нет обоих значений, один раз «самолечится»: сканирует старые
+    per-session файлы и переносит максимальные timestamp'ы в глобальный файл.
+    ``None`` — значение отсутствует.
+    """
+    data = _load_health(cfg)
+    ok = data.get("download_last_server_ok")
+    fb = data.get("download_last_fallback")
+    if ok is None and fb is None:
+        with _LOCK:
+            data = _load_health(cfg)
+            ok = data.get("download_last_server_ok")
+            fb = data.get("download_last_fallback")
+            if ok is None and fb is None:
+                lok, lfb = _legacy_health(cfg)
+                if lok is not None or lfb is not None:
+                    if lok is not None:
+                        data["download_last_server_ok"] = float(lok)
+                    if lfb is not None:
+                        data["download_last_fallback"] = float(lfb)
+                    _save_health(cfg, data)
+                    ok, fb = lok, lfb
+    return (
+        float(ok) if ok is not None else None,
+        float(fb) if fb is not None else None,
+    )
+
+
 # --- волна ----------------------------------------------------------------
 def wave(cfg: Config, sid: str = "public") -> tuple[str, list[str], int, float | None]:
     return wave_store.wave_read(_load(cfg, sid))

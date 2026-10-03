@@ -111,6 +111,36 @@ def test_state_seed(cfg):
     assert state.get_seed(cfg) == "Track"
 
 
+def test_state_download_health_roundtrip_and_partial_update(cfg):
+    assert state.get_download_health(cfg) == (None, None)
+    state.set_download_health(cfg, "aaa", last_server_ok_ts=111.0)
+    # здоровье ГЛОБАЛЬНОЕ: другой sid видит те же значения
+    assert state.get_download_health(cfg, "bbb") == (111.0, None)
+    state.set_download_health(cfg, "ccc", last_fallback_ts=222.0)
+    # частичное обновление сохранило первый ключ
+    assert state.get_download_health(cfg, "bbb") == (111.0, 222.0)
+    state.set_download_health(cfg, "aaa", last_server_ok_ts=333.0)
+    assert state.get_download_health(cfg, "zzz") == (333.0, 222.0)
+
+
+def test_state_download_health_self_heals_from_sessions(cfg):
+    """Нет глобального файла, но есть легаси per-session записи → переносим."""
+    data_dir = Path(cfg.paths.data)
+    (data_dir / "browser_sessions").mkdir(parents=True, exist_ok=True)
+    (data_dir / "browser_sessions" / "old.json").write_text(
+        json.dumps({"download_last_server_ok": 42.0}), encoding="utf-8"
+    )
+    (data_dir / "browser_state.json").write_text(
+        json.dumps({"download_last_fallback": 7.0}), encoding="utf-8"
+    )
+    assert not (data_dir / "download_health.json").exists()
+
+    assert state.get_download_health(cfg, "fresh") == (42.0, 7.0)
+    # персистится глобально и виден любому sid
+    assert (data_dir / "download_health.json").exists()
+    assert state.get_download_health(cfg, "anyone") == (42.0, 7.0)
+
+
 # --- fetcher --------------------------------------------------------------
 
 def test_fetcher_downloads_manifest_into_queue(cfg):
@@ -302,6 +332,94 @@ def test_fetcher_records_seed_on_add(cfg):
     assert state.get_seed(cfg) == "A"
 
 
+def _stalled_server():
+    """Сервер, который не смог скачать волну: манифест есть, файлов нет,
+    ``request.txt`` остался (сервер удаляет его только при успехе)."""
+    srv = FakeServer(files={}, manifest="X\nY\nZ\n")
+    srv.put_request("seed")
+    return srv
+
+
+def test_fetcher_falls_back_to_library_when_wave_stalled(cfg, monkeypatch):
+    """Волна не доставлена (bot-check): через wave_stall_seconds добираем из Библиотеки."""
+    import radio.browser.fetcher as bf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(bf.time, "time", lambda: t[0])
+    lib_names = {f"L{i}.ogg" for i in range(1, 6)}
+    for name in lib_names:
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = _bcfg()
+    server = _stalled_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()                                   # окно ожидания — ещё не добираем
+    assert state.get_queue(cfg) == []
+
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+    q = state.get_queue(cfg)
+    assert len(q) == bcfg.list_target          # ровно до list_target
+    assert len(set(q)) == len(q)               # без дублей
+    assert set(q).issubset(lib_names)          # source — только локальная Библиотека
+
+
+def test_fetcher_normal_delivery_skips_library_fallback(cfg):
+    """Сервер отдал файл: очередь не разбавляется локальными треками."""
+    for i in range(1, 6):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    server = FakeServer(files={"A.ogg": b"x"}, manifest="A\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert state.get_queue(cfg) == ["A.ogg"]   # только серверный, без добора
+    assert "A.ogg" in server.deleted
+
+
+def test_wave_fetcher_base_fallback_is_noop(cfg):
+    """База (8081) не заполняет из Библиотеки — хук по умолчанию ничего не делает."""
+    from radio.wave_fetcher import WaveFetcher
+
+    w = WaveFetcher(cfg)
+    assert w._fallback_fill(FakeServer(), 3) == 0
+
+
+def test_fetcher_fallback_disabled_by_flag(cfg, monkeypatch):
+    """``fallback_to_library=false`` полностью отключает добор из Библиотеки."""
+    import radio.browser.fetcher as bf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(bf.time, "time", lambda: t[0])
+    for i in range(1, 4):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), fallback_to_library=False)
+    server = _stalled_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+    assert state.get_queue(cfg) == []
+
+
+def test_fetcher_download_health_timestamps(cfg, monkeypatch):
+    """``_after_download`` штампует серверный успех; draw из Библиотеки — fallback."""
+    import radio.browser.fetcher as bf
+
+    t = [5000.0]
+    monkeypatch.setattr(bf.time, "time", lambda: t[0])
+    (Path(cfg.paths.library) / "L1.ogg").write_bytes(b"x")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: FakeServer())
+    fe = f._fetcher("public")
+
+    fe._after_download("A.ogg")
+    assert state.get_download_health(cfg) == (5000.0, None)
+
+    t[0] = 6000.0
+    assert fe._fill_from_library(1) == 1
+    assert state.get_download_health(cfg) == (5000.0, 6000.0)
+
+
 # --- webapp ---------------------------------------------------------------
 
 def _client(cfg, server):
@@ -325,6 +443,33 @@ def test_radio_payload_has_url(cfg):
     # fallback-станция отдаётся клиенту (для заглушки в конце плейлиста)
     assert data["fallback"]["id"] == "europa-plus"
     assert data["fallback"]["url"]
+
+
+def test_queue_download_health_states(cfg):
+    client = _client(cfg, FakeServer())
+
+    # нет данных → unknown
+    d = client.get("/api/browser/queue", headers={"X-Client-Id": "alice"}).get_json()["download"]
+    assert d == {"state": "unknown", "last_server_ok": None, "last_fallback": None}
+
+    # fallback новее → down
+    state.set_download_health(cfg, "alice", last_server_ok_ts=100.0, last_fallback_ts=200.0)
+    d = client.get("/api/browser/queue", headers={"X-Client-Id": "alice"}).get_json()["download"]
+    assert d["state"] == "down"
+    assert d["last_server_ok"] == 100.0 and d["last_fallback"] == 200.0
+
+    # серверный успех новее → ok
+    state.set_download_health(cfg, "alice", last_server_ok_ts=300.0)
+    d = client.get("/api/browser/queue", headers={"X-Client-Id": "alice"}).get_json()["download"]
+    assert d["state"] == "ok"
+
+    # только fallback (серверного успеха не было) → down
+    # здоровье теперь ГЛОБАЛЬНОЕ: чистим общий файл, иначе останется ok от alice
+    (Path(cfg.paths.data) / "download_health.json").unlink(missing_ok=True)
+    state.set_download_health(cfg, "bob", last_fallback_ts=50.0)
+    d = client.get("/api/browser/queue", headers={"X-Client-Id": "bob"}).get_json()["download"]
+    assert d["state"] == "down"
+    assert d["last_server_ok"] is None and d["last_fallback"] == 50.0
 
 
 def test_queue_shows_local_and_wave_tail_and_fallback(cfg):
@@ -1057,7 +1202,7 @@ def test_playlist_order_replaces_only_caller_and_stores_per_sid(cfg, tmp_path):
                        headers={"X-Client-Id": "alice"}).get_json()
     assert data["ok"] is True and data["accepted"] is True
     assert data["message"] == "Запрос принят"
-    assert data["count"] == 5
+    assert data["count"] == 6  # дефолт 20, в библиотеке всего 6 файлов
     assert all(it["source"] == "internal" for it in data["items"])
     for it in data["items"]:
         assert it["url"].startswith("/api/browser/track/internal/")
@@ -1076,7 +1221,41 @@ def test_playlist_order_replaces_only_caller_and_stores_per_sid(cfg, tmp_path):
                       headers={"X-Client-Id": "bob"}).get_json()
     assert [it["id"] for it in bob["items"]] != [it["id"] for it in data["items"]]
     assert client.get("/api/browser/playlist",
-                      headers={"X-Client-Id": "alice"}).get_json()["count"] == 5
+                      headers={"X-Client-Id": "alice"}).get_json()["count"] == 6
+
+
+def test_playlist_order_engine_empty_keeps_existing(cfg, tmp_path, monkeypatch):
+    from radio import playlist_handler as ph
+
+    alice_path = _sid_playlist_path(cfg, "alice")
+    alice_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_playlist(alice_path, [_track("disk:keep.ogg", "disk", "keep.ogg")])
+
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), playlist_handler="reco")
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"items": []}).encode("utf-8")
+
+    monkeypatch.setattr(ph.urllib.request, "urlopen", lambda *a, **k: _Resp())
+
+    client = _client_for(cfg, bcfg, FakeServer())
+    data = client.post("/api/browser/playlist/order", json={"query": "рок"},
+                       headers={"X-Client-Id": "alice"}).get_json()
+
+    assert data["ok"] is True
+    assert data["accepted"] is True
+    assert data["count"] == 0 and data["items"] == []
+    # существующий плейлист НЕ затёрт пустым ответом движка
+    kept = client.get("/api/browser/playlist",
+                      headers={"X-Client-Id": "alice"}).get_json()
+    assert [it["id"] for it in kept["items"]] == ["disk:keep.ogg"]
 
 
 def test_playlist_order_requires_query(cfg, tmp_path):
@@ -1086,13 +1265,14 @@ def test_playlist_order_requires_query(cfg, tmp_path):
     assert resp.get_json()["ok"] is False
 
 
-def test_playlist_order_empty_library_accepted_with_zero(cfg, tmp_path):
+def test_playlist_order_empty_library_accepted_without_touching_playlist(cfg, tmp_path):
     (tmp_path / "archive").mkdir()
     client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
     data = client.post("/api/browser/playlist/order", json={"query": "q"},
                        headers={"X-Client-Id": "alice"}).get_json()
     assert data["accepted"] is True and data["count"] == 0
-    assert _sid_playlist_path(cfg, "alice").exists()
+    # пустой результат не создаёт/не трогает персональный плейлист
+    assert not _sid_playlist_path(cfg, "alice").exists()
 
 
 def test_playlist_order_does_not_touch_state_or_files(cfg, tmp_path):

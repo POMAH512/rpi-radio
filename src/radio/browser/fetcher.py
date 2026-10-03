@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import time
 
 from .. import library_util
@@ -55,6 +56,9 @@ class _BrowserWaveFetcher(WaveFetcher):
         # Троттлинг самопродления — на сессию.
         self._last_request_at = 0.0
         self._pending_until = 0.0
+        #: Когда заметили «голодание» (очередь < target, а волна не отдаёт
+        #: файлы из-за сбоя сервера). Через ``wave_stall_seconds`` — fallback.
+        self._starve_since: float | None = None
 
     # --- сервер -----------------------------------------------------------
     def _server(self) -> MusicServer:
@@ -100,13 +104,19 @@ class _BrowserWaveFetcher(WaveFetcher):
             state.set_seed(
                 self._cfg, os.path.splitext(os.path.basename(name))[0], self._sid
             )
+            # Прогресс есть — таймер «голодания» сбрасываем.
+            self._starve_since = None
         return ok
 
     def _wave(self) -> tuple[str, list[str], int, float | None]:
         return state.wave(self._cfg, self._sid)
 
     def _set_wave(self, sig: str, titles: list[str]) -> bool:
-        return state.set_wave(self._cfg, sig, titles, sid=self._sid)
+        changed = state.set_wave(self._cfg, sig, titles, sid=self._sid)
+        if changed:
+            # Новая волна — старый таймер «голодания» неактуален.
+            self._starve_since = None
+        return changed
 
     def _advance(self, n: int = 1) -> None:
         state.advance(self._cfg, n, self._sid)
@@ -131,6 +141,74 @@ class _BrowserWaveFetcher(WaveFetcher):
 
     def _after_tick(self) -> None:
         self._maybe_request()
+
+    def _after_download(self, name: str) -> None:
+        """Серверный файл реально скачан → сервер/YouTube отработал."""
+        state.set_download_health(self._cfg, self._sid, last_server_ok_ts=time.time())
+
+    # --- fallback: не даём очереди голодать при сбое сервера ---------------
+    def _fallback_fill(self, srv: MusicServer, need: int, available=None) -> int:
+        """Добрать ``need`` треков из локальной Библиотеки, если волну не отдали.
+
+        Срабатывает только когда сервер не в силах доставить волну:
+
+        * на старте такта на сервере НЕ было ни одного ``.ogg`` (иначе сервер
+          работает — не подменяем) — ``available`` пуст;
+        * и либо висит незавершённый запрос/``pending`` (``_wave_incoming``) дольше
+          ``wave_stall_seconds`` (сервер застрял на bot-check и оставил
+          ``request.txt``), либо манифест уже исчерпан без доставленных файлов.
+
+        Флаг ``browser.fallback_to_library`` может полностью отключить добор.
+        Возвращает число добавленных треков (source — ``internal``).
+        """
+        if need <= 0 or not self._b.fallback_to_library:
+            self._starve_since = None
+            return 0
+        server_files = [n for n in (available or []) if n.lower().endswith(AUDIO_EXT)]
+        if server_files:
+            # Сервер отдал (или ещё может отдать) файлы — fallback не нужен.
+            self._starve_since = None
+            return 0
+
+        now = time.time()
+        incoming = self._wave_incoming(srv)
+        _sig, titles, cursor, _stall = self._wave()
+        exhausted = cursor >= len(titles)
+        if incoming:
+            if self._starve_since is None:
+                self._starve_since = now
+                return 0
+            if now - self._starve_since < max(1.0, float(self._stall_seconds())):
+                return 0
+        elif not exhausted:
+            # Волна ещё может приехать (манифест не исчерпан) — ждём такт.
+            self._starve_since = None
+            return 0
+
+        self._starve_since = None
+        return self._fill_from_library(need)
+
+    def _fill_from_library(self, need: int) -> int:
+        """Добавить до ``need`` случайных локальных треков (без дублей)."""
+        names = library_util.library_files(self._cfg.paths.library)
+        if not names:
+            return 0
+        in_queue = set(self._queue_files())
+        candidates = [n for n in names if n not in in_queue]
+        if not candidates:
+            return 0
+        rng = random.Random(self._sid)
+        rng.shuffle(candidates)
+        added = 0
+        for name in candidates:
+            if added >= need:
+                break
+            if self._add_local(name):
+                added += 1
+        if added > 0:
+            # Волну не отдали — отметили откат в Библиотеку.
+            state.set_download_health(self._cfg, self._sid, last_fallback_ts=time.time())
+        return added
 
     # --- самопродление ----------------------------------------------------
     def _maybe_request(self) -> None:

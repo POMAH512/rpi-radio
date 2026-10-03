@@ -94,6 +94,7 @@ browser:
   cooldown_seconds: 180
   pending_seconds: 300
   wave_stall_seconds: 120
+  fallback_to_library: true   # сервер не смог отдать волну (bot-check) -> добирать из Библиотеки
   fallback_enabled: true      # пока очередь пуста — играть станцию (без тишины)
   fallback_station: europa-plus
   poll_interval: 10           # сек между проверками канала
@@ -110,4 +111,4 @@ browser:
   playlist_path: /home/pi/radio/data/library_playlist.json  # легаси-плейлист "public"
   archive_dir: /media/pi/1TB/Music   # SSD-архив (source="disk")
   playlist_handler: reco        # обработчик запросов: "reco" (движок на Pi) или "stub"
-  default_playlist_size: 10     # сколько треков отдаёт обработчик на запрос
+  default_playlist_size: 20     # сколько треков отдаёт обработчик на запрос (по умолчанию 20)

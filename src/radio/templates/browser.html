@@ -117,8 +117,9 @@
         </form>
       </div>
 
-      <div class="section-header">
+      <div class="section-header section-header-status">
         <h2>Мой плейлист</h2>
+        <span id="download-status" class="dl-status unknown" role="status" aria-live="polite">Статус загрузки: нет данных</span>
       </div>
 
       <div id="orders-wave" class="wave-status hidden">
@@ -163,6 +164,9 @@
 
       <div class="section-header">
         <h2>Локальная библиотека</h2>
+        <button type="button" id="library-save-btn" class="btn-submit btn-compact" title="Скачать файл для копирования подборки на флешку">
+          <span>Сохранить</span>
+        </button>
       </div>
 
       <div id="library-loading" class="tab-loader">

@@ -16,6 +16,7 @@ from .. import library_util
 from .. import playlist_handler
 from .. import stations as stations_mod, titles
 from ..server_client import MusicServer
+from . import metadata
 from . import playlists
 from . import state
 from .config import session_server_cfg
@@ -57,10 +58,18 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         return library_util.basename_no_ext(path)
 
     def _song_view(name: str) -> dict:
+        # Верхняя строка — название песни, нижняя — исполнитель. Источник
+        # (диск/РПи) в подпись НЕ попадает. Файл может быть как именем внутри
+        # ``library/``, так и абсолютным путём — пробуем прочитать теги.
+        path = name if os.path.isabs(name) else os.path.join(cfg.paths.library, name)
+        if path and os.path.isfile(path):
+            artist, song_title = metadata.resolve_file(path)
+        else:
+            artist, song_title = metadata.resolve(name)
         return {
             "id": name,
-            "title": titles.clean_display(library_util.basename_no_ext(name)),
-            "subtitle": "",
+            "title": song_title,
+            "subtitle": artist,
             "duration": 0,
             "cover": library_util.cover_exists(cfg.paths.library, name),
         }
@@ -204,6 +213,15 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             sid=sid,
             handler=bcfg.playlist_handler,
         )
+        # Пустой ответ/сбой движка не должен молча стирать личный плейлист.
+        if not result["tracks"] or not result["accepted"]:
+            return jsonify({
+                "ok": True,
+                "accepted": result["accepted"],
+                "message": result["message"],
+                "count": 0,
+                "items": [],
+            })
         tracks = playlists.replace_tracks(
             cfg.paths.data, bcfg.playlist_path, sid, result["tracks"]
         )
@@ -288,7 +306,23 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         fallback = None
         if not state.get_queue(cfg, sid) and bcfg.fallback_enabled:
             fallback = _fallback_view(bcfg.fallback_station)
-        return jsonify({"items": items, "pending": pending, "fallback": fallback})
+        last_ok, last_fb = state.get_download_health(cfg, sid)
+        if last_ok is not None and (last_fb is None or last_ok >= last_fb):
+            health = "ok"
+        elif last_fb is not None:
+            health = "down"
+        else:
+            health = "unknown"
+        return jsonify({
+            "items": items,
+            "pending": pending,
+            "fallback": fallback,
+            "download": {
+                "state": health,
+                "last_server_ok": last_ok,
+                "last_fallback": last_fb,
+            },
+        })
 
     # --- управление -------------------------------------------------------
     @app.post("/api/browser/play")

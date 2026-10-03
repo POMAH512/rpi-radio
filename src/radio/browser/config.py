@@ -41,6 +41,9 @@ class BrowserConfig:
     server_refill_at: int = 1
     #: Сколько ждать пункт волны, которого нет ни на сервере, ни в Библиотеке.
     wave_stall_seconds: float = 120.0
+    #: Если сервер не смог отдать волну (bot-check) — добирать очередь из
+    #: локальной Библиотеки, чтобы буфер не голодал.
+    fallback_to_library: bool = True
     #: Пока очередь пуста — играть эту станцию, чтобы не было тишины.
     fallback_enabled: bool = True
     fallback_station: str = "europa-plus"
@@ -59,8 +62,8 @@ class BrowserConfig:
     archive_dir: str = "/media/pi/1TB/Music"
     #: Реализация обработчика запросов на плейлист (сейчас только "stub").
     playlist_handler: str = "stub"
-    #: Сколько треков отдаёт обработчик на один запрос (заглушка и т.п.).
-    default_playlist_size: int = 5
+    #: Сколько треков отдаёт обработчик на один запрос (по умолчанию 20).
+    default_playlist_size: int = 20
 
 
 def load(path: str | os.PathLike | None = None):

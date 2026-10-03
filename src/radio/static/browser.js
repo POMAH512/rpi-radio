@@ -11,6 +11,11 @@
   const POLL_MS = 3000;
   const TOAST_MS = 3000;
 
+  /* Фиксированное цифровое ослабление воспроизведения (без UI).
+     На 8082 нет регулятора громкости: играем чуть тише единицы, чтобы
+     громкие (почти 0 dBFS) треки не звучали резко/с клиппингом. */
+  const PLAYBACK_GAIN = 0.7;
+
   const $ = (id) => document.getElementById(id);
 
   /* Идентификатор устройства: своя очередь/волна у каждого браузера.
@@ -89,7 +94,7 @@
     init() {
       this._audio = $("audio");
       if (!this._audio) return;
-      this._audio.volume = 1;
+      this._audio.volume = PLAYBACK_GAIN;
       this._audio.addEventListener("ended", () => {
         if (this._source === "song") this.advance();
         else if (this._source === "playlist" && window.RadioLibraryPlayer) window.RadioLibraryPlayer.onEnded();
@@ -795,6 +800,46 @@
     if (wave) wave.classList.toggle("hidden", !pending);
   }
 
+  // Относительное время для статуса загрузки: «только что», «N мин назад», …
+  function relativeTime(ts) {
+    const n = Number(ts);
+    if (ts === null || ts === undefined || !isFinite(n)) return "";
+    const sec = Math.max(0, Math.floor(Date.now() / 1000) - n);
+    if (sec < 60) return "только что";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} мин назад`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} ч назад`;
+    return `${Math.floor(hr / 24)} дн назад`;
+  }
+
+  // Пассивный статус загрузки YouTube/сервера в шапке «Моего плейлиста».
+  // Обновляется на каждом loadOrders (в т.ч. тихом опросе). DOM трогаем только
+  // при реальном изменении текста/состояния — чтобы не было мерцания.
+  function updateDownloadStatus(download) {
+    const el = $("download-status");
+    if (!el) return;
+    const d = download || {};
+    const st = (d.state === "ok" || d.state === "down") ? d.state : "unknown";
+    const rel = relativeTime(d.last_server_ok);
+    let text;
+    if (st === "ok") {
+      text = rel ? `Ютуб: качает · загрузка ${rel}` : "Ютуб: качает";
+    } else if (st === "down") {
+      text = rel
+        ? `Ютуб недоступен — играет из своей библиотеки · загрузка ${rel}`
+        : "Ютуб недоступен — играет из своей библиотеки";
+    } else {
+      text = "Статус загрузки: нет данных";
+    }
+    if (el.textContent === text && el.dataset.state === st) return;
+    el.textContent = text;
+    el.dataset.state = st;
+    el.classList.remove("ok", "down", "unknown");
+    el.classList.add(st);
+    el.classList.remove("hidden");
+  }
+
   async function loadOrders(options = {}) {
     const silent = !!options.silent;
     if (!silent) {
@@ -808,6 +853,9 @@
       const rawItems = data.items || [];
       const pending = !!data.pending;
       const fallback = data.fallback || null;
+      // Статус загрузки с YouTube/сервера — обновляем и при тихом опросе
+      // (до раннего выхода по неизменной подписи списка).
+      updateDownloadStatus(data.download || null);
 
       // Локальные (не волновые) элементы + пометка «играет сейчас».
       const local = rawItems.filter((it) => it.state !== "wave");

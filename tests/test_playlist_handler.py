@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import urllib.error
 
 from radio import playlist_handler as ph
 
@@ -126,26 +127,122 @@ def test_reco_derives_artist_when_missing(tmp_path, monkeypatch):
     assert t["cover"] is False
 
 
-def test_reco_falls_back_to_stub_on_error(tmp_path, monkeypatch):
+def test_reco_error_returns_unavailable(tmp_path, monkeypatch):
     lib = _library(tmp_path, ["a.ogg", "b.ogg"])
 
     def boom(*a, **k):
-        raise OSError("engine down")
+        raise urllib.error.URLError("engine down")
 
     monkeypatch.setattr(ph.urllib.request, "urlopen", boom)
 
     result = ph.handle("q", library=lib, archive="/nope", count=5, sid="s", handler=ph.RECO)
 
-    assert result["accepted"] is True
-    assert result["message"] == "Запрос принят"
-    assert len(result["tracks"]) == 2
+    assert result["accepted"] is False
+    assert result["message"] == "Движок подбора недоступен"
+    assert result["tracks"] == []
+    assert all(t["source"] != "internal" for t in result["tracks"])
 
 
-def test_reco_empty_items_falls_back_to_stub(tmp_path, monkeypatch):
+def test_reco_empty_items_returns_not_found(tmp_path, monkeypatch):
     lib = _library(tmp_path, ["a.ogg", "b.ogg", "c.ogg"])
     _patch_urlopen(monkeypatch, {"items": []})
 
     result = ph.handle("q", library=lib, archive="/nope", count=5, sid="s", handler=ph.RECO)
 
+    assert result["accepted"] is True
+    assert result["message"] == "По запросу ничего не найдено"
+    assert result["tracks"] == []
+    assert all(t["source"] != "internal" for t in result["tracks"])
+
+
+def test_stub_handler_still_returns_internal_tracks(tmp_path):
+    lib = _library(tmp_path, [f"{i:02d}.ogg" for i in range(10)])
+    result = ph.handle("q", library=lib, archive="/nope", count=4, sid="s", handler="stub")
+
+    assert result["accepted"] is True
     assert result["message"] == "Запрос принят"
-    assert len(result["tracks"]) == 3
+    assert len(result["tracks"]) == 4
+    assert all(t["source"] == "internal" for t in result["tracks"])
+
+
+def test_parse_size_track_count():
+    assert ph.parse_size("20 треков", 7)[:2] == (20, 0.0)
+    assert ph.parse_size("5 песен", 7)[:2] == (5, 0.0)
+    assert ph.parse_size("10 tracks", 7)[:2] == (10, 0.0)
+
+
+def test_parse_size_duration():
+    assert ph.parse_size("3 часа", 7)[:2] == (0, 180.0)
+    assert ph.parse_size("на 2 часа", 7)[:2] == (0, 120.0)
+    assert ph.parse_size("45 минут", 7)[:2] == (0, 45.0)
+
+
+def test_parse_size_default_and_cleaned_query():
+    assert ph.parse_size("лоу-фай", 20)[:2] == (20, 0.0)
+    assert ph.parse_size("лоу-фай", 20)[2] == "лоу-фай"
+    top, minutes, cleaned = ph.parse_size("5 треков рэпа", 20)
+    assert (top, minutes) == (5, 0.0)
+    assert cleaned == "рэпа"
+
+
+def test_parse_size_ignores_years_and_bpm():
+    assert ph.parse_size("90-х", 20)[:2] == (20, 0.0)
+    assert ph.parse_size("2000-х", 20)[:2] == (20, 0.0)
+    assert ph.parse_size("170 bpm", 20)[:2] == (20, 0.0)
+
+
+def test_reco_sends_parsed_size_in_post_body(tmp_path, monkeypatch):
+    captured = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"items": []}).encode("utf-8")
+
+    def fake_urlopen(req, *a, **k):
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _Resp()
+
+    monkeypatch.setattr(ph.urllib.request, "urlopen", fake_urlopen)
+
+    ph._reco("3 часа рока", _library(tmp_path, ["a.ogg"]), "/nope", 20, "public", None)
+
+    body = captured["body"]
+    assert body["top"] == 0
+    assert body["minutes"] == 180.0
+    assert body["query"] == "рока"
+
+
+def test_parse_size_spelled_out_ru_hours():
+    assert ph.parse_size("дай на два часа песен", 7) == (0, 120.0, "дай песен")
+    assert ph.parse_size("дай на 2 часа", 7) == (0, 120.0, "дай")
+    assert ph.parse_size("дай час музыки", 7) == (0, 60.0, "дай музыки")
+    assert ph.parse_size("дай на полтора часа", 7) == (0, 90.0, "дай")
+
+
+def test_parse_size_spelled_out_ru_minutes():
+    assert ph.parse_size("дай полчаса музыки", 7) == (0, 30.0, "дай музыки")
+    assert ph.parse_size("три часа", 7)[:2] == (0, 180.0)
+    assert ph.parse_size("тридцать минут", 7)[:2] == (0, 30.0)
+    assert ph.parse_size("двадцать пять минут", 7)[:2] == (0, 25.0)
+
+
+def test_parse_size_spelled_out_en():
+    assert ph.parse_size("five minutes", 7)[:2] == (0, 5.0)
+    assert ph.parse_size("half an hour", 7)[:2] == (0, 30.0)
+    assert ph.parse_size("give me ten songs", 7)[:2] == (10, 0.0)
+
+
+def test_parse_size_spelled_out_ru_count():
+    assert ph.parse_size("дай пять треков", 7) == (5, 0.0, "дай")
+    assert ph.parse_size("дай что-нибудь", 7) == (7, 0.0, "дай что-нибудь")
+
+
+def test_parse_size_words_do_not_misfire():
+    for query in ("трэп 2015-2020", "170 bpm", "музыка 90-х"):
+        assert ph.parse_size(query, 20) == (20, 0.0, query)

@@ -111,6 +111,26 @@ class WaveFetcher:
     def _after_tick(self) -> None:
         """Хук после такта (напр. cap/автозаказ). По умолчанию — нет."""
 
+    def _fallback_fill(self, srv: MusicServer, need: int, available=None) -> int:
+        """Хук: добрать ``need`` треков из локальной Библиотеки, когда волну
+        доставить не удалось (сервер не смог скачать/отдаёт пусто).
+
+        Базовая реализация — no-op (``0``): 8081 не меняет поведения. Заполнение
+        из Библиотеки включает только браузерный канал (см.
+        ``browser.fetcher._BrowserWaveFetcher``). Возвращает число добавленных.
+        """
+        return 0
+
+    def _drain_when_full(self, srv: MusicServer, available: list[str]) -> None:
+        """Очередь полна. База — no-op; 8081 выносит готовые файлы волны в библиотеку.
+
+        Вызывается из :meth:`_replenish`, когда ``need <= 0`` (очередь уже
+        заполнена до ``_list_target()``). Подкласс может «спасти» готовые файлы
+        сервера, которые иначе пропали бы: очередь их не возьмёт, а новый заказ
+        заставит сервер стереть папку. База ничего не делает (поведение 8082 не
+        меняется).
+        """
+
     # --- цикл -------------------------------------------------------------
     def run_forever(self, heartbeat=None) -> None:
         """Бесконечно крутить :meth:`tick` с паузой ``_poll_interval()``.
@@ -168,6 +188,11 @@ class WaveFetcher:
         target = max(0, int(self._list_target()))
         need = target - len(self._queue_files())
         if need <= 0:
+            # Очередь полна (напр. плеер на паузе/остановлен): добор ничего не
+            # добавит. Но на сервере могли остаться готовые .ogg волны, а любой
+            # новый заказ (веб-форма/Telegram) заставит сервер их СТЕРЕТЬ. Даём
+            # подклассу вынести их в библиотеку, пока они живы.
+            self._drain_when_full(srv, available)
             return False
 
         server_files = [n for n in available if n.lower().endswith(AUDIO_EXT)]
@@ -290,6 +315,11 @@ class WaveFetcher:
                     added = True
                     need -= 1
 
+        # Волна не смогла наполнить очередь (сервер не отдал файлы): подкласс
+        # может добрать из локальной Библиотеки. База — no-op (8081 не тронут).
+        if need > 0 and self._fallback_fill(srv, need, available):
+            added = True
+
         return added
 
     def _claimable_server_file(
@@ -364,8 +394,13 @@ class WaveFetcher:
         except Exception:  # noqa: BLE001 — сервер внешний
             return False
 
-    def _take_from_server(self, srv: MusicServer, name: str) -> bool:
-        """Скачать ``name`` в библиотеку, забрать обложку, удалить на сервере."""
+    def _download_to_library(self, srv: MusicServer, name: str) -> bool:
+        """Скачать ``name`` в библиотеку, забрать обложку, удалить на сервере.
+
+        Очередь/курсор не трогает — вызывающий сам решает, добавлять ли трек в
+        список (:meth:`_take_from_server`) или просто «спасти» файл
+        (``_drain_when_full``).
+        """
         try:
             srv.download(name, self._cfg.paths.library)
         except Exception:
@@ -377,6 +412,12 @@ class WaveFetcher:
         except Exception:
             log.exception("%s: не удалось удалить %s на сервере", self.label, name)
         self._maybe_cover(srv, name)
+        return True
+
+    def _take_from_server(self, srv: MusicServer, name: str) -> bool:
+        """Скачать ``name``, забрать обложку, удалить на сервере, добавить в список."""
+        if not self._download_to_library(srv, name):
+            return False
         ok = self._add_local(name)
         if ok:
             # Сразу обновляем серверный ``known.txt``: следующий такт/волна не

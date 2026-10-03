@@ -89,6 +89,30 @@ class MusicFetcher(WaveFetcher):
     def _after_tick(self) -> None:
         self.enforce_cap()
 
+    def _drain_when_full(self, srv: MusicServer, available: list[str]) -> None:
+        """Очередь полна + плеер не разбирает её: вынести готовые файлы в библиотеку.
+
+        Пока очередь заполнена до ``list_target``, добор их не возьмёт, а любой
+        новый заказ (веб-форма/Telegram) заставит сервер СТЕРЕТЬ папку — готовое
+        пропало бы. Поэтому «спасаем» файлы в Библиотеку: скачать → удалить на
+        сервере → обложка → known.txt. Очередь и курсор НЕ трогаем: на «play»
+        добор подставит сохранённые треки из Библиотеки в порядке манифеста.
+        """
+        if self._wave_incoming(srv):
+            return  # волна ещё едет — не трогаем возможные недокачанные файлы
+        _sig, titles, _cursor, _stall = self._wave()
+        if not titles:
+            return  # нет манифеста — поведение как раньше (чужие файлы не трогаем)
+        for name in sorted(n for n in available if n.lower().endswith(AUDIO_EXT)):
+            try:
+                if os.path.isfile(os.path.join(self._cfg.paths.library, name)):
+                    srv.delete(name)  # уже забрали ранее — добить удаление на сервере
+                    continue
+                if self._download_to_library(srv, name):
+                    self._sync_known(srv)  # eager: сервер не перекачает их в будущем
+            except Exception:  # noqa: BLE001 — один сбойный файл не рвёт такт
+                log.exception("music fetch: drain failed for %s", name)
+
     # --- cap --------------------------------------------------------------
     def enforce_cap(self) -> None:
         """Удалить самые старые треки, если превышен ``cfg.library.cap``."""

@@ -242,6 +242,47 @@ def test_tick_does_nothing_when_target_reached(cfg, fake_ssh):
     assert fake_ssh.sftp.removed == []
 
 
+def test_full_queue_drains_ready_wave_files_to_library(cfg, fake_ssh):
+    """Регресс «заморозки 8081»: очередь полна, а на сервере — готовые файлы волны.
+
+    Раньше ``_replenish`` при ``need <= 0`` выходил сразу: готовые ``.ogg`` висели
+    на сервере (а новый заказ их сотрёт), при этом автозаказ из-за них же был
+    заблокирован (``untaken > 0``). Теперь фетчер «спасает» их в Библиотеку, не
+    трогая очередь и курсор.
+    """
+    cfg.music_server.remote_dir = "/remote"
+    cfg.autoplay.list_target = 3
+    fake_ssh.sftp.files = {
+        "playlist.txt": "Wave A\nWave B\nWave C\n".encode("utf-8"),
+        "Wave A.ogg": b"a",
+        "Wave A.jpg": b"img",
+        "Wave B.ogg": b"b",
+        "Wave C.ogg": b"c",
+    }
+    mpd = FakeMPD(queue=["x.ogg", "y.ogg", "z.ogg"], current="x.ogg")
+    MusicFetcher(cfg, mpd).tick()
+
+    lib = Path(cfg.paths.library)
+    # (a) файлы спасены, сервер очищен от .ogg, обложка подтянута
+    assert (lib / "Wave A.ogg").read_bytes() == b"a"
+    assert (lib / "Wave B.ogg").read_bytes() == b"b"
+    assert (lib / "Wave C.ogg").read_bytes() == b"c"
+    assert (lib / "Wave A.jpg").read_bytes() == b"img"
+    assert not [n for n in fake_ssh.sftp.files if n.endswith(".ogg")]
+    assert "Wave A.ogg" in fake_ssh.sftp.removed
+    # (b) очередь НЕ тронута/не перезаполнена, курсор НЕ сдвинут
+    assert _added(mpd) == []
+    assert wavestate.wave(cfg)[2] == 0
+    # (c) known.txt уже знает спасённые имена
+    assert b"Wave A" in fake_ssh.sftp.files.get("known.txt", b"")
+
+    # (d) «нажали play»: очередь опустела — добор из Библиотеки, в порядке манифеста
+    mpd2 = FakeMPD(queue=[])
+    MusicFetcher(cfg, mpd2).tick()
+    assert _added(mpd2) == ["Wave A.ogg", "Wave B.ogg", "Wave C.ogg"]
+    assert wavestate.wave(cfg)[2] == 3
+
+
 def test_substitutes_known_track_from_library(cfg, fake_ssh):
     """Трек из манифеста, который сервер не качал (он уже есть), берём из Библиотеки."""
     cfg.music_server.remote_dir = "/remote"

@@ -629,9 +629,32 @@ Write-Host "========================================"`;
     if (b) b.toast("Файл сохранён: " + name, "success");
   }
 
+  // Кнопка «Сохранить» скачивает Windows-.cmd (копирование подборки на флешку)
+  // и осмысленна только на ПК в ЛОКАЛЬНОЙ сети. На телефоне и при заходе через
+  // интернет-адрес релея она бесполезна и остаётся скрытой (см. hidden в HTML).
+  function isLocalNetwork() {
+    const h = (location.hostname || "").toLowerCase();
+    if (h === "localhost" || h === "127.0.0.1" || h === "raspberrypi") return true;
+    return /^10\./.test(h) ||
+           /^192\.168\./.test(h) ||
+           /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+  }
+
+  function isPhone() {
+    if (/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "")) return true;
+    try {
+      return window.matchMedia("(pointer: coarse) and (max-width: 900px)").matches;
+    } catch (_e) {
+      return false;
+    }
+  }
+
   function initLibrarySaveButton() {
     const btn = $("library-save-btn");
-    if (btn) btn.addEventListener("click", savePodborka);
+    if (!btn) return;
+    if (!isLocalNetwork() || isPhone()) return;  // остаётся скрытой
+    btn.hidden = false;
+    btn.addEventListener("click", savePodborka);
   }
 
   loadPrefs();

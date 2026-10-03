@@ -46,9 +46,9 @@
   `v0.2-working`, `v0.3-working`).
 
 ## Как продолжить (для нового агента)
-1. Прочитай `<notes-file>` (правила/доступ) → [OPERATIONS.md](OPERATIONS.md) (деплой).
-2. Сверься с [ARCHITECTURE.md](ARCHITECTURE.md) (где что живёт) и
-   [SERVER_CONTRACT.md](SERVER_CONTRACT.md) (внешний сервер).
-3. Меняй код, гоняй `.venv\Scripts\python.exe -m pytest tests -q` ([TESTING.md](TESTING.md)).
-4. Деплой с откатом: снапшот → заливка → рестарт → проверка 200 ([OPERATIONS.md](OPERATIONS.md)).
+1. Прочитай `<notes-file>` (правила/доступ) → [OPERATIONS.md](../operations/OPERATIONS.md) (деплой).
+2. Сверься с [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) (где что живёт) и
+   [SERVER_CONTRACT.md](../operations/SERVER_CONTRACT.md) (внешний сервер).
+3. Меняй код, гоняй `.venv\Scripts\python.exe -m pytest tests -q` ([TESTING.md](../operations/TESTING.md)).
+4. Деплой с откатом: снапшот → заливка → рестарт → проверка 200 ([OPERATIONS.md](../operations/OPERATIONS.md)).
 5. Перед коммитом/пушем — `D:\AI\.opencode\scripts\secret_scan.ps1`.

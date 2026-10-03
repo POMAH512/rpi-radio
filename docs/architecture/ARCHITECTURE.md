@@ -131,7 +131,7 @@ SSH‑доступ (`music_server.*`). **Плейлисты Библиотеки
   открываем) и GC‑чистятся раньше (`empty_ttl`, по умолч. 3600 c); неактивные — по
   `session_ttl_seconds` (7 дней). GC — раз в час.
 - Требует серверного патча `pi.py` (авто‑обнаружение `channels_root/*`) — см.
-  [SERVER_CONTRACT.md](SERVER_CONTRACT.md).
+  [SERVER_CONTRACT.md](../operations/SERVER_CONTRACT.md).
 
 ## Персональные плейлисты Библиотеки (8082)
 

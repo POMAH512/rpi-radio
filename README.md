@@ -10,7 +10,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
 Работает на Raspberry Pi (user `pi`). Подробности по устройству и граблям — в
-[`<notes-file>`](<notes-file>), спецификация модулей — в [`docs/SPEC.md`](docs/SPEC.md).
+[`<notes-file>`](<notes-file>), спецификация модулей — в [`docs/architecture/SPEC.md`](docs/architecture/SPEC.md).
 
 ## Что открыто в сети (LAN)
 
@@ -102,8 +102,10 @@ src/radio/   config, mpd, server_client, library_util, wave_store, wave_fetcher,
              templates/index.html, static/app.css, static/app.js   # UI 8081
              templates/browser.html, static/browser.js             # UI 8082
 deploy/      mpd.conf, schedule.txt, bin/*.sh, systemd/*, samba/*
-docs/        INDEX, ARCHITECTURE, OPERATIONS, SERVER_CONTRACT, TESTING, CHANGELOG,
-             ROADMAP, SPEC, LEGACY_NOTES
+docs/        INDEX, images/
+             architecture/  ARCHITECTURE, SPEC
+             operations/    OPERATIONS, SERVER_CONTRACT, TESTING
+             history/       CHANGELOG, ROADMAP, LEGACY_NOTES
 tests/       pytest (unit)
 ```
 
@@ -111,9 +113,9 @@ tests/       pytest (unit)
 
 - [`<notes-file>`](<notes-file>) — хэндбук агента (правила, доступ, инварианты).
 - [`docs/INDEX.md`](docs/INDEX.md) — карта всех доков.
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/OPERATIONS.md`](docs/OPERATIONS.md) ·
-  [`docs/SERVER_CONTRACT.md`](docs/SERVER_CONTRACT.md) · [`docs/TESTING.md`](docs/TESTING.md) ·
-  [`docs/CHANGELOG.md`](docs/CHANGELOG.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md).
+- [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md) · [`docs/operations/OPERATIONS.md`](docs/operations/OPERATIONS.md) ·
+  [`docs/operations/SERVER_CONTRACT.md`](docs/operations/SERVER_CONTRACT.md) · [`docs/operations/TESTING.md`](docs/operations/TESTING.md) ·
+  [`docs/history/CHANGELOG.md`](docs/history/CHANGELOG.md) · [`docs/history/ROADMAP.md`](docs/history/ROADMAP.md).
 
 ## Что НЕ трогать
 

@@ -88,12 +88,12 @@ journalctl --user -u radio-browser.service -f  # логи 8082
 ### Samba‑шара «Music» + ночное копирование
 Установка/обновление (нужен root, ~под `admin`):
 `sudo bash /home/pi/radio/deploy/bin/install-music-share.sh` (идемпотентно). Детали — в
-[<notes-file>](../<notes-file>) §«Шара Music».
+[<notes-file>](../../<notes-file>) §«Шара Music».
 
 ## Внешний доступ и админ (кратко)
 
 - Наружу выставлен **только 8082** через обратный SSH‑туннель на релей + Caddy (HTTPS +
-  Basic‑auth). **8081 — LAN‑only**. Полная схема и команды — в `../../<notes-file>`
+  Basic‑auth). **8081 — LAN‑only**. Полная схема и команды — в `../../../<notes-file>`
   (папка `rpi_audio`, вне git).
 - На Pi заведён локальный админ `admin` (sudo+docker); `pi` демоушен (без `sudo`/`docker`), но
   остаётся пользователем радио‑сессии (PipeWire/BlueZ/MPD/user‑units). Привилегированные операции

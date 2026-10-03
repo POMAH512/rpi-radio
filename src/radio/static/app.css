@@ -271,6 +271,51 @@ body.has-cover::after {
   color: var(--bg-color);
 }
 
+/* Кнопки режимов плейлиста (перемешать / повтор): видны только для источника
+   "playlist". Тот же 44px-таргет, что и транспорт, чуть приглушены, пока
+   неактивны. */
+.btn-control.btn-mode {
+  position: relative;
+  color: var(--text-secondary);
+}
+
+.btn-control.btn-mode svg {
+  width: 20px;
+  height: 20px;
+}
+
+.btn-control.btn-mode.active {
+  color: var(--accent-color);
+  background: var(--accent-bg);
+}
+
+/* Пять кнопок на узком экране: поджимаем промежуток, чтобы всё влезло. */
+.player-controls.has-modes {
+  gap: 14px;
+}
+
+/* Маленький бейдж «1» поверх иконки повтора в режиме repeat-one. */
+.repeat-one-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--accent-color);
+  color: var(--bg-color);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 700;
+  text-align: center;
+  display: none;
+}
+
+.btn-control.btn-mode.repeat-one .repeat-one-badge {
+  display: block;
+}
+
 /* Второстепенные кнопки в плеере: погода и праздники.
    Компактнее транспорта и приглушены, чтобы не спорить с ним. */
 .btn-extra {
@@ -379,6 +424,27 @@ body.has-cover::after {
   color: var(--text-secondary);
   min-width: 32px;
   text-align: right;
+}
+
+/* ----------------------------------------------------
+   ПРОГРЕСС ТРЕКА (браузерный канал 8082)
+   ---------------------------------------------------- */
+.player-progress {
+  width: 100%;
+}
+
+.player-progress .time-current,
+.player-progress .time-total {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  min-width: 32px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.player-progress .volume-slider:disabled {
+  opacity: 0.5;
 }
 
 /* ----------------------------------------------------
@@ -970,29 +1036,25 @@ body.cover-light .order-input::placeholder {
   top: 0;
   bottom: 0;
   right: 0;
+  /* Ширину открытия задаёт JS-жест через --swipe-x: фон обрезается так, что
+     виден только «открывшийся» слева кусок (текст обрезается справа).
+     clip-path использован вместо width, чтобы box-sizing: border-box и
+     padding-left не оставляли красную полосу при нулевом сдвиге. */
+  clip-path: inset(0 calc(100% - var(--swipe-x, 0px)) 0 0);
   display: flex;
   align-items: center;
   padding-left: 24px;
+  white-space: nowrap;
   font-size: 0.9rem;
   font-weight: 700;
   color: #ffffff;
   z-index: 0;
   pointer-events: none;
-  border-radius: var(--border-radius-md);
-  /* Строки теперь прозрачные, поэтому красно-янтарную подсказку держим
-     скрытой и показываем только во время ведения пальца; задержка гасит
-     вспышку цвета при обычном тапе. */
-  opacity: 0;
-  transition: opacity 0.15s ease 0.12s;
-}
-
-.track-wrapper:active .swipe-hint-bg {
-  opacity: 1;
 }
 
 /* Не показываем подсказку под долгим нажатием (режим выбора в Библиотеке) */
 .track-wrapper:has(.track-item.holding) .swipe-hint-bg {
-  opacity: 0;
+  clip-path: inset(0 100% 0 0);
 }
 
 .swipe-hint-bg.delete-hint {
@@ -1000,8 +1062,8 @@ body.cover-light .order-input::placeholder {
 }
 
 .swipe-hint-bg.remove-hint {
-  background-color: var(--accent-color);
-  color: var(--bg-color);
+  background-color: var(--error-color);
+  color: #ffffff;
 }
 
 /* Пункты волны: названия, которые ещё не стали локальными треками.

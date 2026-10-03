@@ -322,6 +322,9 @@ def test_radio_payload_has_url(cfg):
     data = _client(cfg, FakeServer()).get("/api/browser/radio").get_json()
     station = data["genres"][0]["stations"][0]
     assert "url" in station and station["url"]
+    # fallback-станция отдаётся клиенту (для заглушки в конце плейлиста)
+    assert data["fallback"]["id"] == "europa-plus"
+    assert data["fallback"]["url"]
 
 
 def test_queue_shows_local_and_wave_tail_and_fallback(cfg):
@@ -1001,3 +1004,104 @@ def test_playlist_remove_is_isolated_from_state(cfg, tmp_path):
     assert not (Path(cfg.paths.data) / "browser_state.json").exists()
     assert not (Path(cfg.paths.data) / "browser_sessions").exists()
     assert state.get_queue(cfg) == []
+
+
+# --- персональные плейлисты (сид-изоляция + обработчик запросов) ----------
+
+def _sid_playlist_path(cfg, sid):
+    return Path(cfg.paths.data) / "library_playlists" / f"{sid}.json"
+
+
+def test_playlist_get_and_remove_isolated_by_sid(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    p = tmp_path / "playlist.json"  # легаси "public"
+    _write_playlist(p, [_track("disk:pub.ogg", "disk", "pub.ogg")])
+    bcfg = _playlist_bcfg(tmp_path, p)
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    alice_path = _sid_playlist_path(cfg, "alice")
+    alice_path.parent.mkdir(parents=True, exist_ok=True)
+    alice_path.write_text(json.dumps({
+        "version": 1, "name": "alice",
+        "tracks": [_track("internal:a1.ogg", "internal", "a1.ogg"),
+                   _track("internal:a2.ogg", "internal", "a2.ogg")],
+    }), encoding="utf-8")
+
+    # GET отдаёт каждому свой список
+    alice = client.get("/api/browser/playlist", headers={"X-Client-Id": "alice"}).get_json()
+    pub = client.get("/api/browser/playlist").get_json()
+    assert [it["id"] for it in alice["items"]] == ["internal:a1.ogg", "internal:a2.ogg"]
+    assert [it["id"] for it in pub["items"]] == ["disk:pub.ogg"]
+
+    # remove у alice не трогает public и наоборот
+    client.post("/api/browser/playlist/remove", json={"items": ["internal:a1.ogg"]},
+                headers={"X-Client-Id": "alice"})
+    assert client.get("/api/browser/playlist",
+                      headers={"X-Client-Id": "alice"}).get_json()["count"] == 1
+    assert client.get("/api/browser/playlist").get_json()["count"] == 1
+    raw_pub = json.loads(p.read_text(encoding="utf-8"))
+    assert [t["id"] for t in raw_pub["tracks"]] == ["disk:pub.ogg"]
+    # физических файлов не касаемся
+    assert not (Path(cfg.paths.library) / "a1.ogg").exists()
+
+
+def test_playlist_order_replaces_only_caller_and_stores_per_sid(cfg, tmp_path):
+    for n in ("A - One.ogg", "B - Two.ogg", "C - Three.ogg", "D - Four.ogg",
+              "E - Five.ogg", "F - Six.ogg"):
+        (Path(cfg.paths.library) / n).write_bytes(b"x")
+    bcfg = _playlist_bcfg(tmp_path)
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    data = client.post("/api/browser/playlist/order", json={"query": "рок"},
+                       headers={"X-Client-Id": "alice"}).get_json()
+    assert data["ok"] is True and data["accepted"] is True
+    assert data["message"] == "Запрос принят"
+    assert data["count"] == 5
+    assert all(it["source"] == "internal" for it in data["items"])
+    for it in data["items"]:
+        assert it["url"].startswith("/api/browser/track/internal/")
+
+    # файл появился именно у alice, public не создан
+    assert _sid_playlist_path(cfg, "alice").exists()
+    assert not (tmp_path / "playlist.json").exists()
+
+    # повторный GET alice возвращает тот же список
+    again = client.get("/api/browser/playlist",
+                       headers={"X-Client-Id": "alice"}).get_json()
+    assert [it["id"] for it in again["items"]] == [it["id"] for it in data["items"]]
+
+    # другой sid не затронут и получает свой (иной) список
+    bob = client.post("/api/browser/playlist/order", json={"query": "рок"},
+                      headers={"X-Client-Id": "bob"}).get_json()
+    assert [it["id"] for it in bob["items"]] != [it["id"] for it in data["items"]]
+    assert client.get("/api/browser/playlist",
+                      headers={"X-Client-Id": "alice"}).get_json()["count"] == 5
+
+
+def test_playlist_order_requires_query(cfg, tmp_path):
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    resp = client.post("/api/browser/playlist/order", json={"query": "  "})
+    assert resp.status_code == 400
+    assert resp.get_json()["ok"] is False
+
+
+def test_playlist_order_empty_library_accepted_with_zero(cfg, tmp_path):
+    (tmp_path / "archive").mkdir()
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    data = client.post("/api/browser/playlist/order", json={"query": "q"},
+                       headers={"X-Client-Id": "alice"}).get_json()
+    assert data["accepted"] is True and data["count"] == 0
+    assert _sid_playlist_path(cfg, "alice").exists()
+
+
+def test_playlist_order_does_not_touch_state_or_files(cfg, tmp_path):
+    (Path(cfg.paths.library) / "X - Song.ogg").write_bytes(b"x")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    client.post("/api/browser/playlist/order", json={"query": "q"},
+                headers={"X-Client-Id": "alice"})
+    # read-only sid: сессия/очередь не создаются
+    assert not (Path(cfg.paths.data) / "browser_state.json").exists()
+    assert not (Path(cfg.paths.data) / "browser_sessions").exists()
+    # физический файл на месте
+    assert (Path(cfg.paths.library) / "X - Song.ogg").exists()

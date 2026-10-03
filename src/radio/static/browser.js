@@ -9,9 +9,7 @@
   "use strict";
 
   const POLL_MS = 3000;
-  const VOLUME_DEBOUNCE_MS = 200;
   const TOAST_MS = 3000;
-  const SAFE_DEFAULT_VOLUME = 30;
 
   const $ = (id) => document.getElementById(id);
 
@@ -39,9 +37,9 @@
   }
 
   const state = {
-    now: { state: "stop", volume: SAFE_DEFAULT_VOLUME, source: null, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false },
+    now: { state: "stop", source: null, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false },
     loaded: { radio: false },
-    volumeTimer: null,
+    seeking: false,
     activeTab: "radio",
     signatures: { orders: "" },
     activeGesture: false,
@@ -81,6 +79,7 @@
     _hasCover: false,
     _wantPlay: false,
     _fallbackActive: false,
+    _fallbackStation: null,  // {id,name,url} из /api/browser/radio, для заглушки
     _stations: {},        // id -> {id,name,url,genreName}
     _stationIds: [],
     _ordersLocal: [],
@@ -90,13 +89,17 @@
     init() {
       this._audio = $("audio");
       if (!this._audio) return;
-      this._audio.volume = SAFE_DEFAULT_VOLUME / 100;
+      this._audio.volume = 1;
       this._audio.addEventListener("ended", () => {
         if (this._source === "song") this.advance();
         else if (this._source === "playlist" && window.RadioLibraryPlayer) window.RadioLibraryPlayer.onEnded();
       });
       this._audio.addEventListener("play", () => { state.now.state = "play"; renderNow(state.now); });
       this._audio.addEventListener("pause", () => { if (!this._audio.ended) { state.now.state = "pause"; renderNow(state.now); } });
+      this._audio.addEventListener("loadedmetadata", () => syncProgress(true));
+      this._audio.addEventListener("durationchange", () => syncProgress(true));
+      this._audio.addEventListener("timeupdate", () => { if (!state.seeking) syncProgress(false); });
+      this._audio.addEventListener("seeked", () => syncProgress(true));
     },
 
     setStations(genres) {
@@ -136,7 +139,7 @@
       this._wantPlay = true;
       this._audio.src = s.url;
       try { await this._audio.play(); } catch (_e) {}
-      state.now = { state: "play", volume: Math.round(this._audio.volume * 100), source: "radio", station_id: s.id, title: s.name, subtitle: s.genreName || (fallback ? "заглушка" : ""), has_next: true, has_prev: true };
+      state.now = { state: "play", source: "radio", station_id: s.id, title: s.name, subtitle: s.genreName || (fallback ? "заглушка" : ""), has_next: true, has_prev: true };
       try { await apiPost("/api/browser/play", { source: "radio", station_id: s.id }); } catch (_e) {}
       renderNow(state.now);
       highlightPlaying();
@@ -157,7 +160,6 @@
       try { this._audio.play(); } catch (_e) {}
       state.now = {
         state: "play",
-        volume: Math.round(this._audio.volume * 100),
         source: "playlist",
         station_id: null,
         track_id: item.id,
@@ -194,7 +196,7 @@
       this._wantPlay = true;
       this._audio.src = streamUrl(file);
       try { this._audio.play(); } catch (_e) {}
-      state.now = { state: "play", volume: Math.round(this._audio.volume * 100), source: "song", station_id: null, title: title || "", subtitle: subtitle || "", has_next: false, has_prev: false };
+      state.now = { state: "play", source: "song", station_id: null, title: title || "", subtitle: subtitle || "", has_next: false, has_prev: false };
       this._refreshNav();
       renderNow(state.now);
       highlightPlaying();
@@ -206,7 +208,7 @@
       this._hasCover = false;
       this._history.length = 0;
       this._future.length = 0;
-      state.now = { state: "stop", volume: Math.round(this._audio.volume * 100), source: this._source, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false };
+      state.now = { state: "stop", source: this._source, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false };
     },
 
     async control(action) {
@@ -314,11 +316,6 @@
       if (this._audio) this._audio.currentTime = 0;
     },
 
-    setVolume(volume) {
-      this._audio.volume = Math.max(0, Math.min(100, volume)) / 100;
-      state.now.volume = volume;
-    },
-
     // Autoplay-возобновление: приехали треки — играем фронт.
     maybeResume() {
       if (!this._wantPlay || state.now.state !== "stop") return;
@@ -326,6 +323,14 @@
       if (!this._ordersLocal.length) return;
       const front = this._ordersLocal[0];
       this._playFile(front.id, front.title, front.subtitle, front.cover);
+    },
+
+    // Заглушка (Европа Плюс) из /api/browser/radio. Возвращает false, если
+    // станция не сконфигурирована/недоступна.
+    playFallback() {
+      if (!this._fallbackStation) return false;
+      this.playStation(this._fallbackStation, true).catch(() => {});
+      return true;
     },
   };
 
@@ -365,6 +370,7 @@
     closeAllSwipedRows();
     if (tab === "orders") loadOrders();
     if (tab === "library") refreshLibraryView();
+    updatePlaylistModes();
   }
 
   /* ---------- Плеер «сейчас играет» ---------- */
@@ -389,6 +395,38 @@
       } catch (_e) { /* canvas недоступен — оставляем тёмную тему */ }
     };
     img.src = url;
+  }
+
+  /* Кнопки режимов плейлиста (перемешать/повтор) показываем, когда активна
+     вкладка «Библиотека» (сразу при входе) ИЛИ играет персональный плейлист
+     Библиотеки (source "playlist"). Вне Библиотеки и в остановленном
+     состоянии (радио, «Мой плейлист») — скрыты. */
+  function updatePlaylistModes() {
+    const now = state.now || {};
+    const lp = window.RadioLibraryPlayer;
+    const isPlaylist = state.activeTab === "library" ||
+      (now.source === "playlist" && now.state !== "stop");
+    const shuffleOn = !!(isPlaylist && lp && typeof lp.shuffleOn === "function" && lp.shuffleOn());
+    const repeatMode = (lp && typeof lp.repeatMode === "function") ? lp.repeatMode() : "off";
+    const repeatOne = isPlaylist && repeatMode === "one";
+
+    const controls = $("player-controls");
+    if (controls) controls.classList.toggle("has-modes", isPlaylist);
+
+    const shuffleBtn = $("btn-shuffle");
+    if (shuffleBtn) {
+      shuffleBtn.classList.toggle("hidden", !isPlaylist);
+      shuffleBtn.classList.toggle("active", shuffleOn);
+      shuffleBtn.setAttribute("aria-pressed", shuffleOn ? "true" : "false");
+    }
+
+    const repeatBtn = $("btn-repeat");
+    if (repeatBtn) {
+      repeatBtn.classList.toggle("hidden", !isPlaylist);
+      repeatBtn.classList.toggle("active", isPlaylist && repeatMode !== "off");
+      repeatBtn.classList.toggle("repeat-one", repeatOne);
+      repeatBtn.setAttribute("aria-pressed", (isPlaylist && repeatMode !== "off") ? "true" : "false");
+    }
   }
 
   function renderNow(now) {
@@ -424,11 +462,23 @@
     $("btn-next").disabled = !now.has_next;
     $("btn-prev").disabled = !now.has_prev;
 
-    if (!state.volumeTimer && typeof now.volume === "number") {
-      $("volume-slider").value = String(now.volume);
-      $("volume-val").textContent = `${now.volume}%`;
+    const audio = player._audio;
+    const seekable = (now.source === "song" || now.source === "playlist") && now.state !== "stop" &&
+      audio && isFinite(audio.duration) && audio.duration > 0;
+    const progressSlider = $("progress-slider");
+    const progressTotal = $("progress-total");
+    if (progressSlider) progressSlider.disabled = !seekable;
+    if (seekable) {
+      if (progressTotal) progressTotal.classList.remove("hidden");
+      syncProgress(true);
+    } else {
+      if (progressSlider) progressSlider.value = "0";
+      if (progressTotal) progressTotal.classList.add("hidden");
+      const progressCur = $("progress-current");
+      if (progressCur) progressCur.textContent = "0:00";
     }
     highlightPlaying();
+    updatePlaylistModes();
   }
 
   /* Медиасессия (экран блокировки / системный плеер телефона). Доступна
@@ -511,6 +561,7 @@
     list.classList.add("hidden");
     try {
       const data = await apiGet("/api/browser/radio");
+      player._fallbackStation = data.fallback || null;
       renderGenres(data.genres || []);
       state.loaded.radio = true;
       list.classList.remove("hidden");
@@ -641,6 +692,8 @@
           swipeDistance = 0;
           toastShown = false;
           state.activeGesture = true;
+          // Гасим возможный «залипший» сдвиг подложки от прерванного жеста.
+          li.style.setProperty("--swipe-x", "0px");
           btn.setPointerCapture(e.pointerId);
         });
 
@@ -654,6 +707,7 @@
           if (isSwiping) {
             if (isOrders && item.removable === false) {
               if (!toastShown && dx > 10) { toast("Нельзя: этот трек играет", "info"); toastShown = true; }
+              li.style.setProperty("--swipe-x", "0px");
               isDragging = false; isSwiping = false;
               btn.style.transition = "transform 0.2s ease"; btn.style.transform = "translateX(0)";
               btn.releasePointerCapture(e.pointerId);
@@ -661,12 +715,16 @@
             }
             swipeDistance = dx;
             if (dx > 0) {
+              // Ведение вправо — подложка открывается на ширину сдвига.
               const threshold = btn.offsetWidth * 0.5;
               let translateVal = dx;
               if (dx > threshold) translateVal = threshold + (dx - threshold) * 0.35;
+              li.style.setProperty("--swipe-x", `${translateVal}px`);
               btn.style.transition = "none";
               btn.style.transform = `translateX(${translateVal}px)`;
             } else {
+              // Свайп влево/без сдвига — не показываем.
+              li.style.setProperty("--swipe-x", "0px");
               btn.style.transition = "none";
               btn.style.transform = "translateX(0)";
             }
@@ -680,6 +738,7 @@
           if (isSwiping) {
             const threshold = btn.offsetWidth * 0.5;
             if (swipeDistance > threshold) {
+              li.style.setProperty("--swipe-x", "100%");
               btn.style.transition = "transform 0.15s ease-out";
               btn.style.transform = "translateX(100%)";
               if (swipeRemove) {
@@ -690,6 +749,7 @@
                 setTimeout(() => removeSingleOrder(item.id, btn), 150);
               }
             } else {
+              li.style.setProperty("--swipe-x", "0px");
               btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
               btn.style.transform = "translateX(0)";
             }
@@ -701,6 +761,7 @@
         btn.addEventListener("pointercancel", () => {
           btn.style.transition = "transform 0.2s ease";
           btn.style.transform = "translateX(0)";
+          li.style.setProperty("--swipe-x", "0px");
           isDragging = false; isSwiping = false; state.activeGesture = false;
         });
       }
@@ -830,6 +891,8 @@
       btn.classList.remove("swiped");
       btn.style.transform = "";
     });
+    // Гасим сдвиг подложки, если вкладку переключили во время свайпа.
+    document.querySelectorAll(".track-wrapper").forEach((li) => li.style.removeProperty("--swipe-x"));
   }
 
   /* ---------- Подсветка активного ---------- */
@@ -861,20 +924,17 @@
     $("btn-play-pause").addEventListener("click", () => player.control("toggle"));
     $("btn-next").addEventListener("click", () => player.control("next"));
     $("btn-prev").addEventListener("click", () => player.control("prev"));
-  }
 
-  function initVolume() {
-    const slider = $("volume-slider");
-    slider.value = String(SAFE_DEFAULT_VOLUME);
-    $("volume-val").textContent = `${SAFE_DEFAULT_VOLUME}%`;
-    slider.addEventListener("input", () => {
-      const value = Number(slider.value);
-      $("volume-val").textContent = `${value}%`;
-      clearTimeout(state.volumeTimer);
-      state.volumeTimer = setTimeout(() => {
-        state.volumeTimer = null;
-        player.setVolume(value);
-      }, VOLUME_DEBOUNCE_MS);
+    // Режимы плейлиста Библиотеки (видны только для source "playlist").
+    const shuffleBtn = $("btn-shuffle");
+    if (shuffleBtn) shuffleBtn.addEventListener("click", () => {
+      if (window.RadioLibraryPlayer) window.RadioLibraryPlayer.toggleShuffle();
+      updatePlaylistModes();
+    });
+    const repeatBtn = $("btn-repeat");
+    if (repeatBtn) repeatBtn.addEventListener("click", () => {
+      if (window.RadioLibraryPlayer) window.RadioLibraryPlayer.cycleRepeat();
+      updatePlaylistModes();
     });
   }
 
@@ -918,6 +978,55 @@
     return `${m}:${String(rest).padStart(2, "0")}`;
   }
 
+  /* ---------- Прогресс/перемотка трека ---------- */
+
+  // Обновить ползунок и подписи времени из текущего <audio>. force=true —
+  // принудительно двигать ползунок (когда не идёт перетаскивание).
+  function syncProgress(force) {
+    const audio = player._audio;
+    const slider = $("progress-slider");
+    const cur = $("progress-current");
+    const tot = $("progress-total");
+    if (!audio || !slider) return;
+    const dur = audio.duration;
+    if (!isFinite(dur) || dur <= 0) {
+      if (cur) cur.textContent = "0:00";
+      return;
+    }
+    if (force && !state.seeking) {
+      slider.value = String(Math.round((audio.currentTime / dur) * 1000));
+    }
+    if (cur) cur.textContent = formatDuration(audio.currentTime) || "0:00";
+    if (tot) tot.textContent = formatDuration(dur) || "0:00";
+  }
+
+  // Перемотка: во время перетаскивания только показываем время; применяем
+  // позицию к <audio> на "change" (Range-запросы сервер уже поддерживает).
+  function initProgress() {
+    const slider = $("progress-slider");
+    if (!slider) return;
+    slider.addEventListener("input", () => {
+      if (slider.disabled) return;
+      state.seeking = true;
+      const audio = player._audio;
+      const dur = audio && audio.duration;
+      const cur = $("progress-current");
+      if (isFinite(dur) && dur > 0 && cur) {
+        cur.textContent = formatDuration((Number(slider.value) / 1000) * dur) || "0:00";
+      }
+    });
+    slider.addEventListener("change", () => {
+      if (slider.disabled) return;
+      const audio = player._audio;
+      const dur = audio && audio.duration;
+      if (isFinite(dur) && dur > 0) {
+        audio.currentTime = (Number(slider.value) / 1000) * dur;
+      }
+      state.seeking = false;
+      syncProgress(true);
+    });
+  }
+
   /* ---------- Запуск ---------- */
 
   function init() {
@@ -925,7 +1034,7 @@
     bindMediaSessionHandlers();
     initTabs();
     initControls();
-    initVolume();
+    initProgress();
     initOrderForm();
     loadRadio();
     pollNow();
@@ -952,6 +1061,7 @@
     renderTracks,
     highlight: highlightPlaying,
     getNow: () => state.now,
+    updateModes: updatePlaylistModes,
   };
 
   if (document.readyState === "loading") {

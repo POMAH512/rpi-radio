@@ -23,7 +23,33 @@
   const state = {
     items: [],
     signature: "",
+    shuffle: false,
+    repeat: "off",   // "off" | "all" | "one"
+    order: [],       // порядок воспроизведения: индексы в state.items
   };
+
+  // Настройки режимов — на устройство (localStorage), с защитой от ошибок.
+  const LS_SHUFFLE = "radio_playlist_shuffle";
+  const LS_REPEAT = "radio_playlist_repeat";
+
+  function loadPrefs() {
+    try {
+      state.shuffle = localStorage.getItem(LS_SHUFFLE) === "1";
+      const r = localStorage.getItem(LS_REPEAT);
+      state.repeat = (r === "all" || r === "one") ? r : "off";
+    } catch (_e) {
+      state.shuffle = false;
+      state.repeat = "off";
+    }
+  }
+
+  function saveShuffle() {
+    try { localStorage.setItem(LS_SHUFFLE, state.shuffle ? "1" : "0"); } catch (_e) {}
+  }
+
+  function saveRepeat() {
+    try { localStorage.setItem(LS_REPEAT, state.repeat); } catch (_e) {}
+  }
 
   function bridge() { return window.RadioBrowser; }
 
@@ -72,6 +98,7 @@
       btn.classList.remove("swiped");
       btn.style.transform = "";
     });
+    document.querySelectorAll("#library-list .track-wrapper").forEach((li) => li.style.removeProperty("--swipe-x"));
   }
 
   /* ---------- Отрисовка ---------- */
@@ -82,12 +109,18 @@
     if (!b || !list) return;
 
     if (!state.items.length) {
+      state.order = [];
       setVisible("library-empty", true);
       setVisible("library-list-container", false);
       return;
     }
     setVisible("library-empty", false);
     setVisible("library-list-container", true);
+
+    // Содержимое изменилось — пересобираем порядок, сохраняя текущий трек
+    // (при включённом перемешивании).
+    buildOrder();
+    if (state.shuffle) moveCurrentToFront(currentIndex());
 
     b.renderTracks(list, state.items, "playlist", {
       onPlay: (index) => playIndex(index),
@@ -99,6 +132,50 @@
 
   function indexOf(id) {
     return state.items.findIndex((it) => it.id === id);
+  }
+
+  /* ---------- Порядок воспроизведения (перемешивание) ---------- */
+
+  // Естественный порядок [0..n-1] либо перестановка (Fisher–Yates).
+  function buildOrder() {
+    const n = state.items.length;
+    const arr = [];
+    for (let i = 0; i < n; i++) arr.push(i);
+    if (state.shuffle) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+    }
+    state.order = arr;
+  }
+
+  // Ставим текущий трек в начало порядка, чтобы после включения перемешивания
+  // воспроизведение не «прыгнуло» на другой трек.
+  function moveCurrentToFront(itemIndex) {
+    if (itemIndex < 0) return;
+    const pos = state.order.indexOf(itemIndex);
+    if (pos > 0) {
+      state.order.splice(pos, 1);
+      state.order.unshift(itemIndex);
+    }
+  }
+
+  // Новый случайный порядок при зацикливании; только что закончившийся трек
+  // не ставим первым, чтобы не повторять его сразу.
+  function reshuffleAvoiding(excludeItemIndex) {
+    const n = state.items.length;
+    const arr = [];
+    for (let i = 0; i < n; i++) arr.push(i);
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    if (excludeItemIndex >= 0 && arr.length > 1 && arr[0] === excludeItemIndex) {
+      const swap = 1 + Math.floor(Math.random() * (arr.length - 1));
+      [arr[0], arr[swap]] = [arr[swap], arr[0]];
+    }
+    state.order = arr;
   }
 
   function playIndex(index) {
@@ -116,22 +193,90 @@
     return indexOf(b.getNow().track_id);
   }
 
-  function next() {
-    if (!state.items.length) return;
-    const i = currentIndex();
-    playIndex(i < 0 ? 0 : i + 1);
+  // auto=true — трек закончился сам (onEnded); auto=false — нажата «вперёд».
+  function next(auto) {
+    const b = bridge();
+    if (!b || !state.items.length) return;
+    if (!state.order.length) buildOrder();
+
+    const cur = currentIndex();
+    const pos = state.order.indexOf(cur);
+
+    // Повтор одного: на естественном окончании играем тот же трек.
+    if (auto && state.repeat === "one" && cur >= 0) {
+      playIndex(cur);
+      return;
+    }
+
+    if (pos < 0) {                 // не знаем текущий — начинаем с начала порядка
+      playIndex(state.order[0]);
+      return;
+    }
+    if (pos < state.order.length - 1) {
+      playIndex(state.order[pos + 1]);
+      return;
+    }
+
+    // Дошли до конца порядка.
+    if (state.shuffle) {           // перемешивание зациклено — новый порядок
+      reshuffleAvoiding(cur);
+      playIndex(state.order[0]);
+      return;
+    }
+    if (state.repeat === "all") {  // повтор всех — в начало
+      playIndex(state.order[0]);
+      return;
+    }
+    // repeat === "off" и перемешивание выключено → конец плейлиста без повтора.
+    // Включаем заглушку (Европа Плюс) вместо тишины; если она не настроена —
+    // оставляем прежнее поведение (трек просто заканчивается).
+    if (state.repeat === "off" && b.player && typeof b.player.playFallback === "function" && b.player.playFallback()) return;
   }
 
+  // «Назад»: на шаг назад по порядку, с начала — к последнему (список зациклен,
+  // как и раньше).
   function prev() {
     if (!state.items.length) return;
-    const i = currentIndex();
-    playIndex(i < 0 ? state.items.length - 1 : i - 1);
+    if (!state.order.length) buildOrder();
+    const cur = currentIndex();
+    const pos = state.order.indexOf(cur);
+    if (pos < 0) {
+      playIndex(state.order[state.order.length - 1]);
+      return;
+    }
+    const newPos = pos <= 0 ? state.order.length - 1 : pos - 1;
+    playIndex(state.order[newPos]);
   }
 
-  // Естественное окончание трека → следующий по кругу (список зациклен).
+  // Естественное окончание трека.
   function onEnded() {
-    next();
+    next(true);
   }
+
+  /* ---------- Режимы (перемешать / повтор) ---------- */
+
+  function toggleShuffle() {
+    state.shuffle = !state.shuffle;
+    saveShuffle();
+    buildOrder();
+    if (state.shuffle) moveCurrentToFront(currentIndex());
+    notifyModes();
+  }
+
+  function cycleRepeat() {
+    state.repeat = state.repeat === "off" ? "all" : (state.repeat === "all" ? "one" : "off");
+    saveRepeat();
+    notifyModes();
+  }
+
+  // Обновить вид кнопок режимов в общем плеере (если мост доступен).
+  function notifyModes() {
+    const b = bridge();
+    if (b && typeof b.updateModes === "function") b.updateModes();
+  }
+
+  function shuffleOn() { return state.shuffle; }
+  function repeatMode() { return state.repeat; }
 
   /* ---------- Убрать строку из плейлиста (JSON-only) ---------- */
 
@@ -169,8 +314,9 @@
   }
 
   /* ---------- Поле заказа в Библиотеке ----------
-     Визуально как в «Моём плейлисте», но НИЧЕГО не отправляет: показываем
-     «ок» ~1 секунду, затем очищаем поле. Текст никуда не уходит. */
+     Отправляет запрос в локальный обработчик (POST /api/browser/playlist/order):
+     сгенерированный плейлист становится ЛИЧНЫМ списком пользователя (sid
+     подставляется общим apiPost). Файлы на диске не трогаются. */
   function initLibraryOrderForm() {
     const form = $("library-order-form");
     if (!form) return;
@@ -179,20 +325,40 @@
       const input = $("library-order-input");
       const submit = $("library-order-submit");
       const text = $("library-submit-text");
+      const spinner = $("library-submit-spinner");
       if (!input || !submit || !text) return;
       const query = input.value.trim();
       if (!query) return;
+      const b = bridge();
+      if (!b) return;
+
       submit.disabled = true;
-      text.textContent = "ок";
-      setTimeout(() => {
-        input.value = "";
-        text.textContent = "Заказать";
-        submit.disabled = false;
-        const b = bridge();
-        if (b) b.toast("ок", "success");
-      }, 1000);
+      if (spinner) spinner.classList.remove("hidden");
+      text.classList.add("hidden");
+
+      Promise.resolve()
+        .then(() => b.apiPost("/api/browser/playlist/order", { query }))
+        .then((data) => {
+          const items = decorated(data.items);
+          state.items = items;
+          state.signature = items.map((it) => it.id).join("|");
+          render();
+          input.value = "";
+          b.toast(data.message || "Готово", data.accepted === false ? "info" : "success");
+        })
+        .catch(() => {
+          b.toast("Не удалось отправить запрос", "error");
+        })
+        .finally(() => {
+          submit.disabled = false;
+          if (spinner) spinner.classList.add("hidden");
+          text.classList.remove("hidden");
+          text.textContent = "Заказать";
+        });
     });
   }
+
+  loadPrefs();
 
   window.RadioLibraryPlayer = {
     refresh,
@@ -201,6 +367,10 @@
     prev,
     onEnded,
     remove,
+    toggleShuffle,
+    cycleRepeat,
+    shuffleOn,
+    repeatMode,
     count: () => state.items.length,
   };
 

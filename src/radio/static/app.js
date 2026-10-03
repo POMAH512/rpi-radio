@@ -317,6 +317,7 @@
           toastShown = false;
           state.activeGesture = true;
           
+          li.style.setProperty("--swipe-x", "0px");
           btn.setPointerCapture(e.pointerId);
 
           if (isLibrary && !state.library.selectMode) {
@@ -356,6 +357,7 @@
                 toast("Нельзя: это буфер для подкачки", "info");
                 toastShown = true;
               }
+              li.style.setProperty("--swipe-x", "0px");
               isDragging = false;
               isSwiping = false;
               btn.style.transition = "transform 0.2s ease";
@@ -371,9 +373,11 @@
               if (dx > threshold) {
                 translateVal = threshold + (dx - threshold) * 0.35;
               }
+              li.style.setProperty("--swipe-x", `${translateVal}px`);
               btn.style.transition = "none";
               btn.style.transform = `translateX(${translateVal}px)`;
             } else {
+              li.style.setProperty("--swipe-x", "0px");
               btn.style.transition = "none";
               btn.style.transform = "translateX(0)";
             }
@@ -402,6 +406,7 @@
           if (isSwiping) {
             const threshold = btn.offsetWidth * 0.5;
             if (swipeDistance > threshold) {
+              li.style.setProperty("--swipe-x", "100%");
               btn.style.transition = "transform 0.15s ease-out";
               btn.style.transform = "translateX(100%)";
 
@@ -415,6 +420,7 @@
                 }, 150);
               }
             } else {
+              li.style.setProperty("--swipe-x", "0px");
               btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
               btn.style.transform = "translateX(0)";
             }
@@ -433,6 +439,7 @@
           btn.classList.remove("holding");
           btn.style.transition = "transform 0.2s ease";
           btn.style.transform = "translateX(0)";
+          li.style.setProperty("--swipe-x", "0px");
           isDragging = false;
           isSwiping = false;
           state.activeGesture = false;
@@ -703,6 +710,8 @@
       btn.classList.remove("swiped");
       btn.style.transform = "";
     });
+    // Гасим сдвиг подложки, если вкладку переключили во время свайпа.
+    document.querySelectorAll(".track-wrapper").forEach((li) => li.style.removeProperty("--swipe-x"));
   }
 
   function initLibraryToolbar() {

@@ -6,25 +6,21 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import threading
 from urllib.parse import quote
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
 from .. import library_util
+from .. import playlist_handler
 from .. import stations as stations_mod, titles
 from ..server_client import MusicServer
+from . import playlists
 from . import state
 from .config import session_server_cfg
 
 logger = logging.getLogger(__name__)
-
-#: Сериализует read-modify-write JSON-плейлиста (две параллельные «свайп-удалялки»
-#: не должны потерять одну из правок). Модульный — один на процесс/весь app.
-_PLAYLIST_LOCK = threading.Lock()
 
 #: Шаблоны/статика берём из общего пакета radio/ (browser.html, app.css, browser.js).
 _RADIO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -103,58 +99,12 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                     )
         return item
 
-    def _load_playlist() -> dict:
-        """Прочитать JSON-плейлист; при любой ошибке — пустой ответ (без краха)."""
-        empty = {"version": 1, "count": 0, "items": []}
-        try:
-            with open(bcfg.playlist_path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
-            return empty
-        if not isinstance(raw, dict):
-            return empty
-        tracks = raw.get("tracks")
-        if not isinstance(tracks, list):
-            return empty
-        items = [_playlist_item(t) for t in tracks if isinstance(t, dict)]
-        version = raw.get("version")
-        if not isinstance(version, int):
-            version = 1
+    # --- library playlist: у каждого sid свой JSON (см. browser.playlists) ---
+    def _load_playlist(sid: str) -> dict:
+        """Плейлист сессии ``sid``; при любой ошибке — пустой ответ (без краха)."""
+        version, tracks = playlists.load(cfg.paths.data, bcfg.playlist_path, sid)
+        items = [_playlist_item(t) for t in tracks]
         return {"version": version, "count": len(items), "items": items}
-
-    def _remove_playlist_items(remove_ids: set[str]) -> None:
-        """Удалить из сырого JSON треки с ``id`` из ``remove_ids`` (атомарно).
-
-        Сохраняем исходную структуру (``version``/``name``/…), фильтруем только
-        ``tracks``. При любой ошибке чтения/записи — тихо выходим (роут не 500).
-        """
-        if not remove_ids:
-            return
-        try:
-            with open(bcfg.playlist_path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
-            return
-        if not isinstance(raw, dict) or not isinstance(raw.get("tracks"), list):
-            return
-        kept = [
-            t for t in raw["tracks"]
-            if not (isinstance(t, dict) and str(t.get("id")) in remove_ids)
-        ]
-        if len(kept) == len(raw["tracks"]):
-            return  # ничего не совпало — файл не трогаем
-        raw["tracks"] = kept
-        tmp = bcfg.playlist_path + ".tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(raw, fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, bcfg.playlist_path)
-        except OSError as exc:
-            logger.warning("playlist remove write: %s", exc)
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
 
     def _server(sid: str = "public"):
         scfg = session_server_cfg(server_cfg, bcfg, sid)
@@ -172,6 +122,10 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         sid = state.safe_sid(request.headers.get("X-Client-Id", ""))
         state.touch(cfg, sid)
         return sid
+
+    def _sid_ro() -> str:
+        """Санитизированный ``sid`` без отметки активности (для read-only роутов)."""
+        return state.safe_sid(request.headers.get("X-Client-Id", ""))
 
     def _fallback_view(name):
         st = stations_mod.by_id(name) if name else None
@@ -210,26 +164,57 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                 return send_file(cover, conditional=True)
         abort(404)
 
-    # --- плейлист библиотеки (изолированный read-only API) ----------------
+    # --- плейлист библиотеки: у каждого sid свой JSON ---------------------
     @app.get("/api/browser/playlist")
     def api_playlist():
-        """Отдать готовый JSON-плейлист с ``url``/``cover_url`` (без состояния)."""
-        return jsonify(_load_playlist())
+        """Плейлист текущего sid (read-only; файлов не создаёт)."""
+        return jsonify(_load_playlist(_sid_ro()))
 
     @app.post("/api/browser/playlist/remove")
     def api_playlist_remove():
-        """Убрать треки из JSON-плейлиста по ``id`` и вернуть остаток.
+        """Убрать треки из плейлиста ТЕКУЩЕГО sid по ``id`` и вернуть остаток.
 
-        Изолирован от волны/очереди/сессии: никаких ``_sid``/state. При
+        Правится только JSON владельца; физические файлы не трогаются. При
         отсутствии/битом файле — пустой ответ (HTTP 200, без 500).
         """
         data = request.get_json(silent=True) or request.form.to_dict()
         raw = data.get("items")
         remove_ids = {str(x) for x in raw} if isinstance(raw, list) else set()
-        with _PLAYLIST_LOCK:
-            _remove_playlist_items(remove_ids)
-            payload = _load_playlist()
-        return jsonify({"ok": True, "count": payload["count"], "items": payload["items"]})
+        sid = _sid_ro()
+        remaining = playlists.remove(cfg.paths.data, bcfg.playlist_path, sid, remove_ids)
+        items = [_playlist_item(t) for t in remaining]
+        return jsonify({"ok": True, "count": len(items), "items": items})
+
+    @app.post("/api/browser/playlist/order")
+    def api_playlist_order():
+        """Запрос в обработчик: сгенерированный плейлист становится личным.
+
+        Тело ``{"query": "<текст>"}``. Заменяет плейлист ТЕКУЩЕГО sid.
+        """
+        data = request.get_json(silent=True) or request.form.to_dict()
+        query = str(data.get("query", "")).strip()
+        if not query:
+            return jsonify({"ok": False, "error": "Пустой запрос"}), 400
+        sid = _sid_ro()
+        result = playlist_handler.handle(
+            query,
+            library=cfg.paths.library,
+            archive=bcfg.archive_dir,
+            count=bcfg.default_playlist_size,
+            sid=sid,
+            handler=bcfg.playlist_handler,
+        )
+        tracks = playlists.replace_tracks(
+            cfg.paths.data, bcfg.playlist_path, sid, result["tracks"]
+        )
+        items = [_playlist_item(t) for t in tracks]
+        return jsonify({
+            "ok": True,
+            "accepted": result["accepted"],
+            "message": result["message"],
+            "count": len(items),
+            "items": items,
+        })
 
     @app.get("/api/browser/track/<source>/<path:rel>")
     def api_track(source: str, rel: str):
@@ -262,7 +247,10 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     # --- чтение -----------------------------------------------------------
     @app.get("/api/browser/radio")
     def api_radio():
-        return jsonify({"genres": _radio_payload()})
+        # Заодно отдаём заглушку (fallback), чтобы клиент мог включить её по
+        # окончании плейлиста Библиотеки, не полагаясь на состояние очереди.
+        fallback = _fallback_view(bcfg.fallback_station) if bcfg.fallback_enabled else None
+        return jsonify({"genres": _radio_payload(), "fallback": fallback})
 
     @app.get("/api/browser/library")
     def api_library():

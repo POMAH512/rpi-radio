@@ -104,3 +104,10 @@ browser:
   multiuser: false
   channels_root: /home/Roman/youtubot/downloads/web
   session_ttl_seconds: 604800   # 7 дней без активности -> сессию можно чистить
+  # --- Персональные плейлисты Библиотеки (вкладка «Библиотека») ---
+  # У каждого устройства свой JSON: public -> data/library_playlist.json,
+  # остальные -> data/library_playlists/<sid>.json. Физические файлы общие.
+  playlist_path: /home/pi/radio/data/library_playlist.json  # легаси-плейлист "public"
+  archive_dir: /media/pi/1TB/Music   # SSD-архив (source="disk")
+  playlist_handler: reco        # обработчик запросов: "reco" (движок на Pi) или "stub"
+  default_playlist_size: 10     # сколько треков отдаёт обработчик на запрос

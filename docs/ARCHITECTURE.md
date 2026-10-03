@@ -56,8 +56,9 @@ src/radio/
 | Автопродление | `autoplay.py` (на сервере 0 файлов → сид) | самопродление в браузерном фетчере |
 | Погода/праздники/TTS/расписание | да | нет |
 
-Общие: папка `library/` (файлы качает любой канал; удаление доступно обоим) и SSH‑доступ
-(`music_server.*`). Файлы 8081 логики (`service.py`, `webapp.py`, `queue_ops.py`, `autoplay.py`,
+Общие: папка `library/` (файлы качает любой канал; удаление физического файла доступно обоим) и
+SSH‑доступ (`music_server.*`). **Плейлисты Библиотеки на 8082 — персональные** (см. ниже).
+Файлы 8081 логики (`service.py`, `webapp.py`, `queue_ops.py`, `autoplay.py`,
 `wavestate.py`, `stations.py`, `config.py`) каналом 8082 не импортируются.
 
 ## Процессы и потоки
@@ -132,6 +133,23 @@ src/radio/
 - Требует серверного патча `pi.py` (авто‑обнаружение `channels_root/*`) — см.
   [SERVER_CONTRACT.md](SERVER_CONTRACT.md).
 
+## Персональные плейлисты Библиотеки (8082)
+
+Вкладка «Библиотека» играет JSON-плейлист ВЛАДЕЛЬЦА (`sid`), а не общий список:
+
+- Пути (`browser/playlists.py`): `public` → легаси `data/library_playlist.json`; остальные →
+  `data/library_playlists/<sid>.json`. Структура `{version, name, updated_at, tracks:[…]}`;
+  чтение/запись — атомарно (`.tmp`+`os.replace`) под локом. `GET` файлов не создаёт.
+- **Физические файлы общие** (`library/` + SSD `browser.archive_dir`); удаление строки из
+  плейлиста правит только JSON владельца и файлы не трогает.
+- **Обработчик запросов** (`playlist_handler.py`): `handle(query, *, library, archive, count, sid,
+  handler, rng)` → `{accepted, message, tracks}`. Заглушка `"stub"` (`browser.playlist_handler`):
+  «Запрос принят» + `default_playlist_size` (5) случайных треков РПи (детерминированно по
+  `sid`+`query`). Будущая генерация «под настроение» — новый handler за тем же интерфейсом.
+- `POST /api/browser/playlist/order {query}` прогоняет обработчик и **заменяет** личный плейлист.
+- `library_util.audio_files_in(root)` / `make_entry(source, root, name)` — общий перебор/формат
+  пункта (использует обработчик).
+
 ## Названия (`titles`)
 
 - `normalize_title` — ключ сопоставления, **идентичен на обеих сторонах** (Pi и сервер): lower →
@@ -162,9 +180,11 @@ src/radio/
 
 **8082** `browser/webapp.py`: `GET /`, `GET /api/browser/radio|queue|library|stream/<file>|cover/<file>`,
 `GET /api/browser/playlist|track/<source>/<file>|trackcover/<source>/<file>` (API плеера
-библиотеки, без состояния/очереди),
-`POST /api/browser/playlist/remove` (правит только JSON-плейлист),
-`POST /api/browser/play|advance|remove|order`. Stateful‑запросы читают `X-Client-Id`.
+библиотеки; `track`/`trackcover` — без состояния),
+`POST /api/browser/playlist/remove` (правит JSON-плейлист владельца),
+`POST /api/browser/playlist/order {query}` (обработчик → заменяет личный плейлист),
+`POST /api/browser/play|advance|remove|order`. Плейлисты и stateful‑запросы читают
+`X-Client-Id` (для `playlist*` без заголовка → `public`).
 `/api/browser/queue` = `{items, pending, fallback}`.
 
 ## Где что менять

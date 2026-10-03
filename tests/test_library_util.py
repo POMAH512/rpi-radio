@@ -28,6 +28,34 @@ def test_library_files_missing_dir(tmp_path):
     assert lu.library_ogg_names(str(tmp_path / "nope")) == []
 
 
+def test_audio_files_in_any_root(tmp_path):
+    for name in ("b.ogg", "a.ogg", "c.mp3", "d.jpg"):
+        (tmp_path / name).write_bytes(b"x")
+    assert lu.audio_files_in(str(tmp_path)) == ["a.ogg", "b.ogg", "c.mp3"]
+    assert lu.audio_files_in(str(tmp_path / "nope")) == []
+
+
+def test_make_entry_shape_and_cover(tmp_path):
+    (tmp_path / "Artist - Song.ogg").write_bytes(b"x")
+    (tmp_path / "Artist - Song.jpg").write_bytes(b"y")
+    (tmp_path / "Plain.ogg").write_bytes(b"x")
+
+    entry = lu.make_entry("internal", str(tmp_path), "Artist - Song.ogg")
+    assert entry == {
+        "id": "internal:Artist - Song.ogg",
+        "source": "internal",
+        "file": "Artist - Song.ogg",
+        "title": "Artist - Song",
+        "artist": "Artist",
+        "cover": True,
+        "duration": None,
+    }
+
+    plain = lu.make_entry("disk", str(tmp_path), "Plain.ogg")
+    assert plain["id"] == "disk:Plain.ogg"
+    assert plain["artist"] == "" and plain["cover"] is False
+
+
 def test_library_path_safety(tmp_path):
     (tmp_path / "a.ogg").write_bytes(b"x")
     assert lu.library_path(str(tmp_path), "a.ogg") == str(tmp_path / "a.ogg")

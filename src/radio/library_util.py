@@ -35,14 +35,43 @@ def basename_no_ext(path: str) -> str:
     return name
 
 
-def library_files(library: str) -> list[str]:
-    """Отсортированные имена аудио-файлов библиотеки (только существующие)."""
-    if not os.path.isdir(library):
+def audio_files_in(root: str) -> list[str]:
+    """Отсортированные имена аудио-файлов в каталоге ``root`` (только файлы).
+
+    Обобщение :func:`library_files` на любой корень (внутренняя библиотека или
+    архив на SSD) — используется обработчиком плейлистов и генератором.
+    """
+    if not os.path.isdir(root):
         return []
     return [
-        n for n in sorted(os.listdir(library))
-        if n.lower().endswith(AUDIO_EXTS) and os.path.isfile(os.path.join(library, n))
+        n for n in sorted(os.listdir(root))
+        if n.lower().endswith(AUDIO_EXTS) and os.path.isfile(os.path.join(root, n))
     ]
+
+
+def library_files(library: str) -> list[str]:
+    """Отсортированные имена аудио-файлов библиотеки (только существующие)."""
+    return audio_files_in(library)
+
+
+def make_entry(source: str, root: str, name: str) -> dict:
+    """Пункт плейлиста для аудио ``name`` из корня ``root`` источника ``source``.
+
+    Формат совпадает с ``library_playlist.json`` (генератор
+    ``tools/build_library_playlist.py``): ``id`` = ``<source>:<file>``,
+    ``cover`` — есть ли парная ``.jpg``. ``duration`` пока неизвестна (``None``).
+    """
+    base = basename_no_ext(name)
+    artist = base.split(" - ", 1)[0] if " - " in base else ""
+    return {
+        "id": f"{source}:{name}",
+        "source": source,
+        "file": name,
+        "title": base,
+        "artist": artist,
+        "cover": os.path.isfile(cover_path_for(os.path.join(root, name))),
+        "duration": None,
+    }
 
 
 def library_ogg_names(library: str) -> list[str]:

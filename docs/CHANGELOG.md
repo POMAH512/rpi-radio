@@ -155,7 +155,56 @@
 - Проверено на живом Pi: плейлист `count=50`, disk/internal 200 + 206 (Range), обложка
   200 `image/jpeg`, траверс/неизвестный источник → 404, LAN 200, туннель 401 (доступен).
 
+## Персональные плейлисты Библиотеки (8082) + обработчик запросов
+- **Плейлист Библиотеки стал персональным** (был один общий `library_playlist.json`). Новое
+  хранилище `browser/playlists.py`: у `public` — легаси `data/library_playlist.json`, у каждого
+  `sid` — `data/library_playlists/<sid>.json` (атомарно `.tmp`+`os.replace`, общий лок).
+  `GET /api/browser/playlist` и `POST /api/browser/playlist/remove` теперь читают/правят ТОЛЬКО
+  JSON владельца; физические файлы (`library/` + SSD) и чужие плейлисты не трогаются. GET —
+  read-only (файлов не создаёт, `sid` без отметки активности).
+- **Локальный обработчик запросов** `playlist_handler.py`: `handle(query, *, library, archive,
+  count, sid, handler, rng) -> {accepted, message, tracks}`. Заглушка `"stub"`
+  (`browser.playlist_handler`): «Запрос принят» + `default_playlist_size` (5) случайных треков
+  РПи (детерминированно по `sid`+`query`); будущая генерация «под настроение» подключается тем же
+  интерфейсом. Новый `POST /api/browser/playlist/order {query}` прогоняет обработчик и **заменяет**
+  личный плейлист.
+- **Фронт** (`static/library_player.js`): поле заказа во вкладке «Библиотека» теперь реально шлёт
+  `playlist/order` (спиннер, `toast` с сообщением обработчика, список обновляется); раньше было
+  no-op («ок» ~1 с).
+- `library_util`: общие `audio_files_in(root)` / `make_entry(source, root, name)` (перебор файлов
+  и формат пункта для обработчика). `tools/build_library_playlist.py` НЕ тронут — он работает с
+  удалённой ФС по SFTP, локальные хелперы ему не подходят.
+- Config `browser`: `playlist_handler: "stub"`, `default_playlist_size: 5` (пример — в
+  `config.example.yaml`).
+- Тесты: **347 passed** (новые `tests/test_playlist_handler.py` + сид-изоляция плейлистов в
+  `test_browser_app.py` + `audio_files_in`/`make_entry` в `test_library_util.py`).
+
+## Плеер Библиотеки: shuffle + repeat (8082)
+- В транспорт браузерного канала добавлены кнопки **перемешивания** (`#btn-shuffle`) и
+  **повтора** (`#btn-repeat`, режимы off → all → one с бейджем «1»). Видны ТОЛЬКО когда играет
+  персональный плейлист Библиотеки (`source === "playlist"`); для радио/«Моего плейлиста» скрыты.
+- Логика в `static/library_player.js`: порядок воспроизведения (`state.order`) —
+  естественный или Fisher–Yates; `next/prev/onEnded` идут по нему. Поведение: repeat off +
+  конец списка → остановка (без зацикливания); repeat all → в начало; repeat one → повтор
+  текущего на естественном окончании; shuffle → случайный порядок без повторов до конца, при
+  зацикливании — пересборка (без мгновенного повтора только что игравшего). Включение shuffle
+  на ходу сохраняет текущий трек. Настройки — на устройство (`localStorage`:
+  `radio_playlist_shuffle`, `radio_playlist_repeat`). Кнопки транспорта и MediaSession
+  «вперёд/назад» ходят через тот же `RadioLibraryPlayer.next/prev`.
+- Файлы: `templates/browser.html`, `static/browser.js` (`updatePlaylistModes`), `static/app.css`,
+  `static/library_player.js`. **8081 не тронут**.
+
+## Конец плейлиста Библиотеки → заглушка «Европа Плюс» (8082)
+- Когда персональный плейлист Библиотеки доиграл последний трек при repeat off и shuffle off,
+  клиент включает fallback-станцию (`browser.fallback_station`, по умолчанию `europa-plus`) вместо
+  тишины. При repeat all / shuffle — как раньше (зацикливание/пересборка), заглушка НЕ включается.
+- `GET /api/browser/radio` теперь отдаёт `fallback` (`{id,name,url}` или `null` при
+  `fallback_enabled: false`); клиент (`browser.js`: `player.playFallback`, `_fallbackStation`)
+  берёт станцию оттуда, не хардкодя id. Флаг `_fallbackActive` не даёт опросу очереди
+  перехватить/перезапустить воспроизведение. Файлы: `browser/webapp.py`, `static/browser.js`,
+  `static/library_player.js`; тест `test_radio_payload_has_url` дополнен проверкой fallback.
+
 ## Известные вехи качества
-- Тесты: 256 → 273 → 308 → 312 → 315 → 317 → 318 → 319 → 321 → 329 → **334 passed** (актуально).
+- Тесты: 256 → 273 → 308 → 312 → 315 → 317 → 318 → 319 → 321 → 329 → 334 → **347 passed** (актуально).
 - Бэкапы `src/` на Pi — автоматические перед каждой заливкой (`deploy/bin/snapshot-src.sh`).
 - Перед каждым пушем — `secret_scan.ps1`.

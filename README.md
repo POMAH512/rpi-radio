@@ -17,7 +17,7 @@
 | URL | Что |
 |---|---|
 | `http://192.168.1.50:8081` | **Домашнее Радио** — мобильное веб-приложение (табы: Радио / Мой плейлист / Библиотека, плеер сверху) |
-| `http://192.168.1.50:8082` | **Радио в браузере** — тот же вид, но **звук играет в браузере**; своя очередь/волна/канал (независимо от 8081) |
+| `http://192.168.1.50:8082` | **Радио в браузере** — тот же вид, но **звук играет в браузере**; своя очередь/волна/канал (независимо от 8081). Вкладка «Библиотека» — **персональный плейлист**: у каждого устройства свой список, запрос собирает его локальный обработчик (сейчас заглушка: 5 случайных треков с Pi) |
 | `192.168.1.50:6600` | MPD (только `127.0.0.1`, наружу не публикуется) |
 
 > Порт `8080` свободен (myMPD удалён за ненадобностью — управление полностью своё).
@@ -96,8 +96,9 @@ cd D:\AI\rpi_audio\radio
 ```
 src/radio/   config, mpd, server_client, library_util, wave_store, wave_fetcher,
              music_fetcher, autoplay, queue_ops, wavestate, titles, weather,
-             holidays, schedule, tts, announcements, jingles, stations, webapp, service
-             browser/    # отдельный канал 8082 (config, state, fetcher, webapp, app)
+             holidays, schedule, tts, announcements, jingles, stations, webapp, service,
+             playlist_handler   # локальный обработчик запросов на плейлист Библиотеки
+             browser/    # отдельный канал 8082 (config, state, playlists, fetcher, webapp, app)
              templates/index.html, static/app.css, static/app.js   # UI 8081
              templates/browser.html, static/browser.js             # UI 8082
 deploy/      mpd.conf, schedule.txt, bin/*.sh, systemd/*, samba/*

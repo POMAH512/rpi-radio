@@ -10,9 +10,10 @@ from __future__ import annotations
 import logging
 import socket
 import time
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
-from .config import MPDConfig
+if TYPE_CHECKING:  # MPDConfig removed from radio.config (8081-only); kept for type checkers
+    from ..config import MPDConfig
 
 log = logging.getLogger(__name__)
 

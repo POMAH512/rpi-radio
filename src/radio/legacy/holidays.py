@@ -15,7 +15,7 @@ import calendar
 import re
 from datetime import date, datetime, timedelta
 
-from .config import Config
+from ..config import Config
 
 __all__ = [
     "get_holiday_text",

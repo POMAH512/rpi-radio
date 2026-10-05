@@ -14,11 +14,12 @@ from __future__ import annotations
 import logging
 import os
 
-from . import library_util, queue_ops, wavestate
-from .config import Config
+from . import queue_ops, wavestate
 from .mpd import MPDClient, MPDError
-from .server_client import MusicServer
-from .wave_fetcher import AUDIO_EXT, WaveFetcher
+from .. import library_util
+from ..config import Config
+from ..server_client import MusicServer
+from ..wave_fetcher import AUDIO_EXT, WaveFetcher
 
 log = logging.getLogger(__name__)
 

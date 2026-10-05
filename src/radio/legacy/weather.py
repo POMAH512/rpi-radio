@@ -15,7 +15,7 @@ from pathlib import Path
 
 import requests
 
-from .config import Config
+from ..config import Config
 
 log = logging.getLogger("radio.weather")
 

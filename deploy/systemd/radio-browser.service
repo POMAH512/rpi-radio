@@ -1,14 +1,12 @@
 [Unit]
 Description=Radio browser channel (HTTP player on port 8082, own queue/channel)
-After=pipewire.service wireplumber.service
-Wants=radio.service
 
 [Service]
 Type=simple
 WorkingDirectory=/home/pi/radio/src
 Environment=PYTHONPATH=/home/pi/radio/src
 Environment=PYTHONUNBUFFERED=1
-# config — общий /home/pi/radio/config.yaml (секция browser); ключи сервера берутся от music_server
+# config — общий /home/pi/radio/config.yaml (секция browser); SSH/ключ берутся из music_server
 ExecStart=/home/pi/radio/.venv/bin/python -m radio.browser.app
 Restart=on-failure
 RestartSec=5

@@ -23,10 +23,11 @@ import logging
 import os
 import time
 
-from . import queue_ops, stations as stations_mod, wavestate
-from .config import Config
+from . import queue_ops, wavestate
 from .mpd import MPDClient, MPDError
-from .server_client import MusicServer
+from .. import stations as stations_mod
+from ..config import Config
+from ..server_client import MusicServer
 
 log = logging.getLogger(__name__)
 

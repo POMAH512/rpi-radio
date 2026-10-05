@@ -23,8 +23,8 @@ import logging
 import os
 import threading
 
-from . import wave_store
-from .config import Config
+from .. import wave_store
+from ..config import Config
 
 log = logging.getLogger(__name__)
 

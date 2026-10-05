@@ -22,10 +22,10 @@ from datetime import datetime
 
 from . import announcements
 from .autoplay import Autoplay
-from .config import Config
 from .mpd import MPDClient, MPDError
 from .music_fetcher import MusicFetcher
 from .schedule import due_items, parse_schedule
+from ..config import Config
 
 log = logging.getLogger("radio.service")
 

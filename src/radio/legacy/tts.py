@@ -18,7 +18,7 @@ from pathlib import Path
 
 from gtts import gTTS
 
-from .config import Config
+from ..config import Config
 
 logger = logging.getLogger(__name__)
 

@@ -24,8 +24,8 @@ import threading
 from typing import Callable
 
 from . import holidays, tts, weather
-from .config import Config
 from .mpd import MPDClient
+from ..config import Config
 
 logger = logging.getLogger(__name__)
 

@@ -1,206 +1,327 @@
-# SPEC — контракты модулей радио
+# SPEC — контракты модулей браузерного канала радио (8082)
 
-Единый источник правды для реализации модулей `src/radio/*`. Модули делятся между
-исполнителями по файлам; трогать чужие файлы нельзя. Общие зависимости:
-`config.py` (dataclasses) и `mpd.py` (`MPDClient`).
+Единый источник правды по публичным интерфейсам живых модулей `src/radio/*`. Проект сейчас —
+**браузерный канал 8082**; старый канал 8081 (MPD/BT/расписание/погода/TTS/объявления) —
+законсервирован в `src/radio/legacy/` и здесь не описывается (см.
+[ARCHITECTURE.md](ARCHITECTURE.md) §«Архив 8081»).
 
 ## Общие правила
 - Python 3.11+, только stdlib + зависимости из `requirements.txt`.
-- Никаких хардкодов путей/секретов — всё через `Config`.
-- Все тексты для озвучки — на русском, с правильными склонениями.
-- Модули тестируемы офлайн: сетевые вызовы (requests/paramiko/gTTS) и MPD мокаются.
+- Никаких хардкодов путей/секретов — всё через `Config`/`BrowserConfig`.
+- Модули тестируемы офлайн: сетевые вызовы (paramiko/urllib) мокаются, реальный Pi/сервер не
+  нужен.
 - Публичные функции/классы — с type hints и кратким docstring.
-
----
-
-## weather.py
-
-Цель: собрать фразу прогноза для озвучки. Провайдеры по цепочке
-`weather.providers` (по умолчанию `[owm, wttr, metno]`), при сбое — следующий.
-
-Публичный API:
-```python
-def get_weather_text(cfg: Config, now: datetime | None = None) -> str
-def fetch_weather(cfg: Config) -> WeatherData          # низкий уровень, один провайдер за раз
-@dataclass
-class WeatherData:  # нормализованное представление
-    temp: float
-    feels_like: float
-    wind_speed: float        # м/с
-    weather_id: int | None   # код OWM (для остальных провайдеров — смаппить/None)
-    description: str         # русское описание ("небольшой дождь")
-    provider: str
-```
-
-Фразa (топоним НЕ озвучиваем):
-`Сейчас на улице {description}. Температура воздуха {t} {градус…}`
-+ если `round(t) != round(feels_like)`: `, ощущается как {fl} {градус…}`
-+ `. Ветер {v} {метр…} в секунду.`  (если `v < 1` → `Ветра почти нет.`)
-+ ` {рекомендация по одежде} {доп. по ветру} {доп. по осадкам}`
-
-Склонение «градус/градуса/градусов» и «метр/метра/метров» — стандартный русский модуль 10/20.
-
-### Температурные рекомендации (по `feels_like`, начинать с «Наденьте»)
-- `< -20`: «Очень холодно! Наденьте тёплое термобельё, тёплую зимнюю куртку с ветрозащитой, шапку, шарф, варежки и утеплённые непромокаемые ботинки.»
-- `-20..-10`: «Холодно. Наденьте зимнюю куртку, шапку, шарф, перчатки и тёплую непромокаемую обувь.»
-- `-10..0`: «Морозно. Наденьте тёплую куртку или пуховик, шапку, шарф и тёплую обувь.»
-- `0..10`: «Прохладно. Наденьте пальто или ветровку, шапку и лёгкий шарф; если ветрено — добавьте тёплый свитер.»
-- `10..20`: «Тепло. Наденьте джинсы, свитер или толстовку и лёгкую куртку.»
-- `20..30`: «Жарко. Наденьте футболку, шорты или лёгкие брюки и головной убор.»
-- `>= 30`: «Очень жарко! Наденьте лёгкую одежду и головной убор, не забудьте солнцезащитные очки; пейте больше воды.»
-Границы: `t < -20`, `-20 <= t < -10`, `-10 <= t < 0`, `0 <= t < 10`, `10 <= t < 20`, `20 <= t < 30`, `t >= 30`.
-
-### Дополнение по ветру (м/с)
-- `>= 10`: «Ветер сильный — наденьте куртку с ветрозащитой.»
-- `5..10`: «Ветер ощутимый — наденьте что-нибудь поплотнее.»
-
-### Дополнение по осадкам (коды OWM `weather.id`)
-- 200–232: «Гроза — возьмите дождевик и держитесь подальше от открытых мест.»
-- 300–321: «Морось — возьмите зонт, наденьте непромокаемую обувь и куртку.»
-- 500,501,520–531: «Идёт дождь — возьмите зонт, наденьте непромокаемую обувь и куртку.»
-- 502–504: «Сильный ливень — лучше переждать, возьмите дождевик.»
-- 511: «Ледяной дождь — скользко, наденьте нескользящую обувь.»
-- 600–622: «Идёт снег — наденьте тёплую непромокаемую обувь и куртку, не забудьте перчатки.»
-- 701,741: «Туман — наденьте светоотражающие элементы и будьте осторожны на дороге.»
-- 711,721,731,751,761,762: «В воздухе дымка или пыль — наденьте очки или маску.»
-- 771: «Шквалистый ветер — держитесь подальше от деревьев и конструкций.»
-- 781: «Смерч — укройтесь в капитальном здании!»
-(ВАЖНО: ветка снега 600–699 должна быть снаружи диапазона `200<=id<600` — это баг прототипа.)
-
-### Провайдеры
-- `owm`: `https://api.openweathermap.org/data/2.5/weather?lat=..&lon=..&units=metric&lang=ru&appid=KEY`.
-  Поля: `main.temp`, `main.feels_like`, `wind.speed` (м/с), `weather[0].id`, `weather[0].description`.
-- `wttr`: `https://wttr.in/{lat},{lon}?format=j1` (без ключа). Маппинг `weatherCode`→OWM id
-  (минимум: 113 ясно→800, 116/119/122 облачно→802/803, 176/263/266/293/296/299/302/305/308/311/314/353/356/359→500-е,
-  179/182/185/281/284/317/320/323/326/329/332/335/338/350/362/365/368/371/374/377→600-е, 200/386/389/392/395→200-е).
-  `tempC`, `FeelsLikeC`, `windspeedKmph` (÷3.6).
-- `metno`: `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=..&lon=..`
-  с `User-Agent` (обязательно!). `properties.timeseries[0]` — `air_temperature`,
-  `wind_speed` (м/с), `symbol_code` → description/id.
-- HTTP: `timeout=cfg.weather.timeout`, ретраев нет или 1–2 с backoff; при любой ошибке — следующий провайдер.
-- Кэш: `tts_cache`-подобный файл `data/weather_cache.json` (ttl `cfg.weather.cache_ttl`), ключ — округлённые координаты.
-- Мягкая деградация: если ВСЕ провайдеры упали — вернуть короткую фразу
-  «Не удалось узнать погоду.» и не бросать исключение.
-
----
-
-## holidays.py
-
-Публичный API:
-```python
-def get_holiday_text(cfg: Config, now: datetime | None = None) -> str
-```
-
-Логика даты: если `now.hour < 12` → цель «сегодня», иначе `now + 1 день` → «завтра».
-
-Файл `cfg.paths.holiday_file`. Форматы строк (после `strip`, `#` — комментарий):
-- фиксированные: `DD:MM Название` (день:месяц)
-- плавающие: `M:W:D Название`, где `W`: `0` = последняя неделя месяца, `1..5` = N-я;
-  `D`: 0=Пн .. 6=Вс.
-`cfg.paths.birthday_file`: `ФИО<TAB>DD.MM.YYYY` (пробелов/табов может быть несколько;
-имя — всё до последнего токена-даты).
-
-Православная Пасха: считать по православному (Юлианскому) алгоритму; от неё зависят
-Вербное воскресенье (−7), Вознесение (+39), Троица (+49), Дух Святой (+50).
-(Прототип ошибочно использовал западную формулу Гаусса.)
-
-Текст (переиспользовать формулировки прототипа, но исправить UnboundLocalError):
-- праздники и ДР: `{Сегодня|Завтра} праздник: {A, B}. Также {N лет/года/год отмечает Имя}[ и ...].`
-- только праздники: `{Сегодня|Завтра} праздник: {A, B}.`
-- только ДР: `{Сегодня|Завтра} {N лет… отмечает Имя}[ и ...].`
-- ничего: `{Сегодня|Завтра} праздников и дней рождения нет.`
-Склонение лет: 11–19 → «лет», иначе 1→«год», 2–4→«года», иначе «лет».
-
----
-
-## schedule.py
-
-Файл `cfg.paths.schedule_file` — пары строк (чёт=время `HH:MM`, нечёт=действие).
-Действие: абсолютный путь к файлу (озвучить) ЛИБО ключевое слово `weather` / `holyday`
-(в прототипе именно так: `holyday`). Пустые строки/комментарии пропускать.
-API:
-```python
-@dataclass
-class ScheduleItem:  time: datetime.time; action: str; kind: str   # "file"|"weather"|"holyday"
-def parse_schedule(path: str) -> list[ScheduleItem]
-def due_items(items, now: datetime, cooldown_seconds: float, last_run: dict[str, datetime]) -> list[ScheduleItem]
-```
-`due_items`: срабатывает, если `now` в ту же минуту, что и `time` (совпадение HH:MM), и с
-последнего запуска этого пункта прошло больше `cooldown_seconds` (защита от повтора в ту же минуту).
-
----
-
-## tts.py
-
-```python
-def synthesize(text: str, cfg: Config) -> str | None   # путь к mp3 в tts_cache, либо None
-```
-- Кэш по SHA-256 от `text` (+ lang) → файл `cfg.paths.tts_cache/<hash>.mp3`.
-- Синтез через `gTTS(text, lang=cfg.tts.lang, slow=cfg.tts.slow).save(path)`.
-- Ретраи `cfg.tts.retries` с backoff `cfg.tts.backoff` (экспонента).
-- При полном провале — вернуть `None` (мягкая деградация: вызывающий молчит), логировать.
-
----
-
-## jingles.py
-
-Сопоставление станции/громкости с файлами в `cfg.paths.sounds`.
-**Не подключён** к плееру: поток `jingles` убран, автоматической озвучки смены станции и
-громкости нет; модуль и файлы `sounds/*.mp3` оставлены на будущее.
-```python
-def station_jingle(station: str, cfg: Config) -> str | None   # по имени станции (регистр/пробелы — нормализуем)
-def volume_jingle(volume: int, cfg: Config) -> str | None     # ближайший файл 'Громкость-N .mp3'
-```
-Файлы громкостей: `Громкость-15/20/25/30/35/40/50/60/70/80/90/100 .mp3` (обрати внимание: пробел перед `.mp3`).
-`volume_jingle` — выбрать ближайший доступный (в пределах, иначе None).
-
----
-
-## announcements.py
-
-Озвучка поверх музыки: приглушить/пауза → проиграть файл плагином `cfg.announcements.player`
-(`pw-play`) → вернуть состояние.
-```python
-def announce(audio_path: str, cfg: Config, mpd: MPDClient) -> None
-```
-Поведение: запомнить `mpd.state()`; `mpd.pause(True)`; `subprocess.run([player, path])`;
-если играло — `mpd.pause(False)`. Исключения не пробрасывать наружу (логировать).
+- Плейлисты/stateful-запросы идентифицируют устройство заголовком `X-Client-Id` (`sid`); пусто →
+  `public` (легаси-канал).
 
 ---
 
 ## server_client.py
 
-SFTP к внешнему серверу (paramiko) по ключу `cfg.music_server.key`.
+SFTP к внешнему серверу (paramiko) по ключу `cfg.music_server.key`. Канал открывается
+**с таймаутом** (`transport.open_session(timeout=OP_TIMEOUT)` + `transport.set_keepalive(15)` +
+`chan.settimeout(OP_TIMEOUT)`), а не через `ssh.open_sftp()`: у paramiko SFTP-вызовы без таймаута
+на «полумёртвом» TCP ждут вечно.
+
 ```python
 class MusicServer:
     def __init__(self, cfg: Config)
-    def put_request(self) -> None                     # создать remote request.txt
-    def wait_playlist(self, timeout) -> str | None    # дождаться playlist.txt, вернуть содержимое
-    def list_files(self) -> list[str]                 # имена в remote_dir
-    def download(self, name: str, dest_dir: str) -> str   # скачать файл, вернуть локальный путь
-    def delete(self, name: str) -> None               # УДАЛИТЬ на сервере после забора
-    def __enter__/__exit__                            # контекстный менеджер
+    def connect(self) -> "MusicServer"
+    def close(self) -> None
+    def __enter__(self) -> "MusicServer"
+    def __exit__(self, exc_type, exc, tb) -> None
+    def ensure_dir(self) -> None                       # создать канал на сервере
+    def put_request(self, text: str) -> None           # request.txt; пустой текст → ValueError
+    def put_text(self, name: str, text: str) -> None
+    def read_text(self, name: str) -> str | None
+    def exists(self, name: str) -> bool
+    def wait_playlist(self, timeout: float | None = None) -> str | None
+    def list_files(self) -> list[str]
+    def download(self, name: str, dest_dir: str) -> str
+    def delete(self, name: str) -> None
 ```
-Таймауты на соединение/операции, аккуратное закрытие. Пароль (`password`) — только если
-ключа нет; в норме ключ.
+
+- `download` качает в `.<name>.part` и делает `os.replace` — атомарно (сбой/рестарт не оставит
+  битый `.ogg`, который иначе попал бы в `known.txt`).
+- Пароль (`password`) — только если ключа нет; в норме — ключ.
+- Адрес/логин/ключ — из `music_server.*` (`config.yaml`), в git не попадают.
 
 ---
 
-## music_fetcher.py
+## library_util.py
 
-Цикл наполнения «Моего плейлиста» (живой очереди MPD) и библиотеки.
+Общие файловые утилиты библиотеки (`library/` + SSD-архив `browser.archive_dir`); единая точка
+правды для имён, path-safe путей, обложек и cache-busting.
+
 ```python
-class MusicFetcher:
-    def __init__(self, cfg: Config, mpd: MPDClient)
-    def tick(self) -> None
-    def run_forever(self) -> None
+AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
+OGG_EXT = ".ogg"          # основное расширение заказов и сопоставления волны
+COVER_EXT = ".jpg"
+
+def is_audio(name: str) -> bool
+def basename_no_ext(path: str) -> str
+def audio_files_in(root: str) -> list[str]          # отсортированные имена аудио в каталоге
+def library_files(library: str) -> list[str]
+def make_entry(source: str, root: str, name: str) -> dict
+def library_ogg_names(library: str) -> list[str]    # базовые имена .ogg без расширения
+def resolve_in(root: str, rel, exts=AUDIO_EXTS) -> str | None   # path-traversal-safe
+def library_path(library: str, rel) -> str | None
+def cover_path_for(audio_path: str) -> str
+def cover_exists(library: str, audio_name: str) -> bool
+def cover_url(file: str, library: str, prefix: str) -> str | None
+def remove_cover(audio_path: str) -> None
+def asset_ver(static_folder: str, name: str) -> str   # ?v=<sha256[:12]> cache-busting
 ```
-`tick`: выкладывает `known.txt` (список треков Библиотеки — сервер не качает их повторно),
-затем добирает «Мой плейлист» до `autoplay.list_target` **в порядке манифеста волны**
-(`playlist.txt`), ведя курсор в `wavestate`: незабранные `.ogg` с сервера (скачать в `library/`,
-`mpd.update("")`+`wait_update`, удалить на сервере), иначе — подстановка из Библиотеки (трек
-сервер не качал, потому что он уже есть). Пункт, которого нет нигде, ждём (волна едет); если не
-появился дольше `autoplay.wave_stall_seconds` — пропускаем. Ветку ошибки сервера в `playlist.txt`
-(«НЕ НАЙДЕНО») волной не считаем. После первого добавленного трека снимает флаг «грузится волна»
-(`wavestate`). Держит cap `cfg.library.cap`: при переполнении удаляет самые старые файлы (по
-mtime), не трогая избранное и играющий сейчас трек.
+
+---
+
+## wave_store.py
+
+Чистая логика волны/pending над `dict` (без файлов/локов — хранилище накладывает
+`browser/state.py`). «Волна» — это манифест `playlist.txt`: `sig` + `titles` + `cursor`.
+
+```python
+def wave_read(data: dict) -> tuple[str, list[str], int, float | None]   # (sig, titles, cursor, stall_since)
+def wave_set(data: dict, sig: str, titles: list[str]) -> bool           # True — новая волна (sig сменился)
+def wave_advance(data: dict, n: int = 1) -> None
+def wave_stall(data: dict, ts: float | None) -> None
+def pending_set(data: dict, pending: bool, ttl: float | None = None) -> None
+def pending_get(data: dict) -> bool
+```
+
+Смена `sig` сбрасывает `cursor`/`stall` — это новая волна.
+
+---
+
+## wave_fetcher.py
+
+Общий алгоритм фетчера волны: чтение манифеста, сопоставление «сервер/Библиотека», ожидание
+волны, добор в порядке манифеста, забор файлов (+парная обложка) и выкладку `known.txt`.
+Различия каналов/сессий — в хуках подкласса.
+
+```python
+class WaveFetcher:
+    label = "fetch"
+    SKIP_WHEN_NO_SERVER_FILES = False   # True: пункт при пустом сервере пропускаем после окна
+    LEFTOVER_ANYTIME = False            # True: «спасать» остатки файлов сервера всегда
+
+    def __init__(self, cfg: Config)
+    def tick(self) -> None
+    def run_forever(self, heartbeat=None) -> None
+    def stop(self) -> None
+```
+
+Хуки (переопределяет `_BrowserWaveFetcher`): `_server()`, `_list_target()`,
+`_stall_seconds()`, `_poll_interval()`, `_request_name()/_playlist_name()/_known_name()`,
+`_push_known()`, `_queue_files()`, `_add_local()`, `_wave()/_set_wave()/_advance()/_set_stall()`,
+`_is_pending()/_set_pending()`, `_ensure_remote_dir()`, `_after_download()`, `_after_tick()`,
+`_fallback_fill()`, `_drain_when_full()`.
+
+- `_read_manifest` → `(sig, titles)`: манифест машинный (одно название на строку); редкую ветку
+  ошибки сервера («НЕ НАЙДЕНО»/🚫) считает пустой волной.
+- `_sync_known` выкладывает базовые имена `.ogg` (без расширения) и **не выкладывает** имена,
+  нормализующиеся в пустую строку (иначе серверный `is_known` сочтёт «известным» ВСЁ).
+- `is_error_manifest(text) -> bool` — распознать ветку ошибки в `playlist.txt`.
+
+---
+
+## titles.py
+
+Работа с названиями. `normalize_title` — ключ сопоставления, идентичный на стороне Pi и в патче
+сервера (менять только синхронно).
+
+```python
+def normalize_title(title: str) -> str
+def match_library(query: str, names: list[str]) -> list[str]
+def library_match_one(query: str, names: list[str]) -> str | None
+def clean_display(name: str) -> str
+```
+
+- `normalize_title`: lower → выбросить целиком скобочные группы `(...)`/`[...]`/`{...}` → обрезать
+  хвост после `•`/`@` → пунктуация → пробел → выбросить токены-шум (годы `19xx/20xx`, `hd/hq/4k/…`,
+  слова `клип/премьера/official/live/…`).
+- `library_match_one` — один файл: exact → substring по `.ogg` (как в фетчере).
+- `match_library` — список совпадений (token-match; шире).
+- `clean_display` — **только показ**: снимает YouTube-шум; файлы/теги не трогает.
+
+---
+
+## stations.py
+
+Каталог РФ-станций по жанрам (используется как заглушка/«Радио»).
+
+```python
+class Station: ...
+STATIONS: list[Station]
+GENRE_NAMES: ...
+def by_id(station_id: str) -> Station | None
+def by_url(url: str) -> Station | None
+def neighbour(station_id: str, step: int) -> Station | None
+def genres_payload() -> list[dict]
+```
+
+---
+
+## playlist_handler.py
+
+Локальный обработчик запросов на плейлист Библиотеки. Выбор реализации —
+`browser.playlist_handler` (`"stub"` или `"reco"`); неизвестное имя → `"stub"`.
+
+```python
+STUB, RECO = ...
+RECO_API_URL: str            # движок подбора reco-api на 127.0.0.1:8090
+RECO_API_TOKEN: str | None
+
+def parse_size(query: str, default_count: int) -> tuple[int, float, str]
+def get_handler(name: str | None)
+def handle(
+    query: str, *,
+    library: str,
+    archive: str,
+    count: int = 5,
+    sid: str = "public",
+    handler: str = STUB,
+    rng=None,
+) -> dict   # {"accepted": bool, "message": str, "tracks": list[dict]}
+```
+
+- `"stub"`: «Запрос принят» + `count` случайных треков РПи (детерминированно по `sid`+`query`;
+  `rng` — для тестов).
+- `"reco"`: POST `{query, top, minutes}` на reco-api; при недоступности движка/пустом ответе
+  честно возвращает `accepted=False`/`tracks=[]` (текущий плейлист не подменяется).
+- Пункты имеют `source` (`internal`/`disk`), `file`, `artist`, `title`, `cover`, `duration`.
+
+---
+
+## browser/config.py
+
+Секция `browser` YAML + конфиг сервера на сессию. Наследует `music_server` из общего `Config`,
+подменяя `remote_dir` (и мена файлов) каналом браузера.
+
+```python
+@dataclass
+class BrowserConfig: ...     # port, remote_dir, list_target, cooldown_seconds, pending_seconds,
+                             # server_refill_at, wave_stall_seconds, fallback_enabled/station,
+                             # multiuser, channels_root, session_ttl_seconds, playlist_path,
+                             # archive_dir, playlist_handler, default_playlist_size, ...
+
+def load(path=None) -> tuple[Config, BrowserConfig, server_cfg]
+def server_holder(server_cfg)                 # обёртка для MusicServer (cfg.music_server)
+def session_server_cfg(server_cfg, bcfg, sid) # multiuser/<sid> → remote_dir=<channels_root>/<sid>
+```
+
+В однопользовательском режиме (или `sid == "public"`) отдаётся базовый `server_cfg` без
+изменений.
+
+---
+
+## browser/state.py
+
+Очередь/волна/сид/health на сессию. `public` → `data/browser_state.json`; остальные →
+`data/browser_sessions/<sid>.json`. Запись атомарная (`.tmp` + `os.replace`) под локом.
+
+```python
+def safe_sid(sid) -> str                     # [A-Za-z0-9_-]{1,64}; пусто → "public"
+def is_audio(name: str) -> bool
+def touch(cfg, sid="public") -> None         # создать файл / обновить mtime (активность)
+def list_sessions(cfg) -> list[str]
+def is_empty(cfg, sid="public") -> bool
+def gc(cfg, ttl_seconds, empty_ttl=3600.0) -> int
+
+def get_queue(cfg, sid="public") -> list[str]
+def add_local(cfg, name, sid="public") -> bool
+def move_to_front(cfg, name, sid="public") -> bool
+def remove_items(cfg, names, sid="public") -> int
+def set_queue(cfg, names, sid="public") -> None
+
+def get_seed(cfg, sid="public") -> str
+def set_seed(cfg, seed, sid="public") -> None
+
+def set_download_health(cfg, sid="public", *, last_server_ok_ts=None, last_fallback_ts=None) -> None
+def get_download_health(cfg, sid="public") -> tuple[float | None, float | None]
+
+def wave(cfg, sid="public")
+def set_wave(cfg, sig, titles, sid="public") -> bool
+def advance(cfg, n=1, sid="public") -> None
+def set_stall(cfg, ts, sid="public") -> None
+def remaining(cfg, sid="public") -> list[str]
+def set_pending(cfg, pending, ttl=None, sid="public") -> None
+def is_pending(cfg, sid="public") -> bool
+```
+
+`download_health.json` — **глобальное** (свойство сервера, не сессии); `sid` в сигнатуре — для
+совместимости. Есть self-heal из старых per-session записей.
+
+---
+
+## browser/playlists.py
+
+Персональные JSON-плейлисты Библиотеки. `public` → легаси `data/library_playlist.json`;
+остальные → `data/library_playlists/<sid>.json`. Структура
+`{version, name, updated_at, tracks:[…]}`; чтение/запись атомарно. `GET` файлов не создаёт;
+физические файлы общие и плейлист-операциями не удаляются.
+
+```python
+def path(data_dir, legacy_path, sid) -> str
+def load(data_dir, legacy_path, sid="public") -> tuple[int, list[dict]]
+def remove(data_dir, legacy_path, sid, ids) -> list[dict]
+def replace_tracks(data_dir, legacy_path, sid, tracks) -> list[dict]
+```
+
+---
+
+## browser/metadata.py
+
+Вывод `artist`/`title` двумя путями: имя файла с `" - "` → теги/БД; `ffprobe` с мягкой
+деградацией (ошибки/таймаут/битый JSON → `("", "")`). Кэш по `(path, mtime, size)`.
+
+```python
+def read_tags(path: str) -> tuple[str, str]
+def clean_title(text: str) -> str
+def resolve_file(path: str) -> tuple[str, str]
+def resolve(...) -> tuple[str, str]
+```
+
+---
+
+## browser/fetcher.py
+
+Наполнение браузерной очереди из своего канала сервера. Тонкая обёртка над `WaveFetcher`;
+очередь/курсор — в `browser.state`, канал — `<channels_root>/<sid>` (или `browser.remote_dir`).
+Файлы качаются в **общую** `library/`.
+
+```python
+class BrowserFetcher:
+    def __init__(self, cfg, bcfg, server_cfg, server_factory=None)
+    def tick(self) -> None          # обойти активные сессии (или public в однопользователе)
+    def run_forever(self) -> None
+    def stop(self) -> None
+```
+
+- **Самопродление**: когда на сервере не осталось незабранных `.ogg` и пройден текущий манифест
+  (`remaining <= server_refill_at`), шлёт `request.txt` с сидом. Сид — первый трек очереди, а
+  если очередь пуста — последний запомненный трек (`state.set_seed`). Приход волны снимает
+  внутренние гейты (`_pending_until`, `_last_request_at`).
+- **Fallback в Библиотеку** (`fallback_to_library`): если сервер не отдал волну (bot-check),
+  после окна `wave_stall_seconds` очередь добирается случайными локальными треками.
+- В мультиюзере `public` пропускается; пустые сессии — тоже (SFTP зря не открывается); GC раз в
+  час.
+
+---
+
+## browser/webapp.py
+
+Flask-приложение 8082 (`create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask`).
+Плейлисты и stateful-запросы читают `X-Client-Id` (пусто → `public`).
+
+Маршруты:
+- `GET /`, `GET /api/browser/radio`, `GET /api/browser/queue`, `GET /api/browser/library`;
+- `GET /api/browser/stream/<file>` (Range), `GET /api/browser/cover/<file>`;
+- `GET /api/browser/track/<source>/<file>` (Range; `source`=internal|disk),
+  `GET /api/browser/trackcover/<source>/<file>` (без состояния);
+- `GET /api/browser/playlist`; `POST /api/browser/playlist/remove`,
+  `POST /api/browser/playlist/order {query}`, `POST /api/browser/export-zip`;
+- `POST /api/browser/play|advance|remove|order`, `POST /api/browser/library/delete`.
+
+`_song_view(name)` отдаёт `cover: true/false` (клиент строит URL сам); `_asset_ver` — cache-busting
+`?v=<sha256[:12]>`.

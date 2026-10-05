@@ -1,6 +1,7 @@
 # Эксплуатация и деплой (`radio`)
 
-Runbook для Pi и внешнего сервера. Секреты — только в `config.yaml`/env, в git не попадают.
+Runbook для Pi и внешнего сервера. Браузерный канал 8082: RPi5 отдаёт веб-приложение, звук
+играет в браузере клиента. Секреты — только в `config.yaml`/env, в git не попадают.
 
 ## Доступ к Pi
 
@@ -24,33 +25,30 @@ Runbook для Pi и внешнего сервера. Секреты — тол�
 
 ```
 /home/pi/radio/
-  src/radio/       код (заливается из repo src/)
-  library/         аудио .ogg + .jpg (MPD music_directory; cap 500)
-  playlists/       MPD playlist_directory
-  data/            MPD db/log/pid/state + wave_state.json, autoplay_state.json,
-                   browser_state.json, browser_sessions/<sid>.json
-  tts_cache/       кэш gTTS
-  sounds/          джинглы (легаси, не используются)
+  src/radio/       код (заливается из repo src/); src/radio/legacy/ — архив 8081 (не используется)
+  library/         аудио .ogg + .jpg (общая библиотека)
+  data/            browser_state.json, browser_sessions/<sid>.json,
+                   library_playlists/<sid>.json, download_health.json
   deploy/          bin/*.sh, systemd/, samba/ (копии из repo deploy/)
-  bin/             ensure-jbl.sh, snapshot-src.sh, restore-src.sh
+  bin/             snapshot-src.sh, restore-src.sh
   backups/         снапшоты src-<ts>.tar.gz (последние 5)
-  mpd.conf, schedule.txt, holiday.txt, birthday.txt, config.yaml(секреты, НЕ в git)
+  config.yaml      секреты (НЕ в git)
   .venv/           Python 3.11 venv
 ```
 
 ## Сервисы
 
-User‑systemd под `pi` (linger включён, все `enabled`):
-`radio-bluetooth.service` (ensure-jbl.sh), `radio-mpd.service`, `radio.service` (8081),
-`radio-browser.service` (8082).
+User‑systemd под `pi` (linger включён):
+- `radio-browser.service` — Flask + фетчер браузерного канала (`python -m radio.browser.app`, порт 8082);
+- `radio-tunnel.service` — `autossh`-обратный SSH-туннель (внешний доступ, HTTPS + Basic-auth).
+
 System‑таймер: `radio-music-copy.timer` (копия библиотеки на SSD в 03:00).
 
 ```bash
 export XDG_RUNTIME_DIR=/run/user/1000
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-systemctl --user status radio.service radio-browser.service
-journalctl --user -u radio.service -f          # логи 8081 (+ watchdog-дампы)
-journalctl --user -u radio-browser.service -f  # логи 8082
+systemctl --user status radio-browser.service
+journalctl --user -u radio-browser.service -f   # логи 8082
 ```
 
 ## Деплой кода
@@ -59,31 +57,31 @@ journalctl --user -u radio-browser.service -f  # логи 8082
 1. Снапшот: `python ..\tools\rpi_run.py deploy\bin\snapshot-src.sh` → печатает путь `.../backups/src-<ts>.tar.gz`.
 2. Залить `src/`: `python ..\tools\rpi_put_dir.py src /home/pi/radio/src`.
 3. Почистить кэш: на Pi `find /home/pi/radio/src -type d -name __pycache__ -prune -exec rm -rf {} +`.
-4. Рестарт: `systemctl --user restart radio.service radio-browser.service` (с XDG env).
-5. Проверка: `curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:8081/` и `.../8082/` → 200.
+4. Рестарт: `systemctl --user restart radio-browser.service` (с XDG env).
+5. Проверка: `curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:8082/` → 200.
 6. Откат: `bash /home/pi/radio/bin/restore-src.sh --list` → выбрать архив →
    `bash /home/pi/radio/bin/restore-src.sh <archive.tar.gz>` (чистит `__pycache__` и рестартит).
-   Резерв — git (`git switch main`, теги `v0.2-working`, `v0.3-working`).
+   Резерв — git (`git switch main`, теги `v0.x-step-1.0` и др.).
 
 ### Только статика (CSS/JS) — без рестарта
 Файлы отдаются Flask с `?v=<sha256[:12]>` (см. `webapp._asset_ver`), поэтому хэш меняется сам:
 ```powershell
 .\.venv\Scripts\python.exe ..\tools\rpi_put.py src\radio\static\app.css /home/pi/radio/src/radio/static/app.css
 ```
-Проверить в браузере/через `curl`, что `app.js?v=<hash>` == локальному `sha256[:12]`.
+Проверить в браузере/через `curl`, что `app.css?v=<hash>` == локальному `sha256[:12]`.
 
 ### Конфиг и deploy‑файлы
 | repo | Pi |
 |---|---|
 | `src/radio/` | `/home/pi/radio/src/` |
 | `config.example.yaml` | копия → `/home/pi/radio/config.yaml` (прописать секреты) |
-| `deploy/mpd.conf` | `/home/pi/radio/mpd.conf` |
-| `deploy/schedule.txt` | `/home/pi/radio/schedule.txt` |
-| `deploy/bin/*.sh` | `/home/pi/radio/bin/` (chmod 0755) |
-| `deploy/systemd/radio*.service` | `/home/pi/.config/systemd/user/` → `systemctl --user daemon-reload` |
+| `deploy/bin/snapshot-src.sh`, `deploy/bin/restore-src.sh` | `/home/pi/radio/bin/` (chmod 0755) |
+| `deploy/bin/install-music-share.sh`, `deploy/bin/radio-music-copy.sh` | ставит `install-music-share.sh` (root) |
+| `deploy/systemd/radio-browser.service` | `/home/pi/.config/systemd/user/` → `systemctl --user daemon-reload` |
+| `deploy/systemd/radio-music-copy.{service,timer}`, `deploy/samba/music-share.conf` | ставит `install-music-share.sh` (system) |
 
 Правка `config.yaml` на Pi — текстовым инсертом с бэкапом `config.yaml.bak.<ts>`; после — рестарт
-затронутого сервиса и проверка загрузки (например, `multiuser: true`).
+`radio-browser.service` и проверка загрузки (например, `multiuser: true`).
 
 ### Samba‑шара «Music» + ночное копирование
 Установка/обновление (нужен root, ~под `admin`):
@@ -93,24 +91,17 @@ journalctl --user -u radio-browser.service -f  # логи 8082
 ## Внешний доступ и админ (кратко)
 
 - Наружу выставлен **только 8082** через обратный SSH‑туннель на релей + Caddy (HTTPS +
-  Basic‑auth). **8081 — LAN‑only**. Полная схема и команды — в `../../../<notes-file>`
-  (папка `rpi_audio`, вне git).
+  Basic‑auth). Полная схема и команды — в `../../../<notes-file>` (папка `rpi_audio`, вне git).
 - На Pi заведён локальный админ `admin` (sudo+docker); `pi` демоушен (без `sudo`/`docker`), но
-  остаётся пользователем радио‑сессии (PipeWire/BlueZ/MPD/user‑units). Привилегированные операции
+  остаётся пользователем радио‑стека (user‑units). Привилегированные операции
   (apt, install‑music‑share, music‑copy) — под `admin`.
-- Колонка JBL: `radio-bluetooth.service` каждые 30 c держит её подключённой и дефолтным sink
-  (`bin/ensure-jbl.sh`, без sudo).
 
 ## Диагностика (частые проверки)
 
 ```bash
-# сервисы/порты
-systemctl --user is-active radio.service radio-browser.service
-curl -s -o /dev/null -w '8081=%{http_code}\n' 127.0.0.1:8081/
+# сервис/порт
+systemctl --user is-active radio-browser.service
 curl -s -o /dev/null -w '8082=%{http_code}\n' 127.0.0.1:8082/
-# аудио
-pactl get-default-sink                       # не парсить 'pactl info' — локаль ru
-bluetoothctl info <MAC> | grep -E 'Paired|Trusted|Connected'
 # состояние волны/сессий (лог-инспекция)
 PYTHONPATH=/home/pi/radio/src /home/pi/radio/.venv/bin/python - <<'PY'
 from radio.config import Config
@@ -121,7 +112,7 @@ for sid in state.list_sessions(cfg):
     print(sid, 'queue=', len(d.get('queue') or []), 'cursor=', d.get('cursor'),
           'titles=', len(d.get('titles') or []), 'pending=', d.get('pending'))
 PY
-# логи фетчера/autoplay (без параметiko-шума)
+# логи фетчера (без paramiko/werkzeug-шума)
 journalctl --user -u radio-browser.service --since '5 min ago' --no-pager | grep -v -i 'paramiko\|werkzeug'
 ```
 
@@ -132,6 +123,5 @@ journalctl --user -u radio-browser.service --since '5 min ago' --no-pager | grep
 - **PowerShell и кавычки**: не гонять сложные команды через `ssh "..."` — только хелперы.
 - **Торрент на Pi** насыщает сеть → SSH‑дропы (ConnectionReset), `rpi_put_dir` может оборваться
   на середине (залить остаток точечно `rpi_put.py`). Подождать/повторить.
-- **`pactl info` локализован** (рус.) → использовать `pactl get-default-sink`.
 - LF→CRLF предупреждения git при коммите — безвредны.
 - Перед коммитом/пушем — `D:\AI\.opencode\scripts\secret_scan.ps1` (обязательно).

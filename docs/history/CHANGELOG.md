@@ -219,6 +219,30 @@
 - Тест: `tests/test_music_fetcher.py::test_full_queue_drains_ready_wave_files_to_library`.
   Файлы: `src/radio/wave_fetcher.py`, `src/radio/music_fetcher.py`.
 
+## Сохранение подборки Библиотеки одним ZIP (8082)
+- Кнопка «Сохранить» в Библиотеке больше не скачивает Windows-`.cmd` с PowerShell-скриптом и
+  копированием по SMB-шаре `\\192.168.1.180\music` (тот путь требовал запуска файла на ПК и был
+  хрупким). Теперь подборка собирается **на сервере** и отдаётся одним ZIP: браузер показывает
+  обычное окно «Сохранить как», пользователь распаковывает архив — никакого запуска скриптов.
+- Прямая запись нескольких файлов в выбранную папку из браузера невозможна на LAN-HTTP
+  (File System Access API доступен только в secure context: https/localhost), поэтому выбран
+  серверный ZIP — `zipfile` из stdlib, без новых зависимостей.
+- Бэкенд: новый `POST /api/browser/export-zip` (`browser/webapp.py`) принимает JSON-тело или
+  form-поле `payload` (`{source, folder, files:[{file,artist,title,ext}]}`), берёт только реально
+  существующие аудиофайлы источника (`library_util.resolve_in` — защита от traversal/не-аудио),
+  переименовывает по `Артист - Название.ext` с дедупом `(2)`, кладёт в подпапку из текста запроса
+  (или `podborka_<ts>`), добавляет UTF-8 `.m3u8`; отдаёт `send_file(..., application/zip,
+  as_attachment=True)`, временный файл чистится по `call_on_close`.
+- Фронтенд: `savePodborka()` (`static/library_player.js`) шлёт скрытую форму на этот маршрут;
+  кнопка по-прежнему видна только на ПК в локальной сети (`isLocalNetwork() && !isPhone()`).
+  Мёртвый `.cmd`/PowerShell-код (`buildPowerShellScript`/`buildCmdFile`/`utf8ToBase64`/…)
+  удалён. Файлы: `browser/webapp.py`, `templates/browser.html`, `static/library_player.js`,
+  `static/app.css`.
+- Дизайн: кнопка «Сохранить» приведена к высоте соседних элементов (44px) и выровнена по правому
+  краю заголовка; правила ограничены классом `.is-browser`, **8081 не затронут**.
+- Тесты: `tests/test_browser_app.py` (+3: упаковка/дедуп/пропуски, JSON-тело + `internal`,
+  валидация ошибок). Набор зелёный.
+
 ## Известные вехи качества
 - Тесты: 256 → 273 → 308 → 312 → 315 → 317 → 318 → 319 → 321 → 329 → 334 → 347 passed;
   после drain-фикса весь набор зелёный (+1 регресс).

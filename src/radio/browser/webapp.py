@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+import datetime
+import json
 import logging
 import os
+import re
+import tempfile
+import zipfile
 from urllib.parse import quote
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
@@ -40,6 +45,40 @@ def _radio_payload() -> list[dict]:
             "stations": [{"id": s.id, "name": s.name, "url": s.url} for s in items],
         })
     return out
+
+
+_UNSAFE_ZIP_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def _safe_zip_name(name, limit: int = 100) -> str:
+    """Санитайз имени внутри ZIP: без недопустимых/управляющих символов."""
+    cleaned = _UNSAFE_ZIP_NAME.sub("", str(name or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip().rstrip(". ")
+    if len(cleaned) > limit:
+        cleaned = cleaned[:limit].strip().rstrip(". ")
+    return cleaned
+
+
+def _unique_zip_name(name: str, used: set) -> str:
+    """Уникальное имя в архиве: ``Имя (2).ext`` при коллизии."""
+    if name not in used:
+        used.add(name)
+        return name
+    base, ext = os.path.splitext(name)
+    n = 2
+    while f"{base} ({n}){ext}" in used:
+        n += 1
+    candidate = f"{base} ({n}){ext}"
+    used.add(candidate)
+    return candidate
+
+
+def _remove_file(path: str) -> None:
+    """Молча удалить временный файл (после отдачи ответа)."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
@@ -261,6 +300,84 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         if not os.path.isfile(cover):
             abort(404)
         return send_file(cover, conditional=True)
+
+    @app.post("/api/browser/export-zip")
+    def api_export_zip():
+        """Собрать подборку в один ZIP и отдать файлом (окно «Сохранить как»).
+
+        Принимает JSON телом или form-поле ``payload``: ``{source, folder,
+        files:[{file,artist,title,ext}]}``. В архив попадают только реально
+        существующие аудиофайлы источника; имена — ``Исполнитель - Название.ext``
+        (+ ``.m3u8``). Файлы РПи/битые/выходящие за корень — пропускаются.
+        """
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raw = request.form.get("payload")
+            if raw:
+                try:
+                    data = json.loads(raw)
+                except (ValueError, TypeError):
+                    data = None
+        if not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "Некорректный запрос"}), 400
+
+        root = _root_for(str(data.get("source") or "disk"))
+        if root is None:
+            return jsonify({"ok": False, "error": "Неизвестный источник"}), 400
+
+        files = data.get("files")
+        if not isinstance(files, list) or not files:
+            return jsonify({"ok": False, "error": "Список треков пуст"}), 400
+
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        zip_root = _safe_zip_name(data.get("folder")) or f"podborka_{stamp}"
+
+        used: set = set()
+        entries: list = []
+        for it in files:
+            if not isinstance(it, dict):
+                continue
+            rel = str(it.get("file") or "")
+            path = library_util.resolve_in(root, rel) if rel else None
+            if path is None or not os.path.isfile(path):
+                continue
+            ext = os.path.splitext(path)[1]
+            artist = _safe_zip_name(it.get("artist"))
+            title = _safe_zip_name(it.get("title")) or _safe_zip_name(
+                os.path.splitext(os.path.basename(path))[0]
+            )
+            base = f"{artist} - {title}" if artist else title
+            name = _unique_zip_name(
+                _safe_zip_name(base + ext) or ("track" + ext), used
+            )
+            entries.append((path, f"{zip_root}/{name}"))
+
+        if not entries:
+            return jsonify({"ok": False, "error": "Нет доступных файлов"}), 400
+
+        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+        tmp_path = tmp.name
+        tmp.close()
+        try:
+            with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
+                names = []
+                for disk_path, arcname in entries:
+                    zf.write(disk_path, arcname)
+                    names.append(os.path.basename(arcname))
+                m3u = "#EXTM3U\n" + "".join(n + "\n" for n in names)
+                zf.writestr(f"{zip_root}/podborka_{stamp}.m3u8", m3u.encode("utf-8"))
+        except Exception:
+            _remove_file(tmp_path)
+            raise
+
+        response = send_file(
+            tmp_path,
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=f"podborka_{zip_root}.zip",
+        )
+        response.call_on_close(lambda: _remove_file(tmp_path))
+        return response
 
     # --- чтение -----------------------------------------------------------
     @app.get("/api/browser/radio")

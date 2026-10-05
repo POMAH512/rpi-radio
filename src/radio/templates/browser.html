@@ -8,7 +8,7 @@
   <script src="{{ url_for('static', filename='browser.js') }}?v={{ asset_js }}" defer></script>
   <script src="{{ url_for('static', filename='library_player.js') }}?v={{ asset_lib if asset_lib is defined else asset_js }}" defer></script>
 </head>
-<body>
+<body class="is-browser">
 
   <!-- Размытая обложка — ambient-фон всей страницы. Скрыт, если обложки нет. -->
   <img id="player-cover" class="player-cover hidden" src="{{ url_for('static', filename='cover.jpg') }}" alt="">
@@ -164,7 +164,7 @@
 
       <div class="section-header">
         <h2>Локальная библиотека</h2>
-        <button type="button" id="library-save-btn" class="btn-submit btn-compact" hidden title="Скачать файл для копирования подборки на флешку (только на ПК в локальной сети)">
+        <button type="button" id="library-save-btn" class="btn-submit btn-compact" hidden title="Скачать подборку одним ZIP (только на ПК в локальной сети)">
           <span>Сохранить</span>
         </button>
       </div>

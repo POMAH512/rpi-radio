@@ -884,14 +884,39 @@ body.cover-light .order-input::placeholder {
 }
 
 /* Компактный вариант основной кнопки — для панели заголовка раздела
-   (напр. «Сохранить» в Библиотеке). Тот же янтарный вид, но ниже ростом. */
+   (напр. «Сохранить» в Библиотеке). Тот же янтарный вид, чуть ниже ростом,
+   чтобы читаться как второстепенное действие, но не выпадать из ряда соседних
+   кнопок и полей (у «Заказать» и поля поиска высота ~46px). */
 .btn-submit.btn-compact {
   min-width: auto;
-  min-height: 38px;
-  height: 38px;
-  padding: 0 14px;
-  font-size: 0.85rem;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 18px;
+  font-size: 0.88rem;
+  line-height: 1;
   white-space: nowrap;
+}
+
+/* Заголовок «Локальная библиотека» с кнопкой «Сохранить»: заголовок и кнопка
+   стоят на одной вертикальной оси, кнопка прижата к правому краю — ровно по
+   правой границе контента, как поле поиска и список треков. */
+.is-browser #tab-content-library .section-header {
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.is-browser #tab-content-library .section-header h2 {
+  /* Заголовок занимает остаток строки; при нехватке места аккуратно
+     переносится, не сжимая кнопку. */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.is-browser #tab-content-library .section-header .btn-submit.btn-compact {
+  align-self: center;
+  flex: 0 0 auto;
+  margin: 0; /* без собственных отступов — правый край кнопки совпадает с краем контента */
 }
 
 /* Кнопка «Сохранить» показывает себя только на ПК в локальной сети:

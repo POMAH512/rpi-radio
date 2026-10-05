@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import os
 import time
+import zipfile
 from pathlib import Path
 
 from radio.browser import state
@@ -1015,6 +1017,83 @@ def test_trackcover_route_serves_and_404(cfg, tmp_path):
     assert client.get("/api/browser/trackcover/disk/d.ogg").data == b"DJ"
     assert client.get("/api/browser/trackcover/internal/i.jpg").status_code == 404
     assert client.get("/api/browser/trackcover/internal/i.ogg").status_code == 404
+
+
+# --- экспорт подборки одним ZIP (POST .../export-zip) ---------------------
+
+def _zip_payload(folder, records):
+    return {"source": "disk", "folder": folder, "files": records}
+
+
+def test_export_zip_packages_disk_tracks(cfg, tmp_path):
+    """ZIP: disk-треки переименованы (артист-название), коллизии — ``(2)``,
+    не-аудио/битые/выходящие за корень пропущены, есть ``.m3u8``."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a1.ogg").write_bytes(b"ONE")
+    (arc / "a2.ogg").write_bytes(b"TWO")
+    (arc / "a1.jpg").write_bytes(b"COVER")            # обложку не пакуем
+    (arc / "notes.txt").write_bytes(b"x")             # не аудио
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    payload = _zip_payload("Моя подборка", [
+        {"file": "a1.ogg", "artist": "Артист", "title": "Песня", "ext": ".ogg"},
+        {"file": "a2.ogg", "artist": "Артист", "title": "Песня", "ext": ".ogg"},
+        {"file": "a1.jpg", "artist": "X", "title": "Y", "ext": ".jpg"},
+        {"file": "notes.txt", "artist": "X", "title": "Y", "ext": ".txt"},
+        {"file": "missing.ogg", "artist": "X", "title": "Y", "ext": ".ogg"},
+        {"file": "../../etc/passwd", "artist": "X", "title": "Y", "ext": ""},
+    ])
+    resp = client.post("/api/browser/export-zip", data={"payload": json.dumps(payload)})
+
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].startswith("application/zip")
+    assert "attachment" in resp.headers["Content-Disposition"]
+
+    with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+        names = zf.namelist()
+        base = "Моя подборка/"
+        assert f"{base}Артист - Песня.ogg" in names
+        assert f"{base}Артист - Песня (2).ogg" in names     # коллизия имён
+        assert not any(n.endswith(".jpg") for n in names)
+        assert not any(n.endswith(".txt") for n in names)
+        assert not any("passwd" in n for n in names)
+        assert any(n.endswith(".m3u8") for n in names)
+        assert zf.read(f"{base}Артист - Песня.ogg") == b"ONE"
+        m3u = zf.read(next(n for n in names if n.endswith(".m3u8"))).decode("utf-8")
+        assert "#EXTM3U" in m3u and "Артист - Песня.ogg" in m3u
+
+
+def test_export_zip_accepts_json_body_and_internal_source(cfg, tmp_path):
+    """JSON-тело вместо form-поля; источник ``internal`` (library) тоже работает."""
+    (Path(cfg.paths.library) / "int.ogg").write_bytes(b"INT")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    payload = {
+        "source": "internal",
+        "folder": "",
+        "files": [{"file": "int.ogg", "artist": "", "title": "", "ext": ".ogg"}],
+    }
+    resp = client.post("/api/browser/export-zip", json=payload)
+    assert resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+        names = zf.namelist()
+    assert any(n.endswith("/int.ogg") for n in names)      # пустые теги → имя файла
+    assert any(n.endswith(".m3u8") for n in names)
+
+
+def test_export_zip_validation_errors(cfg, tmp_path):
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+    base = "/api/browser/export-zip"
+
+    assert client.post(base).status_code == 400                       # нет payload
+    assert client.post(base, data={"payload": "{not json"}).status_code == 400
+    assert client.post(
+        base, json={"source": "bogus", "files": [{"file": "x.ogg"}]}
+    ).status_code == 400
+    assert client.post(base, json={"source": "disk", "files": []}).status_code == 400
+    assert client.post(
+        base, json={"source": "disk", "files": [{"file": "missing.ogg"}]}
+    ).status_code == 400
 
 
 def test_playlist_api_is_read_only(cfg, tmp_path):

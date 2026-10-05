@@ -377,18 +377,13 @@
     });
   }
 
-  /* ---------- Сохранение подборки на флешку (Windows .cmd) ----------
-     Кнопка «Сохранить» скачивает ОДИН самодостаточный .cmd: он копирует только
-     треки с SSD (``source === "disk"``) из сетевой шары ``\\192.168.1.180\music``
-     в подпапку с именем из текста запроса (санитизированным) и пишет там
-     ``.m3u8``. Никакого транскода — копируются оригиналы. В подборке нужны
-     только ``disk``-треки: файлы РПи (``internal``) пропускаем.
-
-     Файл .cmd СТРОГО ASCII: и PowerShell-скрипт, и список треков, и имя папки
-     упакованы в base64 (кириллица не страдает от кодовой страницы консоли).
-     Декодирует всё сам PowerShell. */
-
-  const SHARE_UNC = "\\\\192.168.1.180\\music";
+  /* ---------- Сохранение подборки одним ZIP ----------
+     Кнопка «Сохранить» отдаёт подборку на сервер (POST /api/browser/export-zip):
+     сервер берёт только треки с SSD (``source === "disk"``), аккуратно
+     переименовывает их (``Исполнитель - Название.ext``), кладёт в подпапку с
+     именем из текста запроса и упаковывает всё в один ZIP (+ ``.m3u8``).
+     Браузер скачивает ZIP обычным окном «Сохранить как» — никакого .cmd и
+     PowerShell. Файлы РПи (``internal``) в подборку не попадают. */
 
   function diskTracks() {
     return state.items.filter((it) => it.source === "disk" && it.file);
@@ -398,197 +393,6 @@
     const s = String(file || "");
     const i = s.lastIndexOf(".");
     return i > -1 ? s.slice(i) : "";
-  }
-
-  function dateStamp() {
-    const d = new Date();
-    const p = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
-  }
-
-  // UTF-8 → base64 (btoa не умеет кириллицу, поэтому сначала TextEncoder).
-  function utf8ToBase64(str) {
-    const bytes = new TextEncoder().encode(str);
-    let bin = "";
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-    }
-    return btoa(bin);
-  }
-
-  // PowerShell-скрипт (UTF-8, с кириллицей). И список треков, и имя папки
-  // передаём ВНУТРИ base64 и декодируем здесь же — сырым текстом они не
-  // попадают ни в .cmd, ни в командную строку.
-  function buildPowerShellScript(payloadB64, folderB64) {
-    return String.raw`$ErrorActionPreference = 'Stop'
-$Payload = '${payloadB64}'
-$FolderPayload = '${folderB64}'
-try {
-  $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Payload))
-  $parsed = ConvertFrom-Json $json
-  $tracks = @($parsed)
-} catch {
-  Write-Host ("Не удалось разобрать список треков: {0}" -f $_.Exception.Message)
-  exit 1
-}
-if ($tracks.Count -eq 0) {
-  Write-Host "Список пуст — копировать нечего."
-  exit 0
-}
-
-# Имя подпапки — из текста запроса (санитайзим, пустое → заглушка).
-$folder = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($FolderPayload))
-$folder = $folder -replace '[\\/:*?"<>|\x00-\x1F]', ''
-$folder = $folder.Trim().TrimEnd('.', ' ')
-if ([string]::IsNullOrWhiteSpace($folder)) { $folder = 'Подборка' }
-
-$DefaultDest = 'E:\Music'
-$root = Read-Host -Prompt ("Куда сохранить подборку '{0}'? [Enter = {1}]" -f $folder, $DefaultDest)
-if ([string]::IsNullOrWhiteSpace($root)) { $root = $DefaultDest }
-$root = $root.Trim().Trim('"')
-
-try {
-  if (-not (Test-Path -LiteralPath $root)) {
-    New-Item -ItemType Directory -Force -Path $root | Out-Null
-  }
-} catch {
-  Write-Host ("Не удалось создать папку '{0}': {1}" -f $root, $_.Exception.Message)
-  exit 1
-}
-
-$dest = Join-Path $root $folder
-try {
-  if (-not (Test-Path -LiteralPath $dest)) {
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
-  }
-} catch {
-  Write-Host ("Не удалось создать папку '{0}': {1}" -f $dest, $_.Exception.Message)
-  exit 1
-}
-
-$SrcRoot = '${SHARE_UNC}'
-$Used = @{}
-$Copied = New-Object System.Collections.Generic.List[string]
-$CopiedCount = 0
-$SkippedCount = 0
-$MissingCount = 0
-$Reserved = @('CON','PRN','AUX','NUL','COM1','COM2','COM3','COM4','COM5','COM6','COM7','COM8','COM9','LPT1','LPT2','LPT3','LPT4','LPT5','LPT6','LPT7','LPT8','LPT9')
-
-Write-Host ""
-Write-Host ("Копирую подборку в: {0}" -f $dest)
-Write-Host ""
-
-foreach ($t in $tracks) {
-  $rel = ''
-  if ($null -ne $t.file) { $rel = ([string]$t.file).Trim().TrimStart('\', '/') }
-  if ([string]::IsNullOrWhiteSpace($rel)) { $SkippedCount++; continue }
-
-  $ext = ''
-  if ($null -ne $t.ext) { $ext = ([string]$t.ext).Trim() }
-  if ([string]::IsNullOrWhiteSpace($ext)) { $ext = [IO.Path]::GetExtension($rel) }
-  if ($ext -and -not $ext.StartsWith('.')) { $ext = '.' + $ext }
-
-  $artist = ''
-  if ($null -ne $t.artist) { $artist = ([string]$t.artist).Trim() }
-  $title = ''
-  if ($null -ne $t.title) { $title = ([string]$t.title).Trim() }
-
-  if ($artist -and $title) { $base = $artist + ' - ' + $title }
-  elseif ($title) { $base = $title }
-  elseif ($artist) { $base = $artist }
-  else { $base = [IO.Path]::GetFileNameWithoutExtension($rel) }
-
-  # Санитайз имени: убираем недопустимые и управляющие символы.
-  $base = $base -replace '[\\/:*?"<>|\x00-\x1F]', ''
-  $base = $base.Trim().TrimEnd('.', ' ')
-  if ([string]::IsNullOrWhiteSpace($base)) {
-    $base = [IO.Path]::GetFileNameWithoutExtension($rel) -replace '[\\/:*?"<>|\x00-\x1F]', ''
-    $base = $base.Trim().TrimEnd('.', ' ')
-  }
-  if ([string]::IsNullOrWhiteSpace($base)) { $base = 'track' }
-  if ($Reserved -contains $base.ToUpperInvariant()) { $base = $base + '_' }
-
-  # Коллизии (без учёта регистра): «Имя (2).ogg», «Имя (3).ogg»...
-  $candidate = $base + $ext
-  $n = 2
-  while ($Used.ContainsKey($candidate)) {
-    $candidate = $base + ' (' + $n + ')' + $ext
-    $n++
-  }
-  $Used[$candidate] = $true
-
-  $src = $SrcRoot + '\' + ($rel -replace '/', '\')
-  if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-    $MissingCount++
-    Write-Host ("  [нет]         {0}" -f $rel)
-    continue
-  }
-
-  $target = Join-Path $dest $candidate
-  try {
-    Copy-Item -LiteralPath $src -Destination $target -Force
-    $Copied.Add($candidate)
-    $CopiedCount++
-    Write-Host ("  [скопировано] {0}" -f $candidate)
-  } catch {
-    $SkippedCount++
-    Write-Host ("  [ошибка]      {0} - {1}" -f $rel, $_.Exception.Message)
-  }
-}
-
-$stamp = Get-Date -Format 'yyyyMMdd'
-$m3u = Join-Path $dest ("podborka_{0}.m3u8" -f $stamp)
-$lines = New-Object System.Collections.Generic.List[string]
-$lines.Add('#EXTM3U')
-foreach ($name in $Copied) { $lines.Add($name) }
-try {
-  [IO.File]::WriteAllLines($m3u, [string[]]$lines, ([Text.UTF8Encoding]::new($false)))
-} catch {
-  Write-Host ("Не удалось записать плейлист '{0}': {1}" -f $m3u, $_.Exception.Message)
-}
-
-Write-Host ""
-Write-Host "========================================"
-Write-Host ("Готово. Скопировано: {0}; пропущено: {1}; отсутствует: {2}" -f $CopiedCount, $SkippedCount, $MissingCount)
-Write-Host ("Плейлист: {0}" -f $m3u)
-Write-Host "========================================"`;
-  }
-
-  // .cmd-обёртка (СТРОГО ASCII). Скрипт PowerShell зашит в base64 в хвосте
-  // файла за меткой ::B64::; крошечный bootstrap читает сам .cmd и исполняет
-  // раскодированный скрипт. Никакой кириллицы в .cmd — кодовой странице
-  // ничего не ломать.
-  function buildCmdFile(scriptB64) {
-    const chunks = scriptB64.match(/.{1,200}/g) || [];
-    const bootstrap = "$t=[IO.File]::ReadAllText($env:PB_SELF);" +
-      "$i=$t.LastIndexOf('::B64::');" +
-      "$b=$t.Substring($i+7);" +
-      "$b=($b -split '\\r?\\n' | Where-Object { $_ -match '^[A-Za-z0-9+/=]+$' }) -join '';" +
-      "iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)))";
-    const head = [
-      "@echo off",
-      "setlocal EnableExtensions",
-      "set \"PB_SELF=%~f0\"",
-      "powershell -NoProfile -ExecutionPolicy Bypass -Command \"" + bootstrap + "\"",
-      "echo.",
-      "pause",
-      "exit /b",
-      "::B64::",
-    ];
-    return head.concat(chunks).join("\r\n") + "\r\n";
-  }
-
-  function downloadText(filename, text) {
-    const blob = new Blob([text], { type: "application/octet-stream" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   // Имя подпапки из текста запроса: убираем недопустимые в Windows символы,
@@ -606,7 +410,9 @@ Write-Host "========================================"`;
     return name.charAt(0).toUpperCase() + name.slice(1);
   }
 
-  // Собрать и скачать .cmd с текущей подборкой (только disk-треки).
+  // Собрать подборку из disk-треков и скачать её одним ZIP: сервер сам
+  // переименует и упакует файлы (+ .m3u8), а браузер покажет обычное окно
+  // «Сохранить как». Никакого .cmd/.PowerShell — только стандартное скачивание.
   function savePodborka() {
     const b = bridge();
     const disk = diskTracks();
@@ -620,17 +426,28 @@ Write-Host "========================================"`;
       title: (it.title || "").trim(),
       ext: extOf(it.file),
     }));
-    const payloadB64 = utf8ToBase64(JSON.stringify(records));
-    const folderB64 = utf8ToBase64(folderNameFromQuery(state.lastQuery));
-    const ps = buildPowerShellScript(payloadB64, folderB64);
-    const cmd = buildCmdFile(utf8ToBase64(ps));
-    const name = "save_podborka_" + dateStamp() + ".cmd";
-    downloadText(name, cmd);
-    if (b) b.toast("Файл сохранён: " + name, "success");
+    const payload = JSON.stringify({
+      source: "disk",
+      folder: folderNameFromQuery(state.lastQuery),
+      files: records,
+    });
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = "/api/browser/export-zip";
+    form.style.display = "none";
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = "payload";
+    input.value = payload;
+    form.appendChild(input);
+    document.body.appendChild(form);
+    form.submit();
+    document.body.removeChild(form);
+    if (b) b.toast("Файл подборки скачивается…", "info");
   }
 
-  // Кнопка «Сохранить» скачивает Windows-.cmd (копирование подборки на флешку)
-  // и осмысленна только на ПК в ЛОКАЛЬНОЙ сети. На телефоне и при заходе через
+  // Кнопка «Сохранить» скачивает ZIP с подборкой (копирование на флешку) и
+  // осмысленна только на ПК в ЛОКАЛЬНОЙ сети. На телефоне и при заходе через
   // интернет-адрес релея она бесполезна и остаётся скрытой (см. hidden в HTML).
   function isLocalNetwork() {
     const h = (location.hostname || "").toLowerCase();

@@ -1,0 +1,8 @@
+# Dependencies for the archived 8081 / BT / MPD subsystem in src/radio/legacy/.
+# NOT installed on the RPi5 browser-only deployment. Install these only when
+# porting the legacy channel to Raspberry Pi 3 + AIY Voice Kit.
+#
+# Runtime deps are superset of requirements.txt; extra: gTTS (TTS announcements).
+
+-r requirements.txt
+gTTS>=2.5

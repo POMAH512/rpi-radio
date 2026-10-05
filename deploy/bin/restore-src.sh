@@ -27,9 +27,9 @@ ARC="$1"
 echo "Восстанавливаю $BASE/src из $ARC"
 rm -rf "$BASE/src"
 tar xzf "$ARC" -C "$BASE"
-rm -rf "$BASE/src/radio/__pycache__"
+find "$BASE/src" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 
-systemctl --user restart radio.service
+systemctl --user restart radio-browser.service
 sleep 3
-echo -n "radio.service: "; systemctl --user is-active radio.service
-echo -n "http: "; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/
+echo -n "radio-browser.service: "; systemctl --user is-active radio-browser.service
+echo -n "http: "; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8082/

@@ -248,3 +248,15 @@
   после drain-фикса весь набор зелёный (+1 регресс).
 - Бэкапы `src/` на Pi — автоматические перед каждой заливкой (`deploy/bin/snapshot-src.sh`).
 - Перед каждым пушем — `secret_scan.ps1`.
+
+## v1.0-browser-only (2026-10-05)
+- RPi5 теперь запускает **только браузерный канал 8082** (`radio-browser.service`,
+  `python -m radio.browser.app`); звук играет в браузере клиента.
+- Старый канал 8081 (MPD + Bluetooth JBL GO, расписание/погода/праздники/TTS,
+  автопродление, watchdog) **законсервирован** в `src/radio/legacy/` (13 модулей +
+  `README.md`) — цель будущего порта на **Raspberry Pi 3 + AIY Voice Kit**; живым
+  кодом не импортируется.
+- Конфиг и `src/` урезаны до браузерного канала: удалены секции/модули 8081, deploy-файлы
+  8081-only (`radio.service`/`radio-mpd.service`/`radio-bluetooth.service`/`mpd.conf`/
+  `schedule.txt`/`ensure-jbl.sh`), фронтенд 8081 и тесты 8081-only.
+- Тесты: **207 passed** (набор сокращён до живого кода).

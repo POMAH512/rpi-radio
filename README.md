@@ -1,8 +1,9 @@
 # Radio на Raspberry Pi 5
 
-Домашнее интернет-радио: **MPD** на Raspberry Pi 5, звук на Bluetooth-колонку
-**JBL GO**, заказ музыки с внешнего сервера, расписание / погода / праздники
-на русском. Управление — через собственное мобильное веб-приложение (LAN). Кнопок/GPIO нет.
+Самохостящееся домашнее интернет-радио: **звук играет прямо в браузере** телефона или
+ПК, а Raspberry Pi 5 отдаёт веб-приложение и держит библиотеку/очередь. Никаких колонок,
+Bluetooth и MPD — плеером служит браузер клиента. Плюс персональная подборка из своей
+коллекции и обмен заказами музыки с внешним сервером.
 
 ![Мобильный интерфейс: таб «Радио»](docs/images/ui-radio.png)
 
@@ -10,112 +11,95 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
 Работает на Raspberry Pi (user `pi`). Подробности по устройству и граблям — в
-[`<notes-file>`](<notes-file>), спецификация модулей — в [`docs/architecture/SPEC.md`](docs/architecture/SPEC.md).
+[`<notes-file>`](<notes-file>), карта доков — в [`docs/INDEX.md`](docs/INDEX.md).
 
-## Что открыто в сети (LAN)
+## Как это устроено
 
-| URL | Что |
-|---|---|
-| `http://192.168.1.50:8081` | **Домашнее Радио** — мобильное веб-приложение (табы: Радио / Мой плейлист / Библиотека, плеер сверху) |
-| `http://192.168.1.50:8082` | **Радио в браузере** — тот же вид, но **звук играет в браузере**; своя очередь/волна/канал (независимо от 8081). Вкладка «Библиотека» — **персональный плейлист**: у каждого устройства свой список, запрос собирает его локальный обработчик (сейчас заглушка: 5 случайных треков с Pi) |
-| `192.168.1.50:6600` | MPD (только `127.0.0.1`, наружу не публикуется) |
+Raspberry Pi 5 запускает один сервис `radio-browser.service` (`python -m radio.browser.app`)
+на порту **8082**. Он отдаёт веб-приложение и JSON API, ведёт серверную очередь, а также
+через SFTP обменивается файлами с внешним сервером музыки (`request.txt` / `playlist.txt` /
+`known.txt`, треки `.ogg` + обложки `.jpg`). Файлы библиотеки — на Pi (`library/`) и на
+внешнем SSD (`/media/pi/1TB/Music`). Аудио стримится в браузер с поддержкой Range.
 
-> Порт `8080` свободен (myMPD удалён за ненадобностью — управление полностью своё).
-> На `:8082` погода/праздники и сэмплы по расписанию — **только на Pi (`:8081`)**.
+## Возможности
 
-## Как пользоваться
+- **Каталог радиостанций** по жанрам — звук играет в браузере (`<audio>`).
+- **«Мой плейлист»** — живая очередь из 3 локальных треков + хвост «волны» с сервера;
+  проигранное уходит само, тап — играть сейчас, свайп вправо — «Убрать».
+- **Библиотека** — архив треков (внутренние файлы Pi + диск SSD), с обложками; удаление
+  физических файлов, сохранение подборки одним ZIP.
+- **Персональный плеер Библиотеки** — свой JSON-плейлист у каждого устройства, с режимами
+  **перемешать** и **повтор**; файлы общие, списки — личные.
+- **Волновое автопродление** — фетчер сам добирает треки по манифесту сервера, дедуп через
+  `known.txt`, локальная подстановка уже имеющегося.
+- **Мультипользовательский режим** — у каждого устройства (заголовок `X-Client-Id`) своя
+  очередь/волна и свой обменный канал; неактивные сессии чистятся (GC).
+- **Обложки треков** в плашке «сейчас играет» и на экране блокировки (MediaSession).
+- **Локальный обработчик запросов** — подборка под запрос из доступной коллекции
+  (`stub` / движок `reco`).
+- **Внешний доступ** (опционально) — HTTPS + Basic-auth через релей, наружу выставлен
+  только 8082.
 
-Приложение (`:8081`) устроено как обычное мобильное: снизу три таба, сверху плашка
-«сейчас играет» с кнопками play/pause/next/prev и ползунком громкости. В плашке
-показывается обложка трека (парный `.jpg` от сервера), при отсутствии — заглушка.
+## Стек и требования
 
-1. **Радио** — станции сгруппированы по жанрам (Поп, Ретро, Рок, Шансон, Танцевальное,
-   Рэп, Спокойное, Детям). Тап по станции — играет.
-2. **Мой плейлист** — форма «Исполнитель, песня…» отправляет запрос на внешний сервер; ниже —
-   **очередь**: то, что ещё предстоит проиграть, в порядке проигрывания. Проигранное уходит
-   из списка само, файлы остаются в Библиотеке.
-   Тап по треку — играть сейчас (трек встаёт в начало очереди, остальные сохраняют порядок);
-   свайп вправо — «Убрать» из очереди (файл остаётся в «Библиотеке»); последние 2 трека
-   убрать нельзя — это буфер для подкачки.
-3. **Библиотека** — локальный архив (файлы живут постоянно, cap 500). Долгий тап — режим
-   выбора нескольких треков; свайп вправо — удалить один трек (файл стирается с Pi).
+- Raspberry Pi 5, Raspberry Pi OS (bookworm), Python **3.11+**.
+- Python: Flask, PyYAML, paramiko (SFTP); теги читаются через `ffprobe`.
+- Внешний сервер музыки — чужой, взаимодействуем только файлами в согласованной папке
+  (см. [`docs/operations/SERVER_CONTRACT.md`](docs/operations/SERVER_CONTRACT.md)).
 
-Расписание: файл `schedule.txt` — пары строк «HH:MM + действие» (путь к mp3 либо
-метка `weather`/`holyday`). Погода/праздники озвучиваются голосом (gTTS) поверх музыки.
+## Быстрый старт
 
-## Сервисы (user-systemd, linger включён)
-
-```
-radio-bluetooth.service   # держит JBL подключённой и дефолтным sink
-radio-mpd.service         # сам MPD (вывод type "pulse" → pipewire-pulse → JBL)
-radio.service             # оркестратор: fetcher + autoplay + scheduler + webapp (8081)
-radio-browser.service     # браузерный канал 8082 (свой стек, отдельный процесс)
-```
-
-Управление (по SSH, нужен runtime-окружение):
+Запуск на Pi (user `pi`):
 
 ```bash
-export XDG_RUNTIME_DIR=/run/user/1000
-export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-systemctl --user status radio.service
-journalctl --user -u radio.service -f
+cd /home/pi/radio
+.venv/bin/python -m radio.browser.app     # слушает 0.0.0.0:8082
 ```
 
-## Samba-шара «Music» и ночное копирование
+Открыть в браузере: `http://<IP-Пи>:8082`.
 
-На внешнем SSD (`/media/pi/1TB`) подняты SMB-шары `video`, `backups` и `music`.
-`music` — read-write guest (как `video`). Раз в сутки **в 03:00** в него копируются
-новые файлы библиотеки радио (только новые, без удаления):
-
-```
-radio-music-copy.timer   # system systemd-таймер, ежедневно 03:00, Persistent=true
-/usr/local/bin/radio-music-copy.sh   # rsync -rt --ignore-existing (без --delete)
-```
-
-Установка/обновление на Pi: `sudo bash /home/pi/radio/deploy/bin/install-music-share.sh`.
-Копия только добавляет новые файлы — правки/удаления в самой шаре не затрагиваются.
-
-## Конфигурация
-
-Рабочий конфиг — `/home/pi/radio/config.yaml` (секреты: OWM-ключ, доступ к серверу музыки).
-Образец — [`config.example.yaml`](config.example.yaml). Секреты **не коммитить**.
-
-## Разработка и тесты (Windows)
+Дев-окружение и тесты (Windows):
 
 ```powershell
 cd D:\AI\rpi_audio\radio
-.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 334 passed
+.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 207 passed
 ```
 
-Модули — чистый Python, тестируются локально (сеть и MPD мокаются).
-Деплой кода на Pi: залить `src/` через `..\tools\rpi_put_dir.py`, затем
-`systemctl --user restart radio.service`.
+Деплой кода: залить `src/` через `..\tools\rpi_put_dir.py`, затем
+`systemctl --user restart radio-browser.service` (снапшот/откат — см.
+[`docs/operations/OPERATIONS.md`](docs/operations/OPERATIONS.md)).
+
+## Конфигурация
+
+Рабочий конфиг — `/home/pi/radio/config.yaml` (секреты: доступ к серверу музыки).
+Образец — [`config.example.yaml`](config.example.yaml); отдельная секция `browser`
+описывает канал 8082 (порт, обменная папка, мультиюзер, обработчик плейлиста).
+Секреты **не коммитить**.
 
 ## Состав
 
 ```
-src/radio/   config, mpd, server_client, library_util, wave_store, wave_fetcher,
-             music_fetcher, autoplay, queue_ops, wavestate, titles, weather,
-             holidays, schedule, tts, announcements, jingles, stations, webapp, service,
-             playlist_handler   # локальный обработчик запросов на плейлист Библиотеки
-             browser/    # отдельный канал 8082 (config, state, playlists, fetcher, webapp, app)
-             templates/index.html, static/app.css, static/app.js   # UI 8081
-             templates/browser.html, static/browser.js             # UI 8082
-deploy/      mpd.conf, schedule.txt, bin/*.sh, systemd/*, samba/*
-docs/        INDEX, images/
-             architecture/  ARCHITECTURE, SPEC
-             operations/    OPERATIONS, SERVER_CONTRACT, TESTING
-             history/       CHANGELOG, ROADMAP, LEGACY_NOTES
+src/radio/   config, server_client, library_util, wave_store, wave_fetcher,
+             titles, stations, playlist_handler          # живой код канала 8082
+             browser/   config, state, playlists, metadata, fetcher, webapp, app
+             static/, templates/                         # UI (browser.html, browser.js,
+                                                          #   library_player.js, app.css)
+             legacy/    архив 8081/BT/MPD (RPi3 + AIY Voice Kit, не используется)
+deploy/      bin/*.sh, systemd/*, samba/*
+docs/        INDEX, architecture/, operations/, history/, images/
 tests/       pytest (unit)
 ```
 
 ## Документация
 
-- [`<notes-file>`](<notes-file>) — хэндбук агента (правила, доступ, инварианты).
+- [`<notes-file>`](<notes-file>) — хэндбук агента (правила, доступ, инварианты, деплой).
 - [`docs/INDEX.md`](docs/INDEX.md) — карта всех доков.
-- [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md) · [`docs/operations/OPERATIONS.md`](docs/operations/OPERATIONS.md) ·
-  [`docs/operations/SERVER_CONTRACT.md`](docs/operations/SERVER_CONTRACT.md) · [`docs/operations/TESTING.md`](docs/operations/TESTING.md) ·
-  [`docs/history/CHANGELOG.md`](docs/history/CHANGELOG.md) · [`docs/history/ROADMAP.md`](docs/history/ROADMAP.md).
+- [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md) ·
+  [`docs/operations/OPERATIONS.md`](docs/operations/OPERATIONS.md) ·
+  [`docs/operations/SERVER_CONTRACT.md`](docs/operations/SERVER_CONTRACT.md) ·
+  [`docs/operations/TESTING.md`](docs/operations/TESTING.md) ·
+  [`docs/history/CHANGELOG.md`](docs/history/CHANGELOG.md) ·
+  [`docs/history/ROADMAP.md`](docs/history/ROADMAP.md).
 
 ## Что НЕ трогать
 

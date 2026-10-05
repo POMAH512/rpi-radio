@@ -71,7 +71,7 @@ class FakeServer:
 
 
 def _bcfg(remote_dir="/tmp/chan") -> BrowserConfig:
-    return BrowserConfig(remote_dir=remote_dir)
+    return BrowserConfig(remote_dir=remote_dir, playlist_handler="stub")
 
 
 def _scfg(cfg, remote_dir="/tmp/chan"):

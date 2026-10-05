@@ -26,7 +26,7 @@ class BrowserConfig:
     host: str = "0.0.0.0"
     port: int = 8082
     #: Обменная папка ВТОРОГО канала на внешнем сервере (пишет request.txt, читает playlist.txt).
-    remote_dir: str = "/home/Roman/youtubot/downloads/pi-browser"
+    remote_dir: str = "/home/user/youtubot/downloads/pi-browser"
     request_name: str = "request.txt"
     playlist_name: str = "playlist.txt"
     known_name: str = "known.txt"
@@ -52,7 +52,7 @@ class BrowserConfig:
     #: Многопользовательский режим: у каждого `sid` — своя очередь/волна/канал.
     multiuser: bool = False
     #: Корень per-user каналов на сервере; канал = ``channels_root/<sid>``.
-    channels_root: str = "/home/Roman/youtubot/downloads/web"
+    channels_root: str = "/home/user/youtubot/downloads/web"
     #: Через сколько секунд без активности сессию можно чистить (7 дней).
     session_ttl_seconds: float = 604800.0
     #: Готовый JSON-плейлист библиотеки для легаси-сессии ``"public"``.
@@ -60,8 +60,8 @@ class BrowserConfig:
     playlist_path: str = "/home/pi/radio/data/library_playlist.json"
     #: Корень «дисковой» ветки библиотеки (source="disk").
     archive_dir: str = "/media/pi/1TB/Music"
-    #: Реализация обработчика запросов на плейлист (сейчас только "stub").
-    playlist_handler: str = "stub"
+    #: Обработчик запросов на плейлист Библиотеки: "reco" (движок на Pi) или "stub" (встроенная заглушка).
+    playlist_handler: str = "reco"
     #: Сколько треков отдаёт обработчик на один запрос (по умолчанию 20).
     default_playlist_size: int = 20
 

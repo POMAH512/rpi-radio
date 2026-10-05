@@ -62,7 +62,7 @@ browser:
   # <channels_root>/<sid> на сервере и своя очередь/волна. Требует, чтобы
   # серверный pi.py авто-обнаруживал папки в channels_root (см. <notes-file>).
   multiuser: false
-  channels_root: /home/Roman/youtubot/downloads/web
+  channels_root: /home/user/youtubot/downloads/web
   session_ttl_seconds: 604800   # 7 дней без активности -> сессию можно чистить
   # --- Персональные плейлисты Библиотеки (вкладка «Библиотека») ---
   # У каждого устройства свой JSON: public -> data/library_playlist.json,

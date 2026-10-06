@@ -815,6 +815,7 @@ body.has-cover::after {
 
 .order-input {
   flex-grow: 1;
+  min-width: 0;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: var(--border-radius-md);
@@ -893,6 +894,7 @@ body.cover-light .order-input::placeholder {
   flex-wrap: nowrap;
   gap: 12px;
   margin: 4px 0 16px 0;
+  padding: 0 16px;
 }
 
 .is-browser #tab-content-library .library-header h2 {

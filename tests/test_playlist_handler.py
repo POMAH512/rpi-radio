@@ -246,3 +246,107 @@ def test_parse_size_spelled_out_ru_count():
 def test_parse_size_words_do_not_misfire():
     for query in ("трэп 2015-2020", "170 bpm", "музыка 90-х"):
         assert ph.parse_size(query, 20) == (20, 0.0, query)
+
+
+def test_parse_size_count_tolerates_filler_words():
+    # прилагательное/слова между числом и существительным-счётчиком
+    assert ph.parse_size("50 спокойных песен в дорогу", 20)[:2] == (50, 0.0)
+    assert ph.parse_size("50 коротких треков", 20)[:2] == (50, 0.0)
+    assert ph.parse_size("20 спокойных треков для дороги", 20)[:2] == (20, 0.0)
+    # без числа — дефолт, ничего не меняется
+    assert ph.parse_size("спокойных песен в дорогу", 20)[:2] == (20, 0.0)
+    # не ломаем базовые случаи
+    assert ph.parse_size("50 песен", 20)[:2] == (50, 0.0)
+    assert ph.parse_size("50 треков", 20)[:2] == (50, 0.0)
+    assert ph.parse_size("на 50 треков", 20)[:2] == (50, 0.0)
+    assert ph.parse_size("50 songs", 20)[:2] == (50, 0.0)
+
+
+def test_parse_size_count_negative_and_composite_cases():
+    # дефис без пробела — не счётчик
+    assert ph.parse_size("50-летие", 20)[:2] == (20, 0.0)
+    # «20 лет» не должно перебивать реальный счётчик дальше по строке
+    assert ph.parse_size("20 лет и 5 песен", 20)[:2] == (5, 0.0)
+    # составное числительное остаётся «жадным»
+    assert ph.parse_size("пятьдесят пять песен", 20)[:2] == (55, 0.0)
+    # не-счётное существительное не матчится
+    assert ph.parse_size("5 километров", 20)[:2] == (20, 0.0)
+
+
+def test_strip_size_prefers_empty_leftover_when_phrase_is_whole_query():
+    # фраза размера покрывает весь запрос — отдаём пустой остаток, не исходник
+    assert ph.parse_size("5 треков", 20) == (5, 0.0, "")
+    # а при наличии остатка он сохраняется
+    assert ph.parse_size("5 треков рэпа", 20) == (5, 0.0, "рэпа")
+    # запрос вообще без фразы размера — исходник без изменений
+    assert ph.parse_size("лоу-фай", 20) == (20, 0.0, "лоу-фай")
+
+
+def _capture_reco_body(monkeypatch):
+    captured = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"items": []}).encode("utf-8")
+
+    def fake_urlopen(req, *a, **k):
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _Resp()
+
+    monkeypatch.setattr(ph.urllib.request, "urlopen", fake_urlopen)
+    return captured
+
+
+def test_reco_clamps_parsed_count_to_max_count(monkeypatch):
+    captured = _capture_reco_body(monkeypatch)
+
+    result = ph.handle(
+        "5000 треков",
+        library="/nope",
+        archive="/nope",
+        count=20,
+        sid="s",
+        handler=ph.RECO,
+        max_count=100,
+    )
+
+    assert result["accepted"] is True
+    assert captured["body"]["top"] == 100
+
+
+def test_reco_without_max_count_keeps_parsed_count(monkeypatch):
+    captured = _capture_reco_body(monkeypatch)
+
+    ph.handle(
+        "5000 треков",
+        library="/nope",
+        archive="/nope",
+        count=20,
+        sid="s",
+        handler=ph.RECO,
+    )
+
+    assert captured["body"]["top"] == 5000
+
+
+def test_reco_duration_mode_not_clamped(monkeypatch):
+    captured = _capture_reco_body(monkeypatch)
+
+    ph.handle(
+        "3 часа рока",
+        library="/nope",
+        archive="/nope",
+        count=20,
+        sid="s",
+        handler=ph.RECO,
+        max_count=100,
+    )
+
+    assert captured["body"]["top"] == 0
+    assert captured["body"]["minutes"] == 180.0

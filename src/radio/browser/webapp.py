@@ -406,6 +406,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             count=count,
             sid=sid,
             handler=bcfg.playlist_handler,
+            max_count=bcfg.max_playlist_size,
         )
         # Пустой ответ/сбой движка не должен молча стирать личный плейлист.
         if not result["tracks"] or not result["accepted"]:

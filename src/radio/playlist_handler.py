@@ -87,7 +87,8 @@ _MINUTES_RE = re.compile(
     re.IGNORECASE,
 )
 _COUNT_RE = re.compile(
-    rf"(?<!\w){_PREP}(?P<num>{_NUM})\s+"
+    rf"(?<!\w){_PREP}(?P<num>{_NUM})"
+    r"(?:\s+(?!\d)\w+){0,3}\s+"
     r"(?:трек\w*|пес(?:ен|н)\w*|штук\w*|tracks?|songs?|items?)(?!\w)",
     re.IGNORECASE,
 )
@@ -118,11 +119,18 @@ def _num_value(text: str) -> float:
 
 
 def _strip_size(query: str, match: re.Match, original: str) -> str:
-    """Вырезать найденную фразу размера, схлопнуть пробелы, убрать висячий предлог."""
+    """Вырезать найденную фразу размера, схлопнуть пробелы, убрать висячий предлог.
+
+    Возвращает исходный запрос только если реально ничего не вырезано (пустой
+    матч). Если фраза размера покрывала весь запрос — отдаём пустую строку, а не
+    исходник (иначе «5 треков» вернулось бы целиком и размер вернулся бы в запрос).
+    """
+    if match.start() == match.end():
+        return original
     cleaned = query[: match.start()] + " " + query[match.end() :]
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     cleaned = _LEAD_RE.sub("", cleaned).strip()
-    return cleaned or original
+    return cleaned
 
 
 def parse_size(query: str, default_count: int) -> tuple[int, float, str]:
@@ -154,8 +162,15 @@ def parse_size(query: str, default_count: int) -> tuple[int, float, str]:
     return (max(0, int(default_count)), 0.0, original)
 
 
-def _stub(query: str, library: str, archive: str, count: int, sid: str, rng) -> dict:
-    """Заглушка: N случайных треков с РПи (детерминированно по ``sid``+``query``)."""
+def _stub(
+    query: str, library: str, archive: str, count: int, sid: str, rng,
+    max_count: int | None = None,
+) -> dict:
+    """Заглушка: N случайных треков с РПи (детерминированно по ``sid``+``query``).
+
+    ``max_count`` принимается для единого интерфейса с ``_reco``, но игнорируется:
+    заглушка уже ограничена ``count`` на входе.
+    """
     names = library_util.audio_files_in(library)
     n = max(0, int(count))
     if not names or n == 0:
@@ -184,14 +199,22 @@ def _reco_entry(archive: str, item: dict) -> dict:
     }
 
 
-def _reco(query: str, library: str, archive: str, count: int, sid: str, rng) -> dict:
+def _reco(
+    query: str, library: str, archive: str, count: int, sid: str, rng,
+    max_count: int | None = None,
+) -> dict:
     """Плейлист из движка reco-api (CLAP, при желании BPM).
 
     Результат не подменяется случайными треками: пустой ответ движка и его
     недоступность честно сообщаются вызывающей стороне (``tracks=[]``),
     чтобы вызывающий код сам решил, трогать ли текущий плейлист.
+
+    ``max_count`` ограничивает сверху запрошенное из текста число треков
+    (``top``); ``top == 0`` (режим длительности) не трогаем.
     """
     top, minutes, clean = parse_size(query, max(1, int(count or 20)))
+    if max_count and top > max_count:
+        top = max_count
     payload = json.dumps({"query": clean, "top": top, "minutes": minutes}).encode("utf-8")
     req = urllib.request.Request(
         f"{RECO_API_URL}/playlist",
@@ -233,10 +256,15 @@ def handle(
     sid: str = "public",
     handler: str = STUB,
     rng=None,
+    max_count: int | None = None,
 ) -> dict:
     """Сгенерировать плейлист под запрос ``query``.
 
     Возвращает ``{"accepted": bool, "message": str, "tracks": list[dict]}``.
     ``rng`` — необязательный ``random.Random`` (для тестов/детерминизма).
+    ``max_count`` — необязательный верхний предел для числа треков, заданного
+    текстом запроса (``None`` — поведение как раньше).
     """
-    return get_handler(handler)(query, library, archive, count, sid, rng)
+    return get_handler(handler)(
+        query, library, archive, count, sid, rng, max_count=max_count
+    )

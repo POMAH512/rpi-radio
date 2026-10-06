@@ -11,7 +11,10 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import tempfile
+import time
 import zipfile
 from urllib.parse import quote
 
@@ -79,6 +82,129 @@ def _remove_file(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+#: Запас свободного места в каталоге экспорта, который не трогаем (256 МБ).
+_EXPORT_FREE_MARGIN = 256 * 1024 * 1024
+#: Возраст (сек), после которого подвисший ``*.zip`` экспорта можно удалять.
+_EXPORT_STALE_AGE = 30 * 60
+
+
+def _export_temp_dir(bcfg) -> str:
+    """Каталог для временного ZIP-экспорта подборки (НЕ ``/tmp``).
+
+    Приоритет: ``browser.export_temp_dir`` из конфига → подкаталог ``export_tmp``
+    рядом с ``playlist_path`` (обычно ``/home/pi/radio/data/export_tmp``). При
+    невозможности создать каталог — откат на системный temp. Каталог создаётся
+    идемпотентно.
+    """
+    want = str(getattr(bcfg, "export_temp_dir", "") or "").strip()
+    if not want:
+        playlist_path = str(getattr(bcfg, "playlist_path", "") or "")
+        data_dir = os.path.dirname(playlist_path) if playlist_path else ""
+        want = os.path.join(data_dir, "export_tmp") if data_dir else tempfile.gettempdir()
+    try:
+        os.makedirs(want, exist_ok=True)
+        return want
+    except OSError as exc:
+        logger.warning("export-zip: не удалось создать каталог %s: %s", want, exc)
+        return tempfile.gettempdir()
+
+
+def _cleanup_stale_archives(temp_dir: str, max_age: float = _EXPORT_STALE_AGE) -> None:
+    """Best-effort удалить подвисшие ``*.zip`` старше ``max_age`` (прерванные скачивания)."""
+    try:
+        now = time.time()
+        for entry in os.scandir(temp_dir):
+            if not entry.name.endswith(".zip") or not entry.is_file():
+                continue
+            try:
+                if now - entry.stat().st_mtime > max_age:
+                    os.remove(entry.path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+#: Качество MP3-транскодинга -> аргументы ffmpeg (``V0`` = LAME VBR ~245 kbps).
+_MP3_QUALITY_ARGS: dict[str, list[str]] = {
+    "V0": ["-q:a", "0"],
+    "320k": ["-b:a", "320k"],
+    "192k": ["-b:a", "192k"],
+}
+
+
+def _mp3_quality_args(quality) -> list[str]:
+    """Аргументы качества ffmpeg по имени из конфига (неизвестное -> ``V0``)."""
+    return _MP3_QUALITY_ARGS.get(str(quality or "").strip(), _MP3_QUALITY_ARGS["V0"])
+
+
+def _ffmpeg_bin(bcfg) -> str | None:
+    """Путь к ``ffmpeg``: из ``bcfg.ffmpeg_path`` или из PATH; ``None`` — нет."""
+    want = str(getattr(bcfg, "ffmpeg_path", "") or "").strip()
+    if want:
+        return want
+    return shutil.which("ffmpeg")
+
+
+def _ffmpeg_prefix(ffmpeg: str) -> list[str]:
+    """Команда ffmpeg с пониженным приоритетом (не задушить радиопоток).
+
+    Понижаем через ``nice``/``ionice``, если оба есть; иначе — голый ffmpeg
+    (мягкая деградация: лучше медленнее, чем совсем никак).
+    """
+    if shutil.which("nice") and shutil.which("ionice"):
+        return ["nice", "-n", "10", "ionice", "-c", "2", "-n", "7", ffmpeg]
+    return [ffmpeg]
+
+
+def _transcode_to_mp3(
+    bcfg, temp_dir: str, src_path: str, artist: str, title: str, ffmpeg: str,
+) -> str | None:
+    """Перекодировать ``src_path`` в MP3 во временный файл ``temp_dir``.
+
+    Теги (``artist``/``title``, ID3v2.3) и парная обложка (``<base>.jpg``) — если
+    есть. Возвращает путь к готовому ``.mp3`` либо ``None`` (нет ffmpeg/сбой) —
+    вызывающий просто пропускает трек. Огрызки удаляются.
+    """
+    try:
+        fd, out_path = tempfile.mkstemp(suffix=".mp3", dir=temp_dir)
+        os.close(fd)
+    except OSError as exc:
+        logger.warning("export-zip: не создать временный .mp3: %s", exc)
+        return None
+
+    cover = library_util.cover_path_for(src_path)
+    if not os.path.isfile(cover):
+        cover = None
+
+    cmd = [*_ffmpeg_prefix(ffmpeg), "-y", "-i", src_path]
+    if cover:
+        cmd += ["-i", cover]
+    cmd += ["-vn", "-c:a", "libmp3lame", "-id3v2_version", "3"]
+    if artist:
+        cmd += ["-metadata", f"artist={artist}"]
+    if title:
+        cmd += ["-metadata", f"title={title}"]
+    cmd += _mp3_quality_args(getattr(bcfg, "export_mp3_quality", "V0"))
+    if cover:
+        cmd += ["-map", "0:a", "-map", "1:v", "-c:v", "copy",
+                "-disposition:v", "attached_pic"]
+    cmd += [out_path]
+
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+        )
+    except (OSError, ValueError) as exc:
+        logger.warning("export-zip: ffmpeg не запустился: %s", exc)
+        _remove_file(out_path)
+        return None
+    if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
+        _remove_file(out_path)
+        return None
+    return out_path
 
 
 def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
@@ -335,9 +461,14 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         """Собрать подборку в один ZIP и отдать файлом (окно «Сохранить как»).
 
         Принимает JSON телом или form-поле ``payload``: ``{source, folder,
-        files:[{file,artist,title,ext}]}``. В архив попадают только реально
-        существующие аудиофайлы источника; имена — ``Исполнитель - Название.ext``
-        (+ ``.m3u8``). Файлы РПи/битые/выходящие за корень — пропускаются.
+        files:[{file,artist,title,ext}]}`` + необязательный ``format``
+        (``"mp3"`` | ``"original"``; отсутствует/невалиден -> ``bcfg.export_format``).
+        Формат ``mp3`` (дефолт; веб-UI его не шлёт) отдаёт MP3: mp3-источники
+        копируются как есть, остальные перекодируются ffmpeg в MP3 (libmp3lame,
+        теги, парная обложка). Сбой/отсутствие ffmpeg -> трек пропускается, запрос
+        не срывается. В архив попадают только реально существующие аудиофайлы
+        источника; имена — ``Исполнитель - Название.ext`` (+ ``.m3u8``). Файлы
+        РПи/битые/выходящие за корень — пропускаются.
         """
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
@@ -361,8 +492,27 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         zip_root = _safe_zip_name(data.get("folder")) or f"podborka_{stamp}"
 
+        # Куда класть временный архив/транскоды. НЕ /tmp: на Pi это tmpfs на
+        # 256 МБ, и несжатый ZIP подборки туда не влезает (ENOSPC). См.
+        # _export_temp_dir. Нужен до транскодинга (пишем .mp3 туда же).
+        temp_dir = _export_temp_dir(bcfg)
+        _cleanup_stale_archives(temp_dir)
+
+        # Формат вывода: из JSON-тела/payload (или отдельного form-поля), иначе
+        # из конфига. Невалидное значение -> дефолт конфига -> mp3.
+        fmt = str(data.get("format") or request.form.get("format") or "").strip().lower()
+        if fmt not in ("mp3", "original"):
+            fmt = str(getattr(bcfg, "export_format", "mp3") or "mp3").strip().lower()
+        if fmt not in ("mp3", "original"):
+            fmt = "mp3"
+
+        # ffmpeg нужен только для mp3-режима и только для не-mp3 источников.
+        ffmpeg = _ffmpeg_bin(bcfg) if fmt == "mp3" else None
+
         used: set = set()
-        entries: list = []
+        plan: list = []       # {src, arcname, src_ext}
+        skipped = 0           # пропущенные треки (нет ffmpeg/сбой транскода)
+        needed = 0            # оценка размера (исходники >= mp3 — консервативно)
         for it in files:
             if not isinstance(it, dict):
                 continue
@@ -370,34 +520,103 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             path = library_util.resolve_in(root, rel) if rel else None
             if path is None or not os.path.isfile(path):
                 continue
-            ext = os.path.splitext(path)[1]
+            src_ext = os.path.splitext(path)[1]
+            # mp3-режим без ffmpeg: не-mp3 треки сразу пропускаем (без транскода).
+            if fmt == "mp3" and src_ext.lower() != ".mp3" and not ffmpeg:
+                skipped += 1
+                continue
+            out_ext = ".mp3" if fmt == "mp3" else src_ext
             artist = _safe_zip_name(it.get("artist"))
             title = _safe_zip_name(it.get("title")) or _safe_zip_name(
                 os.path.splitext(os.path.basename(path))[0]
             )
             base = f"{artist} - {title}" if artist else title
             name = _unique_zip_name(
-                _safe_zip_name(base + ext) or ("track" + ext), used
+                _safe_zip_name(base + out_ext) or ("track" + out_ext), used
             )
-            entries.append((path, f"{zip_root}/{name}"))
+            plan.append({
+                "src": path,
+                "arcname": f"{zip_root}/{name}",
+                "src_ext": src_ext,
+                "artist": artist,
+                "title": title,
+            })
+            try:
+                needed += os.path.getsize(path)
+            except OSError:
+                pass
 
-        if not entries:
+        if not plan:
             return jsonify({"ok": False, "error": "Нет доступных файлов"}), 400
 
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
-        tmp_path = tmp.name
-        tmp.close()
+        # Pre-flight: оцениваем суммарный размер и свободное место. Лучше
+        # вернуть понятный 507, чем словить ENOSPC на середине записи и отдать 500.
         try:
+            free = shutil.disk_usage(temp_dir).free
+        except OSError as exc:
+            logger.warning("export-zip: не удалось оценить место: %s", exc)
+            needed = free = None
+        if needed is not None and free is not None and needed + _EXPORT_FREE_MARGIN > free:
+            return jsonify({
+                "ok": False,
+                "error": "Подборка слишком большая для сохранения — уменьшите список треков",
+            }), 507
+
+        tmp_path = None
+        tmp_mp3: set = set()   # временные .mp3 — чистим на любой ошибке
+        names: list = []
+        try:
+            tmp = tempfile.NamedTemporaryFile(
+                delete=False, suffix=".zip", dir=temp_dir
+            )
+            tmp_path = tmp.name
+            tmp.close()
             with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
-                names = []
-                for disk_path, arcname in entries:
-                    zf.write(disk_path, arcname)
-                    names.append(os.path.basename(arcname))
+                for item in plan:
+                    disk_path = item["src"]
+                    if fmt == "mp3" and item["src_ext"].lower() != ".mp3":
+                        if not ffmpeg:
+                            skipped += 1
+                            continue
+                        # Не-mp3 -> транскод во временный .mp3 в ТОМ ЖЕ каталоге;
+                        # после записи в ZIP сразу удаляем (не плодим копии).
+                        disk_path = _transcode_to_mp3(
+                            bcfg, temp_dir, item["src"],
+                            item["artist"], item["title"], ffmpeg,
+                        )
+                        if disk_path is None:
+                            skipped += 1
+                            continue
+                        tmp_mp3.add(disk_path)
+                    zf.write(disk_path, item["arcname"])
+                    names.append(os.path.basename(item["arcname"]))
+                    if disk_path in tmp_mp3:
+                        _remove_file(disk_path)
+                        tmp_mp3.discard(disk_path)
+                if not names:
+                    _remove_file(tmp_path)
+                    tmp_path = None
+                    return jsonify({"ok": False, "error": "Нет доступных файлов"}), 400
                 m3u = "#EXTM3U\n" + "".join(n + "\n" for n in names)
                 zf.writestr(f"{zip_root}/podborka_{stamp}.m3u8", m3u.encode("utf-8"))
-        except Exception:
-            _remove_file(tmp_path)
-            raise
+        except OSError as exc:
+            # ENOSPC и прочие ошибки ФС: чистим огрызки и отвечаем JSON, а не 500.
+            if tmp_path:
+                _remove_file(tmp_path)
+            for p in tmp_mp3:
+                _remove_file(p)
+            logger.warning("export-zip: %s", exc)
+            return jsonify({
+                "ok": False,
+                "error": "Подборка слишком большая для сохранения — уменьшите список треков",
+            }), 507
+        except Exception as exc:  # noqa: BLE001 — не отдаём HTML-500 наружу
+            if tmp_path:
+                _remove_file(tmp_path)
+            for p in tmp_mp3:
+                _remove_file(p)
+            logger.warning("export-zip: неожиданная ошибка: %s", exc)
+            return jsonify({"ok": False, "error": "Не удалось собрать архив"}), 500
 
         response = send_file(
             tmp_path,
@@ -406,6 +625,8 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             download_name=f"podborka_{zip_root}.zip",
         )
         response.call_on_close(lambda: _remove_file(tmp_path))
+        # Диагностика: сколько треков не удалось перекодировать (тело не меняем).
+        response.headers["X-Skipped-Tracks"] = str(skipped)
         return response
 
     # --- чтение -----------------------------------------------------------

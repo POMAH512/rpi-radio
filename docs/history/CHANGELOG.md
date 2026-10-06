@@ -260,3 +260,26 @@
   8081-only (`radio.service`/`radio-mpd.service`/`radio-bluetooth.service`/`mpd.conf`/
   `schedule.txt`/`ensure-jbl.sh`), фронтенд 8081 и тесты 8081-only.
 - Тесты: **207 passed** (набор сокращён до живого кода).
+
+## Экспорт подборки в MP3 по умолчанию (2026-10-06)
+- Веб-кнопка «Сохранить» теперь всегда отдаёт ZIP с **MP3**: магнитола в машине
+  играет только MP3, поэтому не-mp3 треки (`.flac/.ogg/.m4a/.opus/.wav/…`)
+  перекодируются в MP3, а `.mp3` копируются байт-в-байт (без перекодирования).
+- Контракт `POST /api/browser/export-zip`: необязательное поле `format`
+  (`"mp3"` — дефолт; `"original"` — исходные файлы) в JSON-теле или form-поле
+  `payload`; отсутствие/невалидное значение → `browser.export_format`. Веб-UI
+  (`library_player.js`) формат не шлёт → mp3.
+- Транскод — `ffmpeg -y -i <src> -vn -c:a libmp3lame -id3v2_version 3
+  -metadata artist=… -metadata title=… (<-q:a 0>|<-b:a 320k|192k) <out.mp3>`;
+  при наличии парной `<base>.jpg` — `-i <cover> -map 0:a -map 1:v -c:v copy
+  -disposition:v attached_pic` (обложка в теге). Приоритет понижается через
+  `nice`/`ionice` (если есть), чтобы не задушить радиопоток. Временные `.mp3`
+  пишутся в тот же `export_temp_dir` и удаляются сразу после записи в ZIP.
+- Отсутствие `ffmpeg`/сбой трека → трек **пропускается** (счётчик в заголовке
+  `X-Skipped-Tracks`), запрос не срывается. ENOSPC-fix сохранён: pre-flight guard
+  по размеру исходников (>= mp3, консервативно) → `507`, прочие ошибки → `500`.
+- Новые поля `browser`: `export_format` (`"mp3"`), `export_mp3_quality` (`"V0"`),
+  `ffmpeg_path` (пусто → `shutil.which("ffmpeg")`); задокументированы в
+  `config.example.yaml`.
+- Тесты: `tests/test_browser_app.py` (+5: транскод по умолчанию, passthrough mp3,
+  `original`, нет ffmpeg, встраивание обложки). Набор зелёный.

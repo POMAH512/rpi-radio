@@ -60,6 +60,18 @@ class BrowserConfig:
     playlist_path: str = "/home/pi/radio/data/library_playlist.json"
     #: Корень «дисковой» ветки библиотеки (source="disk").
     archive_dir: str = "/media/pi/1TB/Music"
+    #: Каталог для временного ZIP-экспорта подборки (пусто = ``<data>/export_tmp``,
+    #: где ``<data>`` — каталог ``playlist_path``). Специально НЕ ``/tmp``: на Pi
+    #: это tmpfs всего на 256 МБ, и несжатый архив туда не влезает (ENOSPC).
+    export_temp_dir: str = ""
+    #: Формат экспорта подборки: ``"mp3"`` (не-mp3 треки перекодируются в MP3;
+    #: магнитола играет только MP3) или ``"original"`` (исходные файлы). Дефолт
+    #: используется, если запрос не задал ``format``; веб-UI формат не шлёт -> MP3.
+    export_format: str = "mp3"
+    #: Качество MP3-транскодинга: ``"V0"`` (LAME VBR ~245 kbps) | ``"320k"`` | ``"192k"``.
+    export_mp3_quality: str = "V0"
+    #: Путь к ``ffmpeg`` (пусто -> искать в PATH через ``shutil.which("ffmpeg")``).
+    ffmpeg_path: str = ""
     #: Обработчик запросов на плейлист Библиотеки: "reco" (движок на Pi) или "stub" (встроенная заглушка).
     playlist_handler: str = "reco"
     #: Сколько треков отдаёт обработчик на один запрос, если размер не задан.

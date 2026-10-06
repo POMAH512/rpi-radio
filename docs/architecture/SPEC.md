@@ -203,7 +203,8 @@ def handle(
 class BrowserConfig: ...     # port, remote_dir, list_target, cooldown_seconds, pending_seconds,
                              # server_refill_at, wave_stall_seconds, fallback_enabled/station,
                              # multiuser, channels_root, session_ttl_seconds, playlist_path,
-                             # archive_dir, playlist_handler, default_playlist_size, ...
+                             # archive_dir, playlist_handler, default_playlist_size,
+                             # export_temp_dir, export_format, export_mp3_quality, ffmpeg_path, ...
 
 def load(path=None) -> tuple[Config, BrowserConfig, server_cfg]
 def server_holder(server_cfg)                 # обёртка для MusicServer (cfg.music_server)
@@ -320,7 +321,13 @@ Flask-приложение 8082 (`create_app(cfg, bcfg, server_cfg, server_facto
 - `GET /api/browser/track/<source>/<file>` (Range; `source`=internal|disk),
   `GET /api/browser/trackcover/<source>/<file>` (без состояния);
 - `GET /api/browser/playlist`; `POST /api/browser/playlist/remove`,
-  `POST /api/browser/playlist/order {query}`, `POST /api/browser/export-zip`;
+  `POST /api/browser/playlist/order {query}`;
+- `POST /api/browser/export-zip` — подборка одним ZIP. Поле `format`: `mp3`
+  (дефолт; веб-UI его не шлёт) — не-mp3 треки перекодируются в MP3
+  (ffmpeg/libmp3lame, `-id3v2_version 3`, V0, парная `.jpg` как `attached_pic`),
+  mp3 копируются как есть; `original` — исходные файлы. Нет ffmpeg/сбой транскода →
+  трек пропускается (счётчик в `X-Skipped-Tracks`), запрос не срывается. `507` —
+  мало места (pre-flight), `500` — прочая ошибка сборки;
 - `POST /api/browser/play|advance|remove|order`, `POST /api/browser/library/delete`.
 
 `_song_view(name)` отдаёт `cover: true/false` (клиент строит URL сам); `_asset_ver` — cache-busting

@@ -9,8 +9,10 @@ import os
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from radio.browser import state
+from radio.browser import webapp as webapp_mod
 from radio.browser.config import BrowserConfig
 from radio.browser.fetcher import BrowserFetcher
 from radio.browser.webapp import create_app
@@ -1105,8 +1107,11 @@ def test_trackcover_route_serves_and_404(cfg, tmp_path):
 
 # --- экспорт подборки одним ZIP (POST .../export-zip) ---------------------
 
-def _zip_payload(folder, records):
-    return {"source": "disk", "folder": folder, "files": records}
+def _zip_payload(folder, records, fmt=None):
+    payload = {"source": "disk", "folder": folder, "files": records}
+    if fmt is not None:
+        payload["format"] = fmt
+    return payload
 
 
 def test_export_zip_packages_disk_tracks(cfg, tmp_path):
@@ -1127,7 +1132,7 @@ def test_export_zip_packages_disk_tracks(cfg, tmp_path):
         {"file": "notes.txt", "artist": "X", "title": "Y", "ext": ".txt"},
         {"file": "missing.ogg", "artist": "X", "title": "Y", "ext": ".ogg"},
         {"file": "../../etc/passwd", "artist": "X", "title": "Y", "ext": ""},
-    ])
+    ], fmt="original")
     resp = client.post("/api/browser/export-zip", data={"payload": json.dumps(payload)})
 
     assert resp.status_code == 200
@@ -1155,6 +1160,7 @@ def test_export_zip_accepts_json_body_and_internal_source(cfg, tmp_path):
     payload = {
         "source": "internal",
         "folder": "",
+        "format": "original",
         "files": [{"file": "int.ogg", "artist": "", "title": "", "ext": ".ogg"}],
     }
     resp = client.post("/api/browser/export-zip", json=payload)
@@ -1178,6 +1184,229 @@ def test_export_zip_validation_errors(cfg, tmp_path):
     assert client.post(
         base, json={"source": "disk", "files": [{"file": "missing.ogg"}]}
     ).status_code == 400
+
+
+def test_export_zip_spools_into_export_temp_dir_and_cleans_up(cfg, tmp_path, monkeypatch):
+    """Временный ZIP пишется в ``export_temp_dir`` и удаляется после ответа."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.ogg").write_bytes(b"ONE")
+    export_dir = tmp_path / "export_spool"
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), export_temp_dir=str(export_dir))
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    # Ловим настоящий Response: тестовый клиент оборачивает его и теряет
+    # call_on_close, поэтому проверяем очистку на нём напрямую.
+    captured = {}
+    real_send = webapp_mod.send_file
+
+    def _capture(*args, **kwargs):
+        response = real_send(*args, **kwargs)
+        captured["response"] = response
+        return response
+
+    monkeypatch.setattr(webapp_mod, "send_file", _capture)
+
+    payload = _zip_payload("Подборка", [
+        {"file": "a.ogg", "artist": "A", "title": "B", "ext": ".ogg"},
+    ], fmt="original")
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].startswith("application/zip")
+    assert resp.data[:2] == b"PK"
+    # архив собран внутри export_temp_dir (а не в системном /tmp)
+    assert len(list(export_dir.glob("*.zip"))) == 1
+    # после закрытия ответа временный архив убран (call_on_close)
+    captured["response"].close()
+    assert list(export_dir.glob("*.zip")) == []
+
+
+def test_export_zip_insufficient_storage_returns_507(cfg, tmp_path, monkeypatch):
+    """Не хватает места (pre-flight) -> 507 JSON, без частичного файла и без 500."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.ogg").write_bytes(b"ONE")
+    export_dir = tmp_path / "export_spool"
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), export_temp_dir=str(export_dir))
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    # Свободного места меньше, чем нужно (+ запас) — срабатывает guard.
+    monkeypatch.setattr(
+        "radio.browser.webapp.shutil.disk_usage",
+        lambda _path: SimpleNamespace(total=1, used=1, free=1024),
+    )
+    payload = _zip_payload("Подборка", [
+        {"file": "a.ogg", "artist": "A", "title": "B", "ext": ".ogg"},
+    ], fmt="original")
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 507
+    body = resp.get_json()
+    assert body["ok"] is False and body["error"]
+    # частичный архив не создан
+    assert list(export_dir.glob("*.zip")) == []
+
+
+def test_export_zip_creates_missing_export_temp_dir(cfg, tmp_path):
+    """Если каталог экспорта отсутствует — он создаётся на лету."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.ogg").write_bytes(b"ONE")
+    export_dir = tmp_path / "nested" / "export_spool"
+    assert not export_dir.exists()
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), export_temp_dir=str(export_dir))
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    payload = _zip_payload("Подборка", [
+        {"file": "a.ogg", "artist": "A", "title": "B", "ext": ".ogg"},
+    ], fmt="original")
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 200
+    assert export_dir.is_dir()
+
+
+def _fake_ffmpeg_run(calls):
+    """Фейковый ``subprocess.run``: пишет байты в выходной файл (последний арг)."""
+    def run(cmd, **kwargs):
+        calls.append(list(cmd))
+        Path(cmd[-1]).write_bytes(b"MP3DATA")
+        return SimpleNamespace(returncode=0)
+    return run
+
+
+def _ffmpeg_only(name):
+    """``shutil.which``-заглушка: доступен только ffmpeg (без nice/ionice)."""
+    return "ffmpeg" if name == "ffmpeg" else None
+
+
+def test_export_zip_mp3_default_transcodes_non_mp3(cfg, tmp_path, monkeypatch):
+    """Без ``format`` -> дефолт mp3: не-mp3 перекодируется (libmp3lame, V0),
+    в ZIP и ``.m3u8`` попадает ``.mp3``-имя."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.flac").write_bytes(b"FLACDATA")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    calls = []
+    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+
+    payload = _zip_payload("Подборка", [
+        {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},
+    ])
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 200
+    assert resp.headers.get("X-Skipped-Tracks") == "0"
+    with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+        names = zf.namelist()
+        assert "Подборка/A - B.mp3" in names
+        assert not any(n.endswith(".flac") for n in names)
+        assert zf.read("Подборка/A - B.mp3") == b"MP3DATA"
+        m3u = zf.read(next(n for n in names if n.endswith(".m3u8"))).decode("utf-8")
+    assert "A - B.mp3" in m3u
+    assert calls, "ffmpeg должен быть вызван"
+    assert "libmp3lame" in calls[0]
+    assert "-q:a" in calls[0] and "0" in calls[0]        # V0 по умолчанию
+    assert calls[0][-1].endswith(".mp3")
+
+
+def test_export_zip_mp3_source_passthrough_no_transcode(cfg, tmp_path, monkeypatch):
+    """mp3-источник копируется как есть: ffmpeg не вызывается, байты не меняются."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.mp3").write_bytes(b"ID3ORIGINAL")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    calls = []
+    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+
+    payload = _zip_payload("Подборка", [
+        {"file": "a.mp3", "artist": "A", "title": "B", "ext": ".mp3"},
+    ])
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+        assert zf.read("Подборка/A - B.mp3") == b"ID3ORIGINAL"
+    assert calls == []                                    # без транскода
+
+
+def test_export_zip_original_format_keeps_source(cfg, tmp_path, monkeypatch):
+    """``format: "original"`` -> исходные файлы, без транскода."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.flac").write_bytes(b"FLACDATA")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    calls = []
+    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+
+    payload = _zip_payload("Подборка", [
+        {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},
+    ], fmt="original")
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+        names = zf.namelist()
+        assert zf.read("Подборка/A - B.flac") == b"FLACDATA"
+        assert not any(n.endswith(".mp3") for n in names)
+    assert calls == []                                    # original не транскодит
+
+
+def test_export_zip_ffmpeg_missing_skips_non_mp3(cfg, tmp_path, monkeypatch):
+    """Нет ffmpeg -> не-mp3 пропускается, mp3 отдаётся, запрос успешен (200)."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.flac").write_bytes(b"FLACDATA")
+    (arc / "b.mp3").write_bytes(b"MP3ORIG")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    monkeypatch.setattr(webapp_mod.shutil, "which", lambda name: None)   # нет ffmpeg
+    payload = _zip_payload("Подборка", [
+        {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},
+        {"file": "b.mp3", "artist": "C", "title": "D", "ext": ".mp3"},
+    ])
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 200
+    assert resp.headers.get("X-Skipped-Tracks") == "1"
+    with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+        names = zf.namelist()
+        assert "Подборка/C - D.mp3" in names
+        assert zf.read("Подборка/C - D.mp3") == b"MP3ORIG"
+        assert not any(n.endswith(".flac") for n in names)
+
+
+def test_export_zip_mp3_embeds_sibling_cover(cfg, tmp_path, monkeypatch):
+    """Парная ``.jpg`` встраивается в MP3 как attached_pic (map 0:a + 1:v)."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "a.flac").write_bytes(b"FLACDATA")
+    (arc / "a.jpg").write_bytes(b"COVERJPG")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    calls = []
+    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+
+    payload = _zip_payload("Подборка", [
+        {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},
+    ])
+    resp = client.post("/api/browser/export-zip", json=payload)
+
+    assert resp.status_code == 200
+    assert calls
+    cmd = calls[0]
+    assert str(arc / "a.jpg") in cmd                     # обложка вторым -i
+    assert "attached_pic" in cmd
+    assert "0:a" in cmd and "1:v" in cmd                 # -map 0:a -map 1:v
+    assert "artist=A" in cmd and "title=B" in cmd
 
 
 def test_playlist_api_is_read_only(cfg, tmp_path):

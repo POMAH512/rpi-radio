@@ -174,7 +174,9 @@ System (root): `radio-music-copy.timer` — ночное копирование 
   `GET /api/browser/stream/<file>` (Range), `GET /api/browser/cover/<file>`,
   `GET /api/browser/playlist`, `GET /api/browser/track/<source>/<file>` (Range,
   `source`=`internal|disk`), `GET /api/browser/trackcover/<source>/<file>` (API плеера
-  библиотеки, без состояния), `POST /api/browser/export-zip` (подборка одним ZIP),
+  библиотеки, без состояния), `POST /api/browser/export-zip` (подборка одним ZIP;
+  `format`=`mp3` — дефолт: не-mp3 → MP3 через ffmpeg/libmp3lame, mp3 — как есть;
+  `original` — исходные файлы; веб-UI всегда `mp3`),
   `POST /api/browser/playlist/remove` (правит только JSON-плейлист владельца),
   `POST /api/browser/playlist/order {query}` (обработчик → новый личный плейлист),
   `POST /api/browser/play|advance|remove|order`.

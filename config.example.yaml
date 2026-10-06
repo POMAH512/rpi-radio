@@ -69,6 +69,16 @@ browser:
   # остальные -> data/library_playlists/<sid>.json. Физические файлы общие.
   playlist_path: /home/pi/radio/data/library_playlist.json  # легаси-плейлист "public"
   archive_dir: /media/pi/1TB/Music   # SSD-архив (source="disk")
+  # Каталог для временного ZIP-экспорта подборки. Пусто -> <data>/export_tmp
+  # (data = каталог playlist_path). НЕ /tmp: на Pi это tmpfs на 256 МБ, и
+  # несжатый архив подборки туда не влезает (No space left on device).
+  export_temp_dir: ""
+  # Формат экспорта подборки: "mp3" — не-mp3 треки перекодируются в MP3 (магнитола
+  # играет только MP3), mp3 копируются как есть; "original" — исходные файлы.
+  # Веб-UI формат не шлёт -> mp3. Качество/путь ffmpeg задаются ниже.
+  export_format: mp3
+  export_mp3_quality: V0         # качество MP3: "V0" (LAME VBR ~245 kbps) | "320k" | "192k"
+  ffmpeg_path: ""                # путь к ffmpeg; пусто -> искать в PATH (shutil.which)
   playlist_handler: reco        # обработчик запросов: "reco" (движок на Pi) или "stub"
   default_playlist_size: 20     # сколько треков отдаёт обработчик, если размер не задан
   max_playlist_size: 100        # верхняя граница запрошенного размера (clamp)

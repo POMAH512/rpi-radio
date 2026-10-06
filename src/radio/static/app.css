@@ -883,25 +883,23 @@ body.cover-light .order-input::placeholder {
   color: var(--bg-color);
 }
 
-/* Строка действия «Сохранить» под заголовком Библиотеки (8082).
-   Кнопка прижата к правому краю и стоит строго под кнопкой «Заказать»
-   из поля поиска — обе на одной вертикальной оси. */
-.is-browser #tab-content-library .library-actions {
+/* Шапка Библиотеки: заголовок и кнопка «Сохранить» на одной строке.
+   Кнопка прижата к правому краю. На узком экране заголовок сжимается
+   и обрезается многоточием — кнопка не переносится и не обрезается. */
+.is-browser #tab-content-library .library-header {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 0 16px;
-  /* Отрицательный верхний отступ «съедает» часть стандартного margin-bottom
-     заголовка (.section-header = 16px), оставляя 8px между заголовком и строкой.
-     Когда строка скрыта, этот margin не применяется и остаётся стандартные 16px. */
-  margin: -8px 0 16px 0;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 12px;
+  margin: 4px 0 16px 0;
 }
 
-/* Когда кнопка скрыта (телефон / не локальная сеть), убираем всю строку,
-   чтобы не оставался пустой отступ между заголовком и списком. */
-.is-browser #tab-content-library .library-actions:has(#library-save-btn[hidden]) {
-  display: none;
+.is-browser #tab-content-library .library-header h2 {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Кнопка «Сохранить» показывает себя только на ПК в локальной сети:
@@ -911,9 +909,9 @@ body.cover-light .order-input::placeholder {
   display: none !important;
 }
 
-/* «Заказать» (в поле поиска) и «Сохранить» (строка под заголовком) стоят
-   друг под другом и должны иметь одинаковую ширину. Фиксируем обе по ID,
-   иначе класс .btn-submit даёт content-driven ширину и они расходятся. */
+/* «Заказать» (в поле поиска) и «Сохранить» (в шапке Библиотеки) должны
+   иметь одинаковую ширину. Фиксируем обе по ID, иначе класс .btn-submit
+   даёт content-driven ширину и они расходятся. */
 #library-order-submit,
 #library-save-btn {
   width: 130px;

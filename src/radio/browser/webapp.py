@@ -96,21 +96,42 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     def _basename(path: str) -> str:
         return library_util.basename_no_ext(path)
 
+    def _resolve_track(rel) -> tuple[str, str] | None:
+        """Разрешить трек по ОБОИМ корням: SSD-архив (master) → SD-Библиотека.
+
+        Клиент присылает только имя/relpath и НЕ выбирает корень — это делает
+        сервер. Возвращает ``(abs_path, "disk"|"internal")`` либо ``None``.
+        """
+        return library_util.resolve_track(cfg.paths.library, bcfg.archive_dir, rel)
+
     def _song_view(name: str) -> dict:
         # Верхняя строка — название песни, нижняя — исполнитель. Источник
         # (диск/РПи) в подпись НЕ попадает. Файл может быть как именем внутри
-        # ``library/``, так и абсолютным путём — пробуем прочитать теги.
-        path = name if os.path.isabs(name) else os.path.join(cfg.paths.library, name)
+        # ``library/``/SSD-архива, так и абсолютным путём — пробуем прочитать теги.
+        # ``id`` всегда равно сохранённому в очереди имени (формат не меняем).
+        path = name if os.path.isabs(name) else None
+        source = None
+        if path is not None and os.path.isfile(path):
+            source = "internal"
+        else:
+            hit = _resolve_track(name)
+            if hit is not None:
+                path, source = hit
+            else:
+                path = None
         if path and os.path.isfile(path):
             artist, song_title = metadata.resolve_file(path)
+            cover = os.path.isfile(library_util.cover_path_for(path))
         else:
             artist, song_title = metadata.resolve(name)
+            cover = library_util.cover_exists(cfg.paths.library, name)
         return {
             "id": name,
             "title": song_title,
             "subtitle": artist,
             "duration": 0,
-            "cover": library_util.cover_exists(cfg.paths.library, name),
+            "cover": cover,
+            "source": source,
         }
 
     def _library_files() -> list[str]:
@@ -197,17 +218,18 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     # --- файлы ------------------------------------------------------------
     @app.get("/api/browser/stream/<path:rel>")
     def api_stream(rel: str):
-        path = _library_path(rel)
-        if path is None or not os.path.isfile(path):
+        """Стримить трек очереди. Корень выбирает сервер: SSD (master) → SD."""
+        hit = _resolve_track(rel)
+        if hit is None:
             abort(404)
-        return send_file(path, conditional=True)
+        return send_file(hit[0], conditional=True)
 
     @app.get("/api/browser/cover/<path:rel>")
     def api_cover(rel: str):
-        """Парная обложка ``.jpg`` для трека библиотеки (404, если нет)."""
-        path = _library_path(rel)
-        if path is not None:
-            cover = library_util.cover_path_for(path)
+        """Парная обложка ``.jpg`` для трека (404, если нет)."""
+        hit = _resolve_track(rel)
+        if hit is not None:
+            cover = library_util.cover_path_for(hit[0])
             if os.path.isfile(cover):
                 return send_file(cover, conditional=True)
         abort(404)
@@ -243,12 +265,19 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         query = str(data.get("query", "")).strip()
         if not query:
             return jsonify({"ok": False, "error": "Пустой запрос"}), 400
+        # Размер запрошенной подборки: из тела (JSON/form), иначе — дефолт; clamp.
+        raw_count = data.get("count")
+        try:
+            count = int(raw_count) if raw_count not in (None, "") else bcfg.default_playlist_size
+        except (TypeError, ValueError):
+            count = bcfg.default_playlist_size
+        count = max(1, min(count, bcfg.max_playlist_size))
         sid = _sid_ro()
         result = playlist_handler.handle(
             query,
             library=cfg.paths.library,
             archive=bcfg.archive_dir,
-            count=bcfg.default_playlist_size,
+            count=count,
             sid=sid,
             handler=bcfg.playlist_handler,
         )

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
+import time
 from urllib.parse import quote
 
 #: Аудио-расширения библиотеки (тот же набор, что и в MPD-архиве).
@@ -19,6 +21,14 @@ AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
 OGG_EXT = ".ogg"
 #: Расширение парной обложки.
 COVER_EXT = ".jpg"
+
+#: Сколько секунд живёт TTL-кэш рекурсивного листинга/индекса SSD-архива.
+SSD_INDEX_TTL = 300.0
+#: root -> (timestamp, ['/'-relpaths]) — рекурсивный листинг аудио SSD.
+_LISTING_CACHE: dict[str, tuple[float, list[str]]] = {}
+#: root -> (timestamp, {basename.lower(): '/'-relpath}) — индекс вложенных SSD-треков.
+_INDEX_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
+_CACHE_LOCK = threading.Lock()
 
 
 def is_audio(name: str) -> bool:
@@ -52,6 +62,59 @@ def audio_files_in(root: str) -> list[str]:
 def library_files(library: str) -> list[str]:
     """Отсортированные имена аудио-файлов библиотеки (только существующие)."""
     return audio_files_in(library)
+
+
+def _scan_audio_recursive(root: str) -> list[str]:
+    """Рекурсивно обойти ``root`` и вернуть отсортированные ``/``-relpaths аудио."""
+    out: list[str] = []
+    if not os.path.isdir(root):
+        return out
+    for dirpath, _dirs, files in os.walk(root):
+        for fn in files:
+            if fn.lower().endswith(AUDIO_EXTS):
+                rel = os.path.relpath(os.path.join(dirpath, fn), root)
+                out.append(rel.replace(os.sep, "/"))
+    out.sort()
+    return out
+
+
+def audio_files_recursive(root: str, ttl: float = SSD_INDEX_TTL) -> list[str]:
+    """Аудио-файлы ПОД ``root`` рекурсивно как ``/``-relpaths (TTL-кэш).
+
+    В отличие от :func:`audio_files_in` (один уровень) видит и вложенные
+    подпапки SSD-архива. Результат кэшируется на ``ttl`` секунд (обход дерева
+    на большой SSD не должен происходить каждый такт фетчера).
+    """
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _LISTING_CACHE.get(root)
+        if cached is not None and now - cached[0] < ttl:
+            return list(cached[1])
+    listing = _scan_audio_recursive(root)
+    with _CACHE_LOCK:
+        _LISTING_CACHE[root] = (now, listing)
+        _INDEX_CACHE.pop(root, None)
+    return list(listing)
+
+
+def _ssd_basename_index(root: str, ttl: float = SSD_INDEX_TTL) -> dict[str, str]:
+    """``basename.lower() → '/'-relpath`` для аудио под ``root`` (TTL-кэш).
+
+    Обход рекурсивный (см. :func:`audio_files_recursive`); при коллизии базовых
+    имён побеждает первый по алфавиту relpath. Индекс нужен, чтобы разрешать
+    треки, лежащие во вложенных подпапках SSD, по «голому» имени файла.
+    """
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _INDEX_CACHE.get(root)
+        if cached is not None and now - cached[0] < ttl:
+            return cached[1]
+    index: dict[str, str] = {}
+    for rel in audio_files_recursive(root, ttl=ttl):
+        index.setdefault(os.path.basename(rel).lower(), rel)
+    with _CACHE_LOCK:
+        _INDEX_CACHE[root] = (now, index)
+    return index
 
 
 def make_entry(source: str, root: str, name: str) -> dict:
@@ -113,6 +176,56 @@ def library_path(library: str, rel) -> str | None:
     Тонкая обёртка над :func:`resolve_in` (тот же корень, те же проверки).
     """
     return resolve_in(library, rel)
+
+
+def resolve_across(roots, rel) -> tuple[str, str] | None:
+    """Разрешить ``rel`` по roots по порядку → ``(abs, root)`` либо ``None``.
+
+    ``roots`` — итерируемое корней, САМЫЙ ПРИОРИТЕТНЫЙ первым. Возвращаем первый
+    существующий аудиофайл; traversal-безопасность делегируем :func:`resolve_in`.
+    Пустые/``None`` корни пропускаем.
+    """
+    for root in roots:
+        if not root:
+            continue
+        path = resolve_in(root, rel)
+        if path is not None and os.path.isfile(path):
+            return path, root
+    return None
+
+
+def resolve_track(
+    library_root: str, archive_root: str, rel
+) -> tuple[str, str] | None:
+    """Разрешить трек очереди по ОБОИМ корням: SSD-архив (master) → SD-Библиотека.
+
+    Поддерживаются и relpath с ``/`` (в т.ч. вложенные), и «голые» basename: для
+    последних вложенный SSD-трек находится через TTL-кэш basename-индекса
+    (:func:`_ssd_basename_index`). Traversal-защита — из :func:`resolve_in`.
+
+    :returns: ``(abs_path, source)``, где ``source`` ∈ ``{"disk", "internal"}``
+        (``disk`` — SSD-архив, ``internal`` — SD-Библиотека); ``None`` — не найден.
+    """
+    name = str(rel or "").strip().replace("\\", "/")
+    if not name or name.startswith("/") or ".." in name.split("/"):
+        return None
+
+    # 1) SSD как явный relpath (в т.ч. с '/' — вложенные подпапки).
+    hit = resolve_across([archive_root], name)
+    if hit is not None:
+        return hit[0], "disk"
+    # 2) «Голое» имя → ищем вложенный SSD-трек по basename-индексу.
+    if archive_root and "/" not in name and is_audio(name):
+        nested = _ssd_basename_index(archive_root).get(name.lower())
+        if nested:
+            full = resolve_in(archive_root, nested)
+            if full is not None and os.path.isfile(full):
+                return full, "disk"
+    # 3) SD-Библиотека.
+    hit = resolve_across([library_root], name)
+    if hit is not None:
+        return hit[0], "internal"
+    return None
 
 
 def cover_path_for(audio_path: str) -> str:

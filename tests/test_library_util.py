@@ -76,6 +76,88 @@ def test_resolve_in_any_root_and_exts(tmp_path):
     assert lu.resolve_in(str(tmp_path), "") is None
 
 
+def test_resolve_across_prefers_first_root(tmp_path):
+    one = tmp_path / "one"
+    two = tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    (two / "a.ogg").write_bytes(b"x")
+    # в первом корне нет — берём второй
+    assert lu.resolve_across([str(one), str(two)], "a.ogg") == (str(two / "a.ogg"), str(two))
+    # появился в первом (приоритетном) — берём его
+    (one / "a.ogg").write_bytes(b"y")
+    assert lu.resolve_across([str(one), str(two)], "a.ogg") == (str(one / "a.ogg"), str(one))
+    # пустой/None-корень пропускается, несуществующий — тоже
+    assert lu.resolve_across([None, "", str(tmp_path / "nope")], "a.ogg") is None
+
+
+def test_resolve_track_ssd_only(tmp_path):
+    lib = tmp_path / "library"
+    arc = tmp_path / "archive"
+    lib.mkdir()
+    arc.mkdir()
+    (arc / "disk.ogg").write_bytes(b"d")
+    assert lu.resolve_track(str(lib), str(arc), "disk.ogg") == (
+        str(arc / "disk.ogg"), "disk",
+    )
+    assert lu.resolve_track(str(lib), str(arc), "missing.ogg") is None
+
+
+def test_resolve_track_both_roots_ssd_wins(tmp_path):
+    lib = tmp_path / "library"
+    arc = tmp_path / "archive"
+    lib.mkdir()
+    arc.mkdir()
+    (lib / "same.ogg").write_bytes(b"l")
+    (arc / "same.ogg").write_bytes(b"a")
+    (lib / "only.ogg").write_bytes(b"l")
+    # SSD — master: при наличии в обоих корнях побеждает архив (source="disk")
+    assert lu.resolve_track(str(lib), str(arc), "same.ogg") == (
+        str(arc / "same.ogg"), "disk",
+    )
+    # только SD → source="internal"
+    assert lu.resolve_track(str(lib), str(arc), "only.ogg") == (
+        str(lib / "only.ogg"), "internal",
+    )
+
+
+def test_resolve_track_bare_name_nested_on_ssd(tmp_path):
+    lib = tmp_path / "library"
+    arc = tmp_path / "archive"
+    lib.mkdir()
+    (arc / "sub" / "deep").mkdir(parents=True)
+    (arc / "sub" / "deep" / "nested.ogg").write_bytes(b"n")
+    # «голое» имя без '/' → SSD basename-индекс находит вложенный путь
+    assert lu.resolve_track(str(lib), str(arc), "nested.ogg") == (
+        str(arc / "sub" / "deep" / "nested.ogg"), "disk",
+    )
+    # и явный relpath с '/' тоже резолвится
+    assert lu.resolve_track(str(lib), str(arc), "sub/deep/nested.ogg") == (
+        str(arc / "sub" / "deep" / "nested.ogg"), "disk",
+    )
+
+
+def test_resolve_track_rejects_traversal_and_absolute(tmp_path):
+    lib = tmp_path / "library"
+    arc = tmp_path / "archive"
+    lib.mkdir()
+    arc.mkdir()
+    (arc / "ok.ogg").write_bytes(b"x")
+    assert lu.resolve_track(str(lib), str(arc), "../secret.ogg") is None
+    assert lu.resolve_track(str(lib), str(arc), "/abs.ogg") is None
+    assert lu.resolve_track(str(lib), str(arc), "") is None
+
+
+def test_audio_files_recursive_sees_nested(tmp_path):
+    arc = tmp_path / "archive"
+    (arc / "sub").mkdir(parents=True)
+    (arc / "top.ogg").write_bytes(b"x")
+    (arc / "sub" / "deep.mp3").write_bytes(b"x")
+    (arc / "sub" / "cover.jpg").write_bytes(b"x")
+    assert lu.audio_files_recursive(str(arc)) == ["sub/deep.mp3", "top.ogg"]
+    assert lu.audio_files_recursive(str(arc / "nope")) == []
+
+
 def test_cover_helpers(tmp_path):
     (tmp_path / "a.ogg").write_bytes(b"x")
     assert lu.cover_path_for(str(tmp_path / "a.ogg")) == str(tmp_path / "a.jpg")

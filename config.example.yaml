@@ -70,4 +70,5 @@ browser:
   playlist_path: /home/pi/radio/data/library_playlist.json  # легаси-плейлист "public"
   archive_dir: /media/pi/1TB/Music   # SSD-архив (source="disk")
   playlist_handler: reco        # обработчик запросов: "reco" (движок на Pi) или "stub"
-  default_playlist_size: 20     # сколько треков отдаёт обработчик на запрос (по умолчанию 20)
+  default_playlist_size: 20     # сколько треков отдаёт обработчик, если размер не задан
+  max_playlist_size: 100        # верхняя граница запрошенного размера (clamp)

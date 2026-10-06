@@ -458,10 +458,23 @@ class WaveFetcher:
 
     def _library_match(self, title: str) -> str | None:
         """Найти в библиотеке файл, соответствующий названию из манифеста."""
-        return titles.library_match_one(title, library_util.library_files(self._cfg.paths.library))
+        return titles.library_match_one(title, self._library_match_names())
+
+    def _library_match_names(self) -> list[str]:
+        """Имена файлов, участвующих в сопоставлении волны (база — SD-Библиотека).
+
+        Подкласс 8082 (``browser.fetcher``) добавляет сюда SSD-архив (SSD-first),
+        чтобы волна подставляла и треки, лежащие только на SSD. ``known.txt`` НЕ
+        затрагивается — его по-прежнему формирует :meth:`_library_names` (только SD).
+        """
+        return library_util.library_files(self._cfg.paths.library)
 
     def _library_names(self) -> list[str]:
-        """Базовые имена (без расширения) всех ``.ogg`` библиотеки, отсортированы."""
+        """Базовые имена (без расширения) всех ``.ogg`` библиотеки, отсортированы.
+
+        ВАЖНО: это содержимое ``known.txt`` (дедуп на сервере) — только SD-Библиотека;
+        SSD сюда не добавляем (иначе сервер перестал бы качать новые треки).
+        """
         return library_util.library_ogg_names(self._cfg.paths.library)
 
     # --- дедуп: known.txt на сервере --------------------------------------

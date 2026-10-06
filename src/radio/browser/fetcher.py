@@ -188,9 +188,66 @@ class _BrowserWaveFetcher(WaveFetcher):
         self._starve_since = None
         return self._fill_from_library(need)
 
+    def _candidate_names(self) -> list[str]:
+        """Кандидаты для очереди из ОБОИХ корней: SSD-архив (master), затем SD.
+
+        Дедуп — по разрешённому пути (SSD приоритетнее): трек, уже лежащий на SSD,
+        из SD не добавляем. В очередь кладём «голое» basename (в т.ч. для вложенных
+        SSD-треков) — его резолвит ``library_util.resolve_track`` через SSD
+        basename-индекс и SD-Библиотеку.
+        """
+        archive = self._b.archive_dir
+        library = self._cfg.paths.library
+        out: list[str] = []
+        seen_paths: set[str] = set()
+        seen_names: set[str] = set()
+
+        def _add(queue_name: str, resolved: str) -> None:
+            name_key = queue_name.lower()
+            path_key = os.path.normcase(os.path.realpath(resolved))
+            if not name_key or name_key in seen_names or path_key in seen_paths:
+                return
+            seen_names.add(name_key)
+            seen_paths.add(path_key)
+            out.append(queue_name)
+
+        for rel in library_util.audio_files_recursive(archive):
+            _add(os.path.basename(rel), os.path.join(archive, rel.replace("/", os.sep)))
+        for name in library_util.library_files(library):
+            hit = library_util.resolve_track(library, archive, name)
+            if hit is not None and hit[1] == "disk":
+                continue  # SSD — master: в очередь пойдёт SSD-вариант
+            _add(name, hit[0] if hit is not None else os.path.join(library, name))
+        return out
+
+    def _library_match_names(self) -> list[str]:
+        """Имена для сопоставления волны: SSD-first + SD (см. ``_candidate_names``)."""
+        return self._candidate_names()
+
+    def _take_from_server(self, srv: MusicServer, name: str) -> bool:
+        """Забрать волновой файл; если он уже есть на SSD — не качать на SD.
+
+        SSD — master: трек, найденный в архиве, ставим в очередь из архива
+        (``source=disk``), а серверный файл удаляем, чтобы канал не тянул его
+        повторно. На SD качаем только то, чего нет на SSD.
+        """
+        hit = library_util.resolve_track(
+            self._cfg.paths.library, self._b.archive_dir, name
+        )
+        if hit is not None and hit[1] == "disk":
+            queue_name = os.path.basename(str(name).replace("\\", "/"))
+            if queue_name not in self._queue_files():
+                self._add_local(queue_name)
+            try:
+                srv.delete(name)
+            except Exception:  # noqa: BLE001 — сервер внешний
+                log.debug("%s: не удалось удалить %s (есть на SSD)", self.label, name, exc_info=True)
+            return True
+        return super()._take_from_server(srv, name)
+
     def _fill_from_library(self, need: int) -> int:
-        """Добавить до ``need`` случайных локальных треков (без дублей)."""
-        names = library_util.library_files(self._cfg.paths.library)
+        """Добавить до ``need`` случайных локальных треков (SSD + SD, без дублей)."""
+        names = self._candidate_names()
         if not names:
             return 0
         in_queue = set(self._queue_files())

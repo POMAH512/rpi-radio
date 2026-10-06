@@ -591,6 +591,90 @@ def test_browser_cover_route(cfg):
     assert client.get("/api/browser/cover/../secret.jpg").status_code == 404
 
 
+def test_stream_resolves_ssd_archive_first(cfg, tmp_path):
+    """Стрим резолвит трек по ОБОИМ корням (SSD-first); клиент корень не выбирает."""
+    arc = tmp_path / "archive"
+    (arc / "sub").mkdir(parents=True)
+    (arc / "sub" / "ssd.ogg").write_bytes(b"SSD")
+    (arc / "ssd.jpg").write_bytes(b"SSDJ")          # парная обложка (top-level)
+    (Path(cfg.paths.library) / "sd.ogg").write_bytes(b"SD")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    # SSD-only трек (relpath с '/') отдаётся
+    assert client.get("/api/browser/stream/sub/ssd.ogg").data == b"SSD"
+    # «голое» basename вложенного SSD-трека тоже резолвится (SSD basename-индекс)
+    assert client.get("/api/browser/stream/ssd.ogg").data == b"SSD"
+    # SD-Библиотека по-прежнему работает
+    assert client.get("/api/browser/stream/sd.ogg").data == b"SD"
+    # несуществующий трек / traversal → 404
+    assert client.get("/api/browser/stream/missing.ogg").status_code == 404
+    assert client.get("/api/browser/stream/../secret.txt").status_code == 404
+
+
+def test_cover_resolves_ssd_archive(cfg, tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "disk.ogg").write_bytes(b"D")
+    (arc / "disk.jpg").write_bytes(b"DJ")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    client = _client_for(cfg, bcfg, FakeServer())
+    assert client.get("/api/browser/cover/disk.ogg").data == b"DJ"
+
+
+def test_queue_ssd_only_track_streams_with_source_disk(cfg, tmp_path):
+    """Очередь из SSD-трека: item помечен source=disk и стримится из архива."""
+    arc = tmp_path / "archive"
+    (arc / "sub").mkdir(parents=True)
+    (arc / "sub" / "ssd.ogg").write_bytes(b"SSD")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    state.set_queue(cfg, ["sub/ssd.ogg"])
+    item = client.get("/api/browser/queue").get_json()["items"][0]
+    assert item["id"] == "sub/ssd.ogg"       # id = сохранённое в очереди имя
+    assert item["source"] == "disk"
+    assert client.get("/api/browser/stream/sub/ssd.ogg").data == b"SSD"
+    # очередь остаётся списком имён (формат не менялся)
+    assert state.get_queue(cfg) == ["sub/ssd.ogg"]
+
+
+def test_fetcher_uses_ssd_instead_of_redownloading(cfg, tmp_path):
+    """Файл волны уже есть на SSD — не качаем его на SD, ставим SSD-пункт."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "A.ogg").write_bytes(b"SSD")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    server = FakeServer(files={"A.ogg": b"NEW"}, manifest="A\n")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert state.get_queue(cfg) == ["A.ogg"]
+    assert "A.ogg" in server.deleted                       # серверный дубль убран
+    assert not (Path(cfg.paths.library) / "A.ogg").exists()  # на SD не качали
+
+
+def test_fetcher_fill_from_library_includes_ssd(cfg, tmp_path, monkeypatch):
+    """Добор буфера при сбое сервера агрегирует ОБА корня (SSD-first)."""
+    import radio.browser.fetcher as bf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(bf.time, "time", lambda: t[0])
+    arc = tmp_path / "archive"
+    (arc / "deep").mkdir(parents=True)
+    (arc / "deep" / "S1.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    server = _stalled_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()                                   # окно ожидания — ещё не добираем
+    assert state.get_queue(cfg) == []
+
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+    assert state.get_queue(cfg) == ["S1.ogg"]
+
+
 def test_library_items_report_cover_flag(cfg):
     (Path(cfg.paths.library) / "a.ogg").write_bytes(b"x")
     (Path(cfg.paths.library) / "a.jpg").write_bytes(b"x")
@@ -1301,6 +1385,70 @@ def test_playlist_order_replaces_only_caller_and_stores_per_sid(cfg, tmp_path):
     assert [it["id"] for it in bob["items"]] != [it["id"] for it in data["items"]]
     assert client.get("/api/browser/playlist",
                       headers={"X-Client-Id": "alice"}).get_json()["count"] == 6
+
+
+def _ten_track_library(cfg):
+    for n in range(10):
+        (Path(cfg.paths.library) / f"{n:02d} - Song.ogg").write_bytes(b"x")
+
+
+def test_playlist_order_honors_requested_count(cfg, tmp_path):
+    """``count`` из тела (JSON и form) задаёт размер подборки, а не дефолт."""
+    _ten_track_library(cfg)
+    bcfg = _playlist_bcfg(tmp_path)
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    data = client.post("/api/browser/playlist/order", json={"query": "рок", "count": 3},
+                       headers={"X-Client-Id": "alice"}).get_json()
+    assert data["ok"] is True and data["accepted"] is True
+    assert data["count"] == 3
+    assert len(data["items"]) == 3
+
+    # form-тело читается так же, как query
+    form = client.post("/api/browser/playlist/order",
+                       data={"query": "рок", "count": "4"},
+                       headers={"X-Client-Id": "bob"}).get_json()
+    assert form["count"] == 4
+    assert len(form["items"]) == 4
+
+    # count не больше, чем файлов в библиотеке
+    size = client.post("/api/browser/playlist/order",
+                       json={"query": "рок", "count": 100000},
+                       headers={"X-Client-Id": "carol"}).get_json()
+    assert size["count"] == 10
+
+
+def test_playlist_order_count_clamped_to_max(cfg, tmp_path):
+    """Запрошенный размер обрезается до ``max_playlist_size``."""
+    _ten_track_library(cfg)
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), max_playlist_size=4)
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    data = client.post("/api/browser/playlist/order", json={"query": "рок", "count": 999},
+                       headers={"X-Client-Id": "alice"}).get_json()
+    assert data["count"] == 4
+
+    # нижняя граница — 1 (0/отрицательное не обнуляет подборку)
+    zero = client.post("/api/browser/playlist/order", json={"query": "рок", "count": 0},
+                       headers={"X-Client-Id": "bob"}).get_json()
+    assert zero["count"] == 1
+
+
+def test_playlist_order_count_falls_back_to_default(cfg, tmp_path):
+    """Отсутствующий/невалидный ``count`` → ``default_playlist_size``."""
+    _ten_track_library(cfg)
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), default_playlist_size=3)
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    missing = client.post("/api/browser/playlist/order", json={"query": "рок"},
+                          headers={"X-Client-Id": "alice"}).get_json()
+    assert missing["count"] == 3
+
+    for bad in ("abc", None, [], {}):
+        data = client.post("/api/browser/playlist/order",
+                           json={"query": "рок", "count": bad},
+                           headers={"X-Client-Id": "bob"}).get_json()
+        assert data["count"] == 3
 
 
 def test_playlist_order_engine_empty_keeps_existing(cfg, tmp_path, monkeypatch):

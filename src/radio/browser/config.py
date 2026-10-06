@@ -62,8 +62,10 @@ class BrowserConfig:
     archive_dir: str = "/media/pi/1TB/Music"
     #: Обработчик запросов на плейлист Библиотеки: "reco" (движок на Pi) или "stub" (встроенная заглушка).
     playlist_handler: str = "reco"
-    #: Сколько треков отдаёт обработчик на один запрос (по умолчанию 20).
+    #: Сколько треков отдаёт обработчик на один запрос, если размер не задан.
     default_playlist_size: int = 20
+    #: Верхняя граница запрошенного размера плейлиста (защита от «count=100000»).
+    max_playlist_size: int = 100
 
 
 def load(path: str | os.PathLike | None = None):

@@ -19,7 +19,7 @@ import re
 import urllib.error
 import urllib.request
 
-from . import library_util
+from . import library_util, query_parser
 
 #: Имя реализации-заглушки (по умолчанию).
 STUB = "stub"
@@ -212,10 +212,31 @@ def _reco(
     ``max_count`` ограничивает сверху запрошенное из текста число треков
     (``top``); ``top == 0`` (режим длительности) не трогаем.
     """
-    top, minutes, clean = parse_size(query, max(1, int(count or 20)))
+    default_count = max(1, int(count or 20))
+    # Разбор фразы: LLM-фронтенд (с откатом на правила) -> count/minutes/фильтры.
+    intent = query_parser.parse_intent(
+        query,
+        default_count=default_count,
+        max_count=max_count or 10**9,
+    )
+    clean = intent.query or (query or "")
+    if intent.minutes:
+        minutes = float(intent.minutes)
+        top = intent.count or 0
+    else:
+        minutes = 0.0
+        top = intent.count or default_count
     if max_count and top > max_count:
         top = max_count
-    payload = json.dumps({"query": clean, "top": top, "minutes": minutes}).encode("utf-8")
+    payload_obj: dict = {"query": clean, "top": top, "minutes": minutes}
+    for key in (
+        "year_lo", "year_hi", "bpm_lo", "bpm_hi",
+        "target_bpm", "tol", "exclude_genre", "exclude_artist",
+    ):
+        value = getattr(intent, key, None)
+        if value not in (None, "", False):
+            payload_obj[key] = value
+    payload = json.dumps(payload_obj, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"{RECO_API_URL}/playlist",
         data=payload,

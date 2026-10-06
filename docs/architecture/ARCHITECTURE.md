@@ -27,6 +27,7 @@ src/radio/
   titles.py            нормализация/матчинг названий + clean_display
   stations.py          каталог РФ-станций по жанрам
   playlist_handler.py  обработчик запросов на плейлист Библиотеки ("stub"/"reco")
+  query_parser.py      LLM-фронтенд запроса: правила + локальная LLM (Intent; фолбэк на правила)
   browser/
     config.py          BrowserConfig + session_server_cfg (канал сервера на сессию)
     state.py           очередь/волна/сид/health на сессию (+ gc/is_empty)
@@ -138,6 +139,13 @@ System (root): `radio-music-copy.timer` — ночное копирование 
   «Запрос принят» + `default_playlist_size` случайных треков РПи (детерминированно по
   `sid`+`query`); `"reco"` — движок подбора reco-api на `127.0.0.1:8090`. Будущая генерация
   «под настроение» — новый handler за тем же интерфейсом.
+- **LLM‑фронтенд запроса** (`query_parser.py`): `parse_intent(phrase)` разбирает свободную фразу
+  в `Intent{count, minutes, query, year_lo/hi, bpm_lo/hi, target_bpm, tol, half_time,
+  exclude_genre/artist, source}`. Гибрид: быстрые правила + локальная LLM (Qwen2.5‑1.5B Q4 через
+  llama.cpp, юнит `query-llm.service` на `127.0.0.1:8091`; env `QUERY_LLM_URL`/`QUERY_PARSER`).
+  LLM структурирует только число/минуты/чистый текст, фильтры берутся из правил; при сбое LLM —
+  тихий фолбэк на правила. `playlist_handler._reco` использует `parse_intent` и шлёт в reco‑api
+  чистый запрос + фильтры (`year_lo/hi`, `bpm_lo/hi`, `target_bpm`, `tol`, `exclude_genre/artist`).
 - `POST /api/browser/playlist/order {query}` прогоняет обработчик и **заменяет** личный плейлист.
 - `library_util.audio_files_in(root)` / `make_entry(source, root, name)` — общий перебор/формат
   пункта (использует обработчик).

@@ -187,13 +187,58 @@ def handle(
 
 - `"stub"`: «Запрос принят» + `count` случайных треков РПи (детерминированно по `sid`+`query`;
   `rng` — для тестов).
-- `"reco"`: POST `{query, top, minutes}` на reco-api; при недоступности движка/пустом ответе
-  честно возвращает `accepted=False`/`tracks=[]` (текущий плейлист не подменяется).
+- `"reco"`: разбирает запрос через `query_parser.parse_intent`, затем POST `{query, top, minutes}`
+  + фильтры (`year_lo/hi`, `bpm_lo/hi`, `target_bpm`, `tol`, `exclude_genre/artist`) на reco-api;
+  при недоступности движка/пустом ответе честно возвращает `accepted=False`/`tracks=[]`
+  (текущий плейлист не подменяется).
 - Пункты имеют `source` (`internal`/`disk`), `file`, `artist`, `title`, `cover`, `duration`.
 
 ---
 
-## browser/config.py
+## query_parser.py
+
+LLM‑фронтенд запроса: превращает свободную фразу в структурированный `Intent`. Гибрид «быстрые
+правила + локальная LLM», при сбое LLM — тихий фолбэк на правила (правила самодостаточны).
+
+```python
+RULES, LLM = ...
+QUERY_LLM_URL: str          # llama.cpp llama-server, дефолт 127.0.0.1:8091
+QUERY_PARSER: str           # "llm" (дефолт) | "rules" (env)
+
+@dataclass
+class Intent:
+    count: int | None
+    minutes: int | None
+    query: str
+    year_lo: int | None
+    year_hi: int | None
+    bpm_lo: int | None
+    bpm_hi: int | None
+    target_bpm: int | None
+    tol: int | None
+    half_time: bool
+    exclude_genre: str | None
+    exclude_artist: str | None
+    source: str              # "rules" | "llm"
+    raw: str
+    def to_dict(self) -> dict
+
+def parse_intent(
+    query: str, *,
+    default_count: int = 20,
+    max_count: int = 100,
+    enabled: bool | None = None,
+    endpoint: str | None = None,
+    timeout: float | None = None,
+) -> Intent
+```
+
+- LLM отдаёт строго `{count, minutes, query}` (JSON schema; `llama-server` `/completion` с
+  `json_schema`). Фильтры (год/BPM/жанр/исключения) — **только из правил** (LLM их не выдумывает).
+- Гарды мерджа: `count` от LLM принимается лишь при счётном слове в исходнике и `>1`; `minutes` —
+  лишь при явном признаке длительности; `query` от LLM — лишь если не сменился алфавит и не
+  потеряны смысловые слова, иначе берётся чистый запрос правил.
+- Запуск рантайма: юнит `query-llm.service` (`deploy/llm/install-llm.sh`), смоук `smoke-llm.sh`.
 
 Секция `browser` YAML + конфиг сервера на сессию. Наследует `music_server` из общего `Config`,
 подменяя `remote_dir` (и мена файлов) каналом браузера.

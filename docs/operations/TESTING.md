@@ -4,7 +4,7 @@
 
 ```powershell
 cd D:\AI\rpi_audio\radio
-.\.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 207 passed
+.\.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 235 passed
 ```
 
 Dev‑окружение: `radio\.venv` (Python 3.12), зависимости — `requirements.txt` (+ `requirements-dev.txt`).
@@ -29,6 +29,7 @@ Dev‑окружение: `radio\.venv` (Python 3.12), зависимости �
 | `test_library_util.py` | path‑safe пути, обложки, `asset_ver`, имена |
 | `test_metadata.py` | artist/title из имени файла и тегов, `clean_title` |
 | `test_playlist_handler.py` | обработчик запросов (`stub`/`reco`), разбор размера, ошибки движка |
+| `test_query_parser.py` | LLM‑фронтенд запроса: правила + LLM‑путь (мок HTTP), гарды мерджа, фолбэк |
 | `test_stations.py` | каталог станций |
 
 ## Приёмы мокинга

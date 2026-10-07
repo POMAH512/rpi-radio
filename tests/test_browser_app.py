@@ -2416,6 +2416,78 @@ def test_deferred_survives_refetcher_restart(cfg, monkeypatch):
     assert state.get_pending_order(cfg) == ""
 
 
+# --- честный статус: локальная волна -> без «Загружаю…» и без зелёного -----
+
+def test_queue_pending_hidden_when_local_wave(cfg):
+    """Пока играет локальная волна, /queue не сигналит pending=true."""
+    (Path(cfg.paths.library) / "A.ogg").write_bytes(b"x")
+    state.set_wave(cfg, "local:abc", ["A"])
+    state.set_queue(cfg, ["A.ogg"])
+    state.set_pending(cfg, True, ttl=300)
+    assert state.is_pending(cfg) is True          # флаг в состоянии есть
+
+    data = _client(cfg, FakeServer()).get("/api/browser/queue").get_json()
+    assert data["pending"] is False               # но наружу не отдаём
+
+
+def test_deferred_order_does_not_set_pending_when_local(cfg, monkeypatch):
+    """Отложенный заказ уходит на сервер, но local-волна не подделывает pending."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    (Path(cfg.paths.library) / "A.ogg").write_bytes(b"x")
+    state.set_wave(cfg, "local:seed", ["A"])
+    state.set_queue(cfg, ["A.ogg"])
+    state.set_pending_order(cfg, "my order")
+    bcfg = dataclasses.replace(_bcfg(), order_takeover_seconds=180.0)
+    server = FakeServer(files={}, manifest="M0\n")
+    server._put.add("request.txt")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()                                      # seen=t0, заказ ещё не шлём
+    assert server.requests == []
+    t[0] += 181.0
+    f.tick()                                      # stale request -> отправка
+
+    assert server.requests == ["my order"]        # заказ ушёл
+    assert state.get_pending_order(cfg) == ""
+    assert state.is_pending(cfg) is False         # локальная волна -> без pending
+
+
+def test_takeover_sets_health_down(cfg):
+    """Busy-заказ с локальной подменой -> download.state == 'down' (не зелёный)."""
+    (Path(cfg.paths.library) / "Hit Song.ogg").write_bytes(b"x")
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client(cfg, server)
+
+    data = client.post("/api/browser/order", json={"query": "hit"}).get_json()
+    assert data.get("local") is True
+
+    ok, fb = state.get_download_health(cfg)
+    assert fb is not None and (ok is None or fb >= ok)
+    q = client.get("/api/browser/queue").get_json()
+    assert q["download"]["state"] == "down"
+
+
+def test_local_wave_clears_pending(cfg, monkeypatch):
+    """Установка локальной волны снимает устаревший «Загружаю волну…»."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: FakeServer())
+    fe = f._fetcher("public")
+
+    state.set_pending(cfg, True, ttl=300)
+    assert state.is_pending(cfg) is True
+    assert fe._ensure_local_wave() is True
+    assert state.is_pending(cfg) is False
+
+
 # --- пустые сессии: is_empty / gc / пропуск в фетчере --------------------
 
 def test_is_empty_session(cfg):

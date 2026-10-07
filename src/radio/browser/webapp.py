@@ -684,7 +684,9 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                 # свайп-подложку «Убрать» (и она просвечивала через opacity волны).
                 "removable": False,
             })
-        pending = state.is_pending(cfg, sid)
+        # Пока играет локальная (диск) волна — «Загружаю волну…» не показываем:
+        # пользователь уже слышит музыку, а серверный pending истечёт по TTL.
+        pending = state.is_pending(cfg, sid) and not local_wave
         fallback = None
         if not state.get_queue(cfg, sid) and bcfg.fallback_enabled:
             fallback = _fallback_view(bcfg.fallback_station)
@@ -796,6 +798,10 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                 ).hexdigest()[:16]
                 state.set_wave(cfg, sig, titles_, sid=sid)
                 state.set_queue(cfg, queue[:2], sid=sid)
+                # Отдаём из Библиотеки → сервер явно «down» (красный, а не зелёный).
+                state.set_download_health(
+                    cfg, sid, last_fallback_ts=time.time()
+                )
                 return jsonify({"ok": True, "local": True, "busy": True})
         return jsonify({"ok": True, "busy": True})
 

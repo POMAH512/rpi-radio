@@ -510,7 +510,16 @@ class _BrowserWaveFetcher(WaveFetcher):
         sig = "local:" + hashlib.sha256(
             ("\n".join(titles_list) + "|" + str(time.time())).encode("utf-8")
         ).hexdigest()[:16]
-        return self._set_wave(sig, titles_list)
+        ok = self._set_wave(sig, titles_list)
+        if ok:
+            # Переключились на диск-волну: «Загружаю серверную…» и «сервер жив»
+            # больше не соответствуют реальности — снимаем pending и метим
+            # откат в Библиотеку (здоровье станет 'down'/красным).
+            state.set_pending(self._cfg, False, sid=self._sid)
+            state.set_download_health(
+                self._cfg, self._sid, last_fallback_ts=time.time()
+            )
+        return ok
 
     # --- самопродление ----------------------------------------------------
     def _request_stale(self, now) -> bool:
@@ -577,9 +586,12 @@ class _BrowserWaveFetcher(WaveFetcher):
                     self._request_seen_since = now
                     self._last_request_at = now
                     self._pending_until = now + float(self._b.pending_seconds)
-                    state.set_pending(
-                        self._cfg, True, ttl=self._b.pending_seconds, sid=self._sid
-                    )
+                    # Локальная (диск) волна уже играет — «Загружаю волну…» не
+                    # подделываем: музыку пользователь и так слышит.
+                    if not state.wave(self._cfg, self._sid)[0].startswith("local:"):
+                        state.set_pending(
+                            self._cfg, True, ttl=self._b.pending_seconds, sid=self._sid
+                        )
                 return  # ещё небезопасно — ждём следующий такт
             # Сид-путь: без сида заказывать нечего (проверяем ПОСЛЕ отложенного
             # заказа — он приоритетнее сида).

@@ -117,8 +117,11 @@ class _BrowserWaveFetcher(WaveFetcher):
             state.set_seed(
                 self._cfg, os.path.splitext(os.path.basename(name))[0], self._sid
             )
-            # Прогресс есть — таймер «голодания» сбрасываем.
-            self._starve_since = None
+            # ВАЖНО: таймер «голодания» здесь НЕ сбрасываем. Библиотечная
+            # подстановка (сервер не привёз файл) — не прогресс сервера; иначе
+            # чурн-манифест с одним резолвимым титулом вечно сбрасывал бы часы.
+            # Часы снимает реальная доставка (``_take_from_server``) и полный
+            # буфер (``_drain_when_full``).
         return ok
 
     def _wave(self) -> tuple[str, list[str], int, float | None]:
@@ -294,6 +297,24 @@ class _BrowserWaveFetcher(WaveFetcher):
         """Имена для сопоставления волны: SSD-first + SD (см. ``_candidate_names``)."""
         return self._candidate_names()
 
+    def _library_match(self, title: str) -> str | None:
+        """Резолв титула волны против Библиотеки.
+
+        ЛОКАЛЬНАЯ волна + флаг all-format: сопоставляем ВСЕ аудиоформаты, но
+        ТОЛЬКО точным совпадением нормализованного имени (титул построен из stem'а
+        этого же кандидата — exact гарантирован). Серверная волна (или флаг off) —
+        базовый ogg-only путь без изменений.
+        """
+        if self._b.local_wave_any_format and state.wave(self._cfg, self._sid)[0].startswith("local:"):
+            want = titles.normalize_title(title)
+            if not want:
+                return None
+            for name in self._library_match_names():          # SSD-first + SD, все AUDIO_EXTS
+                if titles.normalize_title(os.path.splitext(name)[0]) == want:
+                    return name
+            return None
+        return super()._library_match(title)
+
     def _take_from_server(self, srv: MusicServer, name: str) -> bool:
         """Забрать волновой файл; если он уже есть на SSD — не качать на SD.
 
@@ -312,8 +333,14 @@ class _BrowserWaveFetcher(WaveFetcher):
                 srv.delete(name)
             except Exception:  # noqa: BLE001 — сервер внешний
                 log.debug("%s: не удалось удалить %s (есть на SSD)", self.label, name, exc_info=True)
+            # Реальная доставка (SSD-substitute) — прогресс: часы сбрасываем.
+            self._starve_since = None
             return True
-        return super()._take_from_server(srv, name)
+        ok = super()._take_from_server(srv, name)
+        if ok:
+            # Реальная доставка серверного файла — прогресс: часы сбрасываем.
+            self._starve_since = None
+        return ok
 
     def _fill_from_library(self, need: int) -> int:
         """Добавить до ``need`` случайных локальных треков (SSD + SD, без дублей)."""
@@ -356,6 +383,8 @@ class _BrowserWaveFetcher(WaveFetcher):
         pool: list[tuple[str, str]] = []
         seen_norm: set[str] = set()
         for c in self._candidate_names():
+            if not self._b.local_wave_any_format and not str(c).lower().endswith(AUDIO_EXT):
+                continue
             stem = library_util.basename_no_ext(c)
             norm = titles.normalize_title(stem)
             if not norm:
@@ -378,8 +407,9 @@ class _BrowserWaveFetcher(WaveFetcher):
             else ""
         )
         q_stems = {library_util.basename_no_ext(x) for x in queue}
+        q_norms = {titles.normalize_title(library_util.basename_no_ext(x)) for x in queue}
         others = [
-            stem for stem, norm in pool if stem not in q_stems and stem != seed_ok
+            s for s, n in pool if s not in q_stems and n not in q_norms and s != seed_ok
         ]
         if not others:
             return False

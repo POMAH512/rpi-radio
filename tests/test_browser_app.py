@@ -997,6 +997,281 @@ def test_maybe_request_gates_during_local_wave(cfg, monkeypatch):
     assert server.requests == ["чужой", "L1"]
 
 
+def test_local_wave_all_formats_install_and_resolve(cfg, monkeypatch):
+    """Локальная волна тянет ВСЕ форматы; каждый титул резолвится в свой файл."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("A.ogg", "B.mp3", "C.flac", "D.ogg", "E.mp3", "F.flac"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0)
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+
+    sig, wave_titles, _cursor, _stall = state.wave(cfg)
+    assert sig.startswith("local:")
+    assert len(wave_titles) == 6
+    exts: set[str] = set()
+    for title in wave_titles:
+        hit = fe._resolve_title(title, [])
+        assert hit is not None, title
+        kind, name = hit
+        assert kind == "library"
+        assert library_util.basename_no_ext(name) == title
+        exts.add(os.path.splitext(name)[1].lower())
+    assert exts == {".ogg", ".mp3", ".flac"}
+
+
+def test_local_wave_next_tick_no_crawl(cfg, monkeypatch):
+    """mp3/flac-пул: следующий такт добирает буфер сразу, без окна на каждый формат."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("Seed.ogg", "M1.mp3", "M2.mp3", "M3.flac", "M4.flac", "M5.mp3"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0, list_target=3)
+    state.set_queue(cfg, ["Seed.ogg"])           # сид — единственный ogg
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                     # install (окно оплачено)
+    assert state.wave(cfg)[0].startswith("local:")
+
+    f.tick()                                     # часы НЕ двигаем
+    q = state.get_queue(cfg)
+    assert len(q) == bcfg.list_target
+    assert any(os.path.splitext(n)[1].lower() in (".mp3", ".flac") for n in q)
+    assert state.wave(cfg)[2] == 3               # курсор прошёл 3 пункта
+
+
+def test_server_wave_matching_stays_ogg_only(cfg, monkeypatch):
+    """Не-локальная волна: сопоставление остаётся строго ogg-only."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    (Path(cfg.paths.library) / "Song.mp3").write_bytes(b"x")
+    server = FakeServer(files={}, manifest="Song\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert fe._library_match("Song") is None
+    assert fe._resolve_title("Song", []) is None
+    assert state.get_queue(cfg) == []
+
+
+def test_local_wave_any_format_off_is_ogg_only(cfg, monkeypatch):
+    """``local_wave_any_format=False`` -> пул/резолв строго .ogg."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("A.ogg", "B.mp3", "C.ogg", "D.flac", "E.ogg", "F.mp3", "Mp3Only.mp3"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(
+        _bcfg(), wave_stall_seconds=10.0, local_wave_any_format=False
+    )
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                     # install (только ogg-стемы)
+
+    sig, wave_titles, _c, _s = state.wave(cfg)
+    assert sig.startswith("local:")
+    assert set(wave_titles).issubset({"A", "C", "E"})
+    for title in wave_titles:
+        hit = fe._resolve_title(title, [])
+        assert hit is not None and hit[1].lower().endswith(".ogg")
+
+    # Принудительно mp3-only титул в локальной волне: при флаге off не резолвится.
+    state.set_wave(cfg, "local:manual", ["Mp3Only"])
+    assert fe._library_match("Mp3Only") is None
+    assert fe._resolve_title("Mp3Only", []) is None
+
+
+def test_library_substitute_does_not_reset_starve(cfg, monkeypatch):
+    """C2: библиотечная подстановка в серверную волну НЕ сбрасывает часы
+    «голодания» — чурн копит треки, но окно истекает и ставится локальная волна."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("Hit1.ogg", "Hit2.ogg", "Hit3.ogg", "L1.ogg", "L2.ogg", "L3.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0, list_target=5)
+    server = FakeServer(files={}, manifest="Hit1\nU1\nU2\n")
+    server.put_request("чужой")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()
+    assert state.get_queue(cfg) == ["Hit1.ogg"]
+    assert fe._starve_since is not None                    # часы взведены
+
+    t[0] += 3.0
+    server.manifest = "Hit2\nU2\nU3\n"
+    f.tick()
+    assert state.get_queue(cfg) == ["Hit1.ogg", "Hit2.ogg"]   # подстановка копится
+    assert fe._starve_since is not None                    # ...но часы НЕ сброшены
+
+    t[0] += 3.0
+    server.manifest = "Hit3\nU3\nU4\n"
+    f.tick()
+    assert state.get_queue(cfg) == ["Hit1.ogg", "Hit2.ogg", "Hit3.ogg"]
+    assert fe._starve_since is not None
+
+    # Окно истекло -> локальная волна.
+    t[0] = 1_000_000.0 + bcfg.wave_stall_seconds + 1
+    server.manifest = "Hit1\nU9\nU9b\n"
+    f.tick()
+    assert state.wave(cfg)[0].startswith("local:")
+
+
+def test_server_delivery_resets_starve(cfg, monkeypatch):
+    """C2: реальная серверная доставка сбрасывает часы «голодания»; локальной
+    волны и случайного добора нет."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    bcfg = dataclasses.replace(_bcfg(), list_target=1, wave_stall_seconds=60.0)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server.put_request("чужой")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()
+    assert fe._starve_since is not None
+
+    t[0] += 5.0
+    server.files["S1.ogg"] = b"x"                # сервер реально привёз файл
+    f.tick()
+    assert state.get_queue(cfg) == ["S1.ogg"]
+    assert fe._starve_since is None              # доставка -> часы сброшены
+    assert not state.wave(cfg)[0].startswith("local:")
+
+
+def test_local_wave_twin_ext_single_title(cfg, tmp_path, monkeypatch):
+    """``Twin.ogg`` + ``Twin.mp3`` -> ОДИН титул, резолв — первый (SSD-first)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "Twin.ogg").write_bytes(b"x")         # SSD — первый в пуле
+    for name in ("Twin.mp3", "L1.ogg", "L2.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    assert fe._ensure_local_wave() is True
+    wave_titles = state.wave(cfg)[1]
+    assert sum(1 for x in wave_titles if titles_mod.normalize_title(x) == "twin") == 1
+    assert fe._library_match("Twin") == "Twin.ogg"
+    assert fe._resolve_title("Twin", []) == ("library", "Twin.ogg")
+
+
+def test_local_wave_dedup_nonogg_queue(cfg, monkeypatch):
+    """Не-ogg трек в очереди тоже исключается из «прочих» (стем+нормализация)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("Dup.mp3", "L1.ogg", "L2.ogg", "L3.ogg", "L4.ogg", "L5.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    state.set_queue(cfg, ["Dup.mp3"])
+
+    assert fe._ensure_local_wave() is True
+    wave_titles = state.wave(cfg)[1]
+    assert wave_titles[0] == "Dup"               # сид-голова
+    assert "Dup" not in wave_titles[1:]          # в «прочих» нет
+    assert wave_titles.count("Dup") == 1
+
+
+def test_local_wave_short_all_formats_pool(cfg, monkeypatch):
+    """4 уникальных стема (разные форматы) -> короткая волна; пустая Библиотека
+    -> ``False`` без установки и без чурна sig."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("A.ogg", "B.mp3", "C.flac", "D.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    assert fe._ensure_local_wave() is True
+    sig0, titles0, _c0, _s0 = state.wave(cfg)
+    assert sig0.startswith("local:")
+    assert 1 <= len(titles0) <= 4
+
+    # Пустая Библиотека -> нет установки и нет тряски sig.
+    for p in Path(cfg.paths.library).glob("*"):
+        p.unlink()
+    state.set_wave(cfg, "server:seed", ["X"])
+    sig_before = state.wave(cfg)[0]
+    assert fe._ensure_local_wave() is False
+    assert state.wave(cfg)[0] == sig_before
+    assert fe._ensure_local_wave() is False
+    assert state.wave(cfg)[0] == sig_before
+
+
+def test_local_wave_deleted_file_bounds_to_one_skip(cfg, monkeypatch):
+    """Удалённый из Библиотеки файл локальной волны: в пределах одного окна волна
+    ротируется уже без него (безопасная деградация, без зависания)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("A.ogg", "B.ogg", "C.ogg", "D.mp3", "E.mp3", "F.flac"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0, list_target=3)
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                     # install
+    sig0, titles0, _c0, _s0 = state.wave(cfg)
+    assert sig0.startswith("local:")
+
+    victim = titles0[2]
+    hit = fe._resolve_title(victim, [])
+    assert hit is not None
+    _kind, victim_name = hit
+    (Path(cfg.paths.library) / victim_name).unlink()
+    assert fe._resolve_title(victim, []) is None          # файл исчез
+
+    # Ставим курсор на удалённый титул и прокручиваем окно — ротация без зависания.
+    state.set_queue(cfg, [])
+    state.advance(cfg, 2)
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+
+    sig1, titles1, _c1, _s1 = state.wave(cfg)
+    assert sig1.startswith("local:")
+    assert victim not in titles1                          # удалённый стем выпал
+    assert not (Path(cfg.paths.library) / victim_name).exists()
+
+
 def test_fetcher_download_health_timestamps(cfg, monkeypatch):
     """``_after_download`` штампует серверный успех; draw из Библиотеки — fallback."""
     import radio.browser.fetcher as bf

@@ -45,6 +45,9 @@ class BrowserConfig:
     local_wave: bool = True
     #: Сколько пунктов в локальной волне (контракт сервера: 1 сид + 5 = 6).
     local_wave_size: int = 6
+    #: Локальная волна тянет ВСЕ аудиоформаты (mp3/flac/ogg); false = только .ogg
+    #: (строгий ogg-контракт сервера). Влияет и на пул, и на резолв — всегда вместе.
+    local_wave_any_format: bool = True
     #: Если сервер не смог отдать волну (bot-check) — добирать очередь из
     #: локальной Библиотеки, чтобы буфер не голодал.
     fallback_to_library: bool = True

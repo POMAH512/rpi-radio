@@ -48,6 +48,9 @@ class BrowserConfig:
     #: Локальная волна тянет ВСЕ аудиоформаты (mp3/flac/ogg); false = только .ogg
     #: (строгий ogg-контракт сервера). Влияет и на пул, и на резолв — всегда вместе.
     local_wave_any_format: bool = True
+    #: Смена sig'а playlist.txt без единого .ogg, N раз подряд => сервер «застыл»:
+    #: ставить disk-волну сразу, не платя wave_stall_seconds. 0 = выключить.
+    local_wave_fast_churn: int = 2
     #: Если сервер не смог отдать волну (bot-check) — добирать очередь из
     #: локальной Библиотеки, чтобы буфер не голодал.
     fallback_to_library: bool = True

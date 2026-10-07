@@ -63,6 +63,11 @@ class _BrowserWaveFetcher(WaveFetcher):
         #: Свежий листинг ``.ogg`` сервера за текущий такт (для чурн-гварда
         #: ``_set_wave``): пока файлов нет — локальную волну не вытесняем.
         self._tick_files: list[str] = []
+        #: Счётчик «сервер чурнит без доставки»: смена sig'а playlist.txt без .ogg.
+        self._last_server_sig: str = ""
+        self._sig_changes: int = 0
+        #: Был ли request.txt в прошлом такте (детект свежего заказа по переходу).
+        self._request_present: bool = False
 
     # --- сервер -----------------------------------------------------------
     def _server(self) -> MusicServer:
@@ -76,14 +81,20 @@ class _BrowserWaveFetcher(WaveFetcher):
     def _ensure_remote_dir(self, srv: MusicServer) -> None:
         srv.ensure_dir()
         try:
-            # Свежий снимок серверных .ogg: используется чурн-гвардом в
-            # ``_set_wave`` (сервер привёз файл -> локальную волну можно менять).
-            self._tick_files = [
-                n for n in srv.list_files() if n.lower().endswith(AUDIO_EXT)
-            ]
+            raw = srv.list_files()
         except Exception:  # noqa: BLE001 — листинг внешнего сервера
             # fail-closed: ошибка листинга = «чурн» -> локальную волну НЕ вытесняем.
+            # Поля счётчика НЕ трогаем (сохраняем прошлое свидетельство).
             self._tick_files = []
+            return
+        # Свежий снимок серверных .ogg: используется чурн-гвардом в ``_set_wave``.
+        self._tick_files = [n for n in raw if n.lower().endswith(AUDIO_EXT)]
+        # Свежий заказ (веб-форма/Telegram/наш re-issue) = request.txt absent->present:
+        # сбрасываем счётчик чурна, чтобы не подменить добросовестно качающий сервер.
+        now_present = self._b.request_name in raw
+        if now_present and not self._request_present:
+            self._sig_changes = 0
+        self._request_present = now_present
 
     def _list_target(self) -> int:
         return int(self._b.list_target)
@@ -128,6 +139,14 @@ class _BrowserWaveFetcher(WaveFetcher):
         return state.wave(self._cfg, self._sid)
 
     def _set_wave(self, sig: str, titles: list[str]) -> bool:
+        # Чурн-счётчик: новый СЕРВЕРНЫЙ sig без единого .ogg = свидетельство
+        # «сервер застыл». Любая доставка .ogg обнуляет счётчик.
+        if sig and not sig.startswith("local:"):
+            if self._tick_files:
+                self._sig_changes = 0
+            elif self._last_server_sig and sig != self._last_server_sig:
+                self._sig_changes += 1
+            self._last_server_sig = sig
         # Чурн-гвард: застрявший сервер переписывает манифест (новый sig) без
         # единого .ogg. Пока установлена ЛОКАЛЬНАЯ волна, такой серверный sig её
         # не вытесняет — ротация только при реальной доставке (``_tick_files``
@@ -217,6 +236,17 @@ class _BrowserWaveFetcher(WaveFetcher):
         # без окна ``wave_stall_seconds`` (окно платится один раз при установке).
         if _sig.startswith("local:") and cursor >= len(titles):
             self._ensure_local_wave()
+            return 0
+
+        # A2. Быстрый переход на диск-волну: сервер «застыл» — манифест чурнит без
+        # .ogg N раз подряд. Ставим локальную волну сразу, не платя wave_stall_seconds.
+        # ``_starve_since`` НЕ трогаем: при реальной доставке .ogg счётчик обнулится
+        # и серверная волна вернётся штатным путём (revert).
+        if (
+            self._b.local_wave_fast_churn
+            and self._sig_changes >= self._b.local_wave_fast_churn
+            and self._ensure_local_wave()
+        ):
             return 0
 
         now = time.time()

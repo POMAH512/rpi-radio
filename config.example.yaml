@@ -56,6 +56,7 @@ browser:
   local_wave: true            # сервер забанил (чурн манифеста без .ogg) -> синтетическая волна из Библиотеки
   local_wave_size: 6          # пунктов в локальной волне (контракт сервера: 1 сид + 5 = 6)
   local_wave_any_format: true   # локальная волна: все форматы аудио (ogg/mp3/flac)
+  local_wave_fast_churn: 2      # N переписываний playlist.txt без .ogg => диск-волна мгновенно (0 = выкл.)
   fallback_to_library: true   # сервер не смог отдать волну (bot-check) -> добирать из Библиотеки
   fallback_enabled: true      # пока очередь пуста — играть станцию (без тишины)
   fallback_station: europa-plus

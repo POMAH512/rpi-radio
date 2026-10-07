@@ -42,7 +42,13 @@ class FakeServer:
         self.ensured += 1
 
     def list_files(self):
-        return list(self.files)
+        # Реальный ``MusicServer.listdir`` отдаёт ВСЕ файлы папки, включая
+        # ``request.txt``/``known.txt`` (см. server_client.list_files).
+        names = list(self.files)
+        for extra in (*self._put, *self.texts):
+            if extra not in names:
+                names.append(extra)
+        return names
 
     def read_text(self, name):
         if name == "playlist.txt":
@@ -455,7 +461,9 @@ def test_churning_manifest_still_falls_back(cfg, monkeypatch):
     monkeypatch.setattr(wf.time, "time", lambda: t[0])
     for name in ("Head.ogg", "L1.ogg", "L2.ogg", "L3.ogg", "L4.ogg", "L5.ogg"):
         (Path(cfg.paths.library) / name).write_bytes(b"x")
-    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0)
+    bcfg = dataclasses.replace(
+        _bcfg(), wave_stall_seconds=60.0, local_wave_fast_churn=0
+    )
     server = FakeServer(files={}, manifest="Head\nA1\nA2\n")
     server.put_request("чужой")                      # залежавшийся request.txt
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
@@ -1272,6 +1280,309 @@ def test_local_wave_deleted_file_bounds_to_one_skip(cfg, monkeypatch):
     assert not (Path(cfg.paths.library) / victim_name).exists()
 
 
+# --- быстрый чурн-детект: диск-волна без wave_stall_seconds ---------------
+
+def test_disk_wave_fast_install_on_churn_no_window(cfg, monkeypatch):
+    """Сервер чурнит манифест без .ogg: диск-волна ставится за ~1 такт, БЕЗ окна."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=120.0, list_target=3)
+    server = _blocked_server()                     # stale request.txt, 0 .ogg
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()                                       # counter 0
+    assert state.get_queue(cfg) == []
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    t[0] += 1.0
+    server.manifest = "S1b\nS2b\n"
+    f.tick()                                       # counter 1
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    t[0] += 1.0
+    server.manifest = "S1c\nS2c\n"
+    f.tick()                                       # counter 2 -> fast install
+    assert t[0] - 1_000_000.0 < bcfg.wave_stall_seconds   # окно НЕ платили
+    assert fe._sig_changes >= bcfg.local_wave_fast_churn
+    assert state.wave(cfg)[0].startswith("local:")
+
+    f.tick()                                       # часы НЕ двигаем — добор сразу
+    assert len(state.get_queue(cfg)) == bcfg.list_target
+
+
+def test_disk_wave_does_not_preempt_fresh_order(cfg, monkeypatch):
+    """Свежий заказ (request.txt absent->present) сбрасывает счётчик: сервер
+    остаётся первым — диск-волна не подменяет добросовестную загрузку."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=120.0, list_target=3)
+    server = FakeServer(files={}, manifest="S1\nS2\n")   # без request.txt
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()                                       # M0 -> counter 0
+    t[0] += 1.0
+    server.manifest = "S1b\nS2b\n"
+    f.tick()                                       # counter 1
+    assert fe._sig_changes == 1
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    # Свежий заказ: переход absent->present сбрасывает счётчик, затем один sig.
+    t[0] += 1.0
+    server._put.add("request.txt")
+    server.manifest = "S1c\nS2c\n"
+    f.tick()
+    assert fe._sig_changes == 1                    # reset(0) + один новый серверный sig
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    # Два такта без .ogg: sig тот же -> счётчик не растёт, диск-волны нет.
+    for _ in range(2):
+        t[0] += 1.0
+        f.tick()
+        assert not state.wave(cfg)[0].startswith("local:")
+    assert fe._sig_changes == 1
+
+    # Сервер реально привёз файлы -> серверная волна в порядке манифеста.
+    t[0] += 1.0
+    server.manifest = "A1\nA2\nA3\n"
+    server.files.update({"A1.ogg": b"x", "A2.ogg": b"y", "A3.ogg": b"z"})
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert state.get_queue(cfg) == ["A1.ogg", "A2.ogg", "A3.ogg"]
+
+
+def test_disk_wave_preempt_after_second_churn_of_wedged_recovery_attempt(
+    cfg, monkeypatch,
+):
+    """Заказ отправлен, но сервер чурнит без .ogg дважды -> диск-волна; при
+    реальной доставке файлов обычный revert побеждает."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=120.0, list_target=3)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()                                       # counter 0
+    t[0] += 1.0
+    server._put.add("request.txt")                 # заказ
+    server.manifest = "S1b\nS2b\n"
+    f.tick()                                       # reset + 1
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    t[0] += 1.0
+    server.manifest = "S1c\nS2c\n"
+    f.tick()                                       # counter 2 -> fast install
+    assert state.wave(cfg)[0].startswith("local:")
+
+    # Разморозка: файлы + новый sig -> обычный revert серверной волны.
+    t[0] += 1.0
+    server.manifest = "A1\nA2\n"
+    server.files["A1.ogg"] = b"x"
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert "A1.ogg" in state.get_queue(cfg)
+
+
+def test_churn_counter_resets_on_request_transition_and_on_files(cfg, monkeypatch):
+    """Счётчик чурна сбрасывается и переходом request.txt, и доставкой .ogg."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), local_wave_fast_churn=5)
+    server = FakeServer(files={}, manifest="M0\n")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()                                       # M0 -> 0
+    for m in ("M1\n", "M2\n"):
+        t[0] += 1.0
+        server.manifest = m
+        f.tick()
+    assert fe._sig_changes == 2                    # горячий, но < 5
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    # request.txt absent -> present сбрасывает счётчик.
+    server._put.discard("request.txt")
+    t[0] += 1.0
+    f.tick()
+    server._put.add("request.txt")
+    t[0] += 1.0
+    f.tick()
+    assert fe._sig_changes == 0
+
+    # Доставка .ogg тоже обнуляет счётчик.
+    for m in ("M3\n", "M4\n"):
+        t[0] += 1.0
+        server.manifest = m
+        f.tick()
+    assert fe._sig_changes == 2
+    t[0] += 1.0
+    server.files["X.ogg"] = b"x"
+    server.manifest = "M5\n"
+    f.tick()
+    assert fe._sig_changes == 0
+
+
+def test_fast_churn_disabled_by_zero(cfg, monkeypatch):
+    """``local_wave_fast_churn=0`` -> старая семантика: установка только по окну."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(
+        _bcfg(), wave_stall_seconds=120.0, local_wave_fast_churn=0
+    )
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    t[0] += 1.0
+    server.manifest = "S1b\nS2b\n"
+    f.tick()
+    t[0] += 1.0
+    server.manifest = "S1c\nS2c\n"
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")   # fast-путь выключен
+
+    t[0] = 1_000_000.0 + bcfg.wave_stall_seconds + 1
+    f.tick()
+    assert state.wave(cfg)[0].startswith("local:")       # только по окну
+
+
+def test_fast_churn_respects_kill_switches(cfg, monkeypatch):
+    """Быстрый путь чтит kill-свитчи: ``local_wave=False`` и
+    ``fallback_to_library=False`` -> диск-волна не ставится; во втором случае
+    бэкстоп E4 всё равно перевыставляет сид."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+
+    # --- часть A: local_wave=False ---
+    bcfg_a = dataclasses.replace(
+        _bcfg(), local_wave=False, wave_stall_seconds=120.0
+    )
+    srv_a = _blocked_server()
+    fa = BrowserFetcher(cfg, bcfg_a, _scfg(cfg), server_factory=lambda _sc: srv_a)
+    fa.tick()
+    t[0] += 1.0
+    srv_a.manifest = "S1b\nS2b\n"
+    fa.tick()
+    t[0] += 1.0
+    srv_a.manifest = "S1c\nS2c\n"
+    fa.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    # --- часть B: fallback_to_library=False -> E4-бэкстоп шлёт сид ---
+    state.set_queue(cfg, [])
+    state.set_wave(cfg, "server:reset", ["Z"])
+    state.set_seed(cfg, "Seed")
+    bcfg_b = dataclasses.replace(
+        _bcfg(), fallback_to_library=False, wave_stall_seconds=20.0
+    )
+    srv_b = _blocked_server()
+    fb = BrowserFetcher(cfg, bcfg_b, _scfg(cfg), server_factory=lambda _sc: srv_b)
+    fb.tick()
+    t[0] += 1.0
+    srv_b.manifest = "S1b\nS2b\n"
+    fb.tick()
+    t[0] += 1.0
+    srv_b.manifest = "S1c\nS2c\n"
+    fb.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+
+    before = list(srv_b.requests)
+    t[0] += bcfg_b.wave_stall_seconds + 1
+    fb.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert len(srv_b.requests) > len(before)       # E4 перевыставил сид
+
+
+def test_disk_wave_stale_request_is_the_queued_job(cfg, monkeypatch):
+    """После быстрой установки stale request.txt считается «заказом в очереди»:
+    новый ``put_request`` не шлётся; при разморозке обычный revert побеждает."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=120.0, list_target=3)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()                                       # counter 0
+    t[0] += 1.0
+    server.manifest = "S1b\nS2b\n"
+    f.tick()                                       # counter 1
+    t[0] += 1.0
+    server.manifest = "S1c\nS2c\n"
+    f.tick()                                       # counter 2 -> fast install
+    assert state.wave(cfg)[0].startswith("local:")
+    assert fe._starve_since is None                # fast-путь не взводил таймер
+
+    # Чужой/залежавшийся request.txt как «уже поставленный заказ»: put_request не шлём.
+    server._put.add("request.txt")
+    reqs = list(server.requests)
+    t[0] += 1.0
+    f.tick()
+    assert server.requests == reqs                 # в пределах cooldown не шлём
+
+    # Разморозка: файлы + новый sig -> штатный revert. Буфер опустошаем, чтобы
+    # серверному треку было куда попасть (иначе он полон локальными).
+    state.remove_items(cfg, list(state.get_queue(cfg)))
+    t[0] += 1.0
+    server.manifest = "A1\nA2\n"
+    server.files["A1.ogg"] = b"x"
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert "A1.ogg" in state.get_queue(cfg)
+
+
+def test_quiet_wedge_uses_backstop_window(cfg, monkeypatch):
+    """Тихий клин (request.txt, ПОСТОЯННЫЙ манифест, 0 файлов): A2 молчит, но
+    установка всё равно происходит по старому окну ``_starve_since``."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0)
+    server = _blocked_server()                     # request + постоянный манифест
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    t[0] += 1.0
+    f.tick()
+    t[0] += 1.0
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")   # чурна нет -> A2 молчит
+
+    t[0] = 1_000_000.0 + bcfg.wave_stall_seconds + 1
+    f.tick()
+    assert state.wave(cfg)[0].startswith("local:")        # бэкстоп-окно
+
+
 def test_fetcher_download_health_timestamps(cfg, monkeypatch):
     """``_after_download`` штампует серверный успех; draw из Библиотеки — fallback."""
     import radio.browser.fetcher as bf
@@ -1368,6 +1679,30 @@ def test_queue_wave_tail_source_disk_when_in_library(cfg):
     data = client.get("/api/browser/queue").get_json()
     sources = {it["title"]: it["source"] for it in data["items"] if it.get("state") == "wave"}
     assert sources == {"B": "disk", "C": "server"}
+
+
+def test_queue_local_wave_tail_all_disk(cfg):
+    """Хвост дисковой волны (sig ``local:``) — целиком «с диска», включая mp3/flac.
+
+    Регресс: подпись считалась ``library_match_one`` (ogg-only), поэтому не-ogg
+    титулы локальной волны ошибочно показывались «с сервера».
+    """
+    (Path(cfg.paths.library) / "Track.mp3").write_bytes(b"x")
+    state.set_wave(cfg, "local:deadbeef", ["Track", "Another"])
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue").get_json()
+    sources = {it["title"]: it["source"] for it in data["items"] if it.get("state") == "wave"}
+    assert sources == {"Track": "disk", "Another": "disk"}
+
+
+def test_queue_server_wave_ignores_nonogg_library_match(cfg):
+    """Серверная волна остаётся ogg-only: mp3 в Библиотеке не делает пункт «с диска»."""
+    (Path(cfg.paths.library) / "B.mp3").write_bytes(b"x")
+    state.set_wave(cfg, "sig", ["B"])
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue").get_json()
+    src = [it["source"] for it in data["items"] if it.get("state") == "wave"]
+    assert src == ["server"]
 
 
 def test_queue_fallback_when_empty(cfg):

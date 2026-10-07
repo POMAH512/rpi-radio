@@ -659,6 +659,10 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         # в хвосте заново — список выглядит полным, хотя очередь пуста.
         local_norms = [titles.normalize_title(_basename(it["id"])) for it in items]
         library_names = _library_files()
+        # Дисковая волна (sig ``local:``) целиком собрана из Библиотеки — её хвост
+        # по определению «с диска» (в т.ч. mp3/flac, которые ``library_match_one``,
+        # зеркалящий серверный ogg-контракт, не видит). Серверная волна — как раньше.
+        local_wave = state.wave(cfg, sid)[0].startswith("local:")
         for i, title in enumerate(state.remaining(cfg, sid)):
             want = titles.normalize_title(title)
             if not want:
@@ -673,7 +677,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
                 "state": "wave",
                 # Откуда приедет пункт: совпал с Библиотекой → «с диска»,
                 # иначе его скачает сервер → «с сервера».
-                "source": "disk" if titles.library_match_one(title, library_names) else "server",
+                "source": "disk" if local_wave or titles.library_match_one(title, library_names) else "server",
                 # Волновой хвост пассивен: без этого клиент рисовал бы
                 # свайп-подложку «Убрать» (и она просвечивала через opacity волны).
                 "removable": False,

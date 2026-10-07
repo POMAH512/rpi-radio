@@ -426,6 +426,110 @@ def test_incoming_cleared_before_timeout_waits(cfg, monkeypatch):
     assert state.remaining(cfg) == []
 
 
+def test_churning_manifest_still_falls_back(cfg, monkeypatch):
+    """Застрявший сервер переписывает ``playlist.txt`` (новый sig без файлов) —
+    это НЕ новая волна: таймер «голодания» НЕ сбрасывается на каждом чурне, и
+    после ``wave_stall_seconds`` буфер добирается из Библиотеки.
+
+    Регресс: ``_set_wave`` обнулял ``_starve_since`` на любом изменении sig,
+    поэтому таймер не успевал истечь и fallback был недостижим (E1).
+    """
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("Head.ogg", "L1.ogg", "L2.ogg", "L3.ogg", "L4.ogg", "L5.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0)
+    server = FakeServer(files={}, manifest="Head\nA1\nA2\n")
+    server.put_request("чужой")                      # залежавшийся request.txt
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert state.get_queue(cfg) == ["Head.ogg"]      # реальный трек забран
+
+    # Внутри окна сервер дважды переписал манифест — преждевременного добора нет.
+    t[0] += bcfg.wave_stall_seconds / 2 + 1
+    server.manifest = "Head\nA1b\nA2b\n"
+    f.tick()
+    server.manifest = "Head\nA1c\nA2c\n"
+    f.tick()
+    assert state.get_queue(cfg) == ["Head.ogg"]      # окно ещё не истекло
+
+    # Окно истекло — «голодание» наконец фиксируется, буфер добирается локально.
+    t[0] = 1_000_000.0 + bcfg.wave_stall_seconds + 1
+    server.manifest = "Head\nA1d\nA2d\n"
+    f.tick()
+    q = state.get_queue(cfg)
+    assert len(q) == bcfg.list_target
+    assert q[0] == "Head.ogg"
+    assert all(n.startswith("L") for n in q[1:])
+
+
+def test_stale_request_overwritten_by_seed_after_stall(cfg, monkeypatch):
+    """После истечения окна «голодания» заказ-сид перезаписывает залежавшийся
+    ``request.txt``, даже если манифест ещё «не исчерпан».
+
+    ``fallback_to_library=False``: добор не помогает, но таймер обязан дожить до
+    окна (E1) и разрешить перевыставить заказ (E4).
+    """
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    bcfg = dataclasses.replace(
+        _bcfg(), wave_stall_seconds=20.0, fallback_to_library=False
+    )
+    state.set_seed(cfg, "MySeed")
+    server = FakeServer(files={}, manifest="Head\nA1\nA2\n")
+    server.put_request("Ева власова")                # чужой/залежавшийся запрос
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert server.requests == ["Ева власова"]
+
+    # Половина окна: чурн не должен сбрасывать таймер и слать новый заказ.
+    t[0] += 11.0
+    server.manifest = "Head\nA1b\nA2b\n"
+    f.tick()
+    assert server.requests == ["Ева власова"]
+
+    # Окно истекло (суммарно > 20с) — перевыставляем заказ поверх stale request.
+    t[0] += 11.0
+    server.manifest = "Head\nA1c\nA2c\n"
+    f.tick()
+    assert server.requests == ["Ева власова", "MySeed"]
+    assert state.get_queue(cfg) == []
+
+
+def test_churn_then_real_delivery_resumes(cfg, monkeypatch):
+    """Чурн без файлов не «портит» таймер: как только сервер реально отдаёт
+    ``.ogg`` (запрос скушен), добор не подменяет, а таймер снимается."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("Head.ogg", "L1.ogg", "L2.ogg", "L3.ogg", "L4.ogg", "L5.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0)
+    server = FakeServer(files={}, manifest="Head\nA1\nA2\n")
+    server.put_request("чужой")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert state.get_queue(cfg) == ["Head.ogg"]
+
+    # До окна: чужой запрос скушен, приехал реальный .ogg под новым манифестом.
+    t[0] += bcfg.wave_stall_seconds / 2 + 1
+    server._put.discard("request.txt")
+    server.files["B.ogg"] = b"x"
+    server.manifest = "Head\nB\n"
+    f.tick()
+
+    assert state.get_queue(cfg) == ["Head.ogg", "B.ogg"]
+    assert f._fetcher("public")._starve_since is None
+
+
 def test_fetcher_normal_delivery_skips_library_fallback(cfg):
     """Сервер отдал файл: очередь не разбавляется локальными треками."""
     for i in range(1, 6):

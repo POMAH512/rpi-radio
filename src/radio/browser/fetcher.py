@@ -112,11 +112,14 @@ class _BrowserWaveFetcher(WaveFetcher):
         return state.wave(self._cfg, self._sid)
 
     def _set_wave(self, sig: str, titles: list[str]) -> bool:
-        changed = state.set_wave(self._cfg, sig, titles, sid=self._sid)
-        if changed:
-            # Новая волна — старый таймер «голодания» неактуален.
-            self._starve_since = None
-        return changed
+        # Косметический «чурн» застрявшего сервера (новый ``playlist.txt`` каждые
+        # ~30-45с без единого ``.ogg``) НЕ новая волна: сбрасывать здесь таймер
+        # «голодания» нельзя — он не успеет истечь, и локальное восстановление
+        # (fallback/перезаказ) будет недостижимо. Часы снимает только реальный
+        # прогресс: добавленный трек (``_add_local``), полный буфер
+        # (``_drain_when_full``) или успешный добор. Сброс ``cursor``/
+        # ``stall_since`` в ``state.set_wave`` (для настоящих волн) не трогаем.
+        return state.set_wave(self._cfg, sig, titles, sid=self._sid)
 
     def _advance(self, n: int = 1) -> None:
         state.advance(self._cfg, n, self._sid)
@@ -146,6 +149,14 @@ class _BrowserWaveFetcher(WaveFetcher):
         """Серверный файл реально скачан → сервер/YouTube отработал."""
         state.set_download_health(self._cfg, self._sid, last_server_ok_ts=time.time())
 
+    def _drain_when_full(self, srv: MusicServer, available: list[str]) -> None:
+        """Буфер полон — «голодания» нет: снимаем устаревший таймер.
+
+        Иначе застрявший таймер позже мог бы ложно «сработать» и заставить
+        ``_maybe_request`` перевыставить заказ при уже заполненной очереди.
+        """
+        self._starve_since = None
+
     # --- fallback: не даём очереди голодать при сбое сервера ---------------
     def _fallback_fill(self, srv: MusicServer, need: int, available=None) -> int:
         """Добрать ``need`` треков из локальной Библиотеки, если волну не отдали.
@@ -158,10 +169,12 @@ class _BrowserWaveFetcher(WaveFetcher):
           ``wave_stall_seconds`` (сервер застрял на bot-check и оставил
           ``request.txt``), либо манифест уже исчерпан без доставленных файлов.
 
-        Флаг ``browser.fallback_to_library`` может полностью отключить добор.
-        Возвращает число добавленных треков (source — ``internal``).
+        Флаг ``browser.fallback_to_library`` отключает только сам добор; таймер
+        «голодания» ведётся независимо, чтобы заказ-сид всё равно мог перебить
+        залежавшийся ``request.txt`` (см. ``_maybe_request``). Возвращает число
+        добавленных треков (source — ``internal``).
         """
-        if need <= 0 or not self._b.fallback_to_library:
+        if need <= 0:
             self._starve_since = None
             return 0
         server_files = [n for n in (available or []) if n.lower().endswith(AUDIO_EXT)]
@@ -180,11 +193,27 @@ class _BrowserWaveFetcher(WaveFetcher):
                 return 0
             if now - self._starve_since < max(1.0, float(self._stall_seconds())):
                 return 0
-        elif not exhausted:
+            # Окно истекло, а сервер за это время так и не отдал файлов.
+            if not self._b.fallback_to_library:
+                # Добор выключен — таймер НЕ снимаем: ``_maybe_request`` должен
+                # успеть перевыставить заказ поверх залежавшегося ``request.txt``.
+                return 0
+            added = self._fill_from_library(need)
+            if added:
+                # Буфер подпёрли локально — «голодания» больше нет.
+                self._starve_since = None
+            # Если не добрали (``added == 0``) — таймер оставляем по той же
+            # причине: перевыставление заказа в ``_maybe_request`` ещё нужно.
+            return added
+
+        if not exhausted:
             # Волна ещё может приехать (манифест не исчерпан) — ждём такт.
             self._starve_since = None
             return 0
 
+        # Манифест исчерпан без доставленных файлов (``incoming`` уже False).
+        if not self._b.fallback_to_library:
+            return 0
         self._starve_since = None
         return self._fill_from_library(need)
 
@@ -275,6 +304,15 @@ class _BrowserWaveFetcher(WaveFetcher):
         if now - self._last_request_at < max(1.0, float(self._b.cooldown_seconds)):
             return
 
+        # «Голодание» с истёкшим окном: добор не помог (или выключен), а на
+        # сервере залежался ``request.txt`` (застрявший сервер). Разрешаем
+        # перевыставить заказ поверх него — ``put_request`` перезаписывает файл,
+        # так что чужой stale-запрос не блокирует восстановление навсегда.
+        stalled = (
+            self._starve_since is not None
+            and now - self._starve_since >= max(1.0, float(self._stall_seconds()))
+        )
+
         # Сид — первый трек очереди (что слушается/будет слушаться). Если очередь
         # пуста (всё прослушали, а новая волна ещё не пришла), берём последний
         # запомненный трек — иначе автопродление навсегда застревало на заглушке.
@@ -298,16 +336,23 @@ class _BrowserWaveFetcher(WaveFetcher):
             # их в очередь (`_replenish`/страховочный забор), только затем заказ.
             if untaken > 0:
                 return
-            # Текущая волна ещё не исчерпана — не заменяем её зря.
-            if remaining > threshold:
+            # Текущая волна ещё не исчерпана — не заменяем её зря. Но при
+            # подтверждённом «голодании» (окно истекло, файлов нет) перевыставляем
+            # заказ даже поверх неисчерпанного манифеста.
+            if remaining > threshold and not stalled:
                 return
-            if srv.exists(self._b.request_name):
+            # Залежавшийся ``request.txt`` в норме означает «сервер занят». При
+            # «голодании» считаем его чужым/stale и перезаписываем (put_request
+            # truncate) своим сидом — иначе восстановление невозможно.
+            if srv.exists(self._b.request_name) and not stalled:
                 return
             srv.put_request(seed)
 
         self._last_request_at = now
         self._pending_until = now + float(self._b.pending_seconds)
         state.set_pending(self._cfg, True, ttl=self._b.pending_seconds, sid=self._sid)
+        # Заказ перевыставлен — «голодание» отработано, таймер снимаем.
+        self._starve_since = None
         log.info("browser autoplay: отправлен запрос-сид %r (sid=%s)", seed, self._sid)
 
 

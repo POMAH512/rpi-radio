@@ -239,7 +239,22 @@ class WaveFetcher:
                     stall_since = None
                     continue
                 if self._wave_incoming(srv):
-                    break  # волна ещё едет — подождём следующий такт
+                    # Волна ещё в пути (висит ``request.txt`` или ``pending``), но
+                    # НЕ вечно: если «входящий» признак не сбрасывается дольше
+                    # ``stall_limit`` (напр. залежавшийся/чужой ``request.txt``),
+                    # не ждём бесконечно — сбрасываем stall и проваливаемся в
+                    # логику пропуска ниже (пустой сервер → пропуск остатка
+                    # манифеста, иначе → пропуск пункта). Пока ``request.txt``/
+                    # pending жив и окно не истекло — просто ждём следующий такт.
+                    if stall_since is None:
+                        self._set_stall(now)
+                        stall_since = now
+                    if now - stall_since < stall_limit:
+                        break  # волна ещё едет — подождём следующий такт
+                    log.info("%s: волна не приезжает (request/pending), пропускаем", self.label)
+                    self._set_stall(None)
+                    # ``stall_since`` НЕ обнуляем: код ниже увидит истёкший stall
+                    # и выполнит пропуск (SKIP_WHEN_NO_SERVER_FILES / по пункту).
                 if self.SKIP_WHEN_NO_SERVER_FILES and not server_files:
                     # Файлов на сервере нет. Но при только что пришедшем манифесте
                     # сервер мог ещё качать .ogg (playlist.txt уже есть, файлы — нет):

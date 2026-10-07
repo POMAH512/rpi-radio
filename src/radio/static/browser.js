@@ -323,6 +323,15 @@
 
     // Autoplay-возобновление: приехали треки — играем фронт.
     maybeResume() {
+      // Треки пришли, пока играла АВТОМАТИЧЕСКАЯ заглушка — возвращаемся к очереди.
+      // Осознанный выбор станции пользователем сюда не попадает: _fallbackActive
+      // выставляется только при playStation(station, true).
+      if (this._fallbackActive && this._source === "radio" && this._ordersLocal.length) {
+        const item = this._ordersLocal[0];
+        this._fallbackActive = false;
+        this._playFile(item.id, item.title, item.subtitle, item.cover);
+        return;
+      }
       if (!this._wantPlay || state.now.state !== "stop") return;
       if (this._fallbackActive) return;
       if (!this._ordersLocal.length) return;
@@ -860,7 +869,7 @@
       // Локальные (не волновые) элементы + пометка «играет сейчас».
       const local = rawItems.filter((it) => it.state !== "wave");
       player._ordersLocal = local;
-      rawItems.forEach((it) => { if (it.state !== "wave") it.removable = it.id !== player._currentId; });
+      rawItems.forEach((it) => { if (it.state !== "wave") it.removable = (it.removable !== false) && (it.id !== player._currentId); });
 
       const isPlayingTitle = state.now.source === "song" ? state.now.title : "";
       const signature = `${pending}|` + rawItems.map(item => `${item.id}_${item.removable !== false}_${item.title === isPlayingTitle}`).join("|");

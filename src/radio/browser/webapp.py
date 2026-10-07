@@ -645,7 +645,15 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     @app.get("/api/browser/queue")
     def api_queue():
         sid = _sid()
-        items = [_song_view(n) for n in state.get_queue(cfg, sid)]
+        queue = state.get_queue(cfg, sid)
+        # Локальные пункты: удаляемость решает СЕРВЕР, а не клиент. ``queue[0]`` —
+        # канонически текущий/следующий (а при длине 1 — единственный) трек: его
+        # свайпом убирать нельзя, иначе очередь/волна теряют «текущий» пункт.
+        items = []
+        for idx, name in enumerate(queue):
+            view = _song_view(name)
+            view["removable"] = idx > 0
+            items.append(view)
         # Хвост — только ЕЩЁ НЕ забранные пункты волны (от курсора), как на 8081.
         # Если показывать весь манифест, уже проигранные/забранные пункты всплывают
         # в хвосте заново — список выглядит полным, хотя очередь пуста.
@@ -742,7 +750,21 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             raw = [raw]
         if not isinstance(raw, list) or not raw:
             return jsonify({"ok": False, "error": "Не выбраны треки"}), 400
-        removed = state.remove_items(cfg, [str(x) for x in raw], sid)
+        # Серверный guard: первый пункт очереди — играющий/следующий (а при
+        # длине 1 — единственный/последний) трек. По свайпу его убирать нельзя,
+        # иначе очередь/волна теряют «текущий». Отбрасываем его из запроса; если
+        # ничего не осталось — 400 и НЕ трогаем состояние (трек-энд идёт через
+        # отдельный api_advance, там снятие переднего легально).
+        requested = [str(x) for x in raw]
+        queue = state.get_queue(cfg, sid)
+        if queue:
+            requested = [x for x in requested if x != queue[0]]
+        if not requested:
+            return jsonify({
+                "ok": False,
+                "error": "нельзя убрать играющий/первый трек",
+            }), 400
+        removed = state.remove_items(cfg, requested, sid)
         if removed == 0:
             return jsonify({"ok": False, "error": "Нечего убирать"}), 400
         return jsonify({"ok": True, "removed": removed})

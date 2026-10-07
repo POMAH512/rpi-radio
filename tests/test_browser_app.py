@@ -368,6 +368,64 @@ def test_fetcher_falls_back_to_library_when_wave_stalled(cfg, monkeypatch):
     assert set(q).issubset(lib_names)          # source — только локальная Библиотека
 
 
+def test_incoming_request_timeout_skips_wave(cfg, monkeypatch):
+    """Залежавшийся ``request.txt`` не должен стопорить волну навсегда.
+
+    Регресс: раньше ``_wave_incoming`` (True лишь из-за наличия ``request.txt``)
+    давал безусловный ``break`` — курсор не доходил до конца, новый заказ не шёл,
+    буфер вечно висел пустым. После ``wave_stall_seconds`` пункты пропускаются
+    разом (пустой сервер), курсор доходит до конца, добор идёт из Библиотеки.
+    """
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    lib_names = {f"L{i}.ogg" for i in range(1, 6)}
+    for name in lib_names:
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0)
+    server = FakeServer(files={}, manifest="U1\nU2\nU3\nU4\nU5\nU6\n")
+    server.put_request("seed")                        # залежавшийся «входящий» запрос
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()                                         # окно ожидания — ещё не пропускаем
+    assert state.wave(cfg)[2] == 0
+    assert len(state.remaining(cfg)) == 6
+
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+    assert state.remaining(cfg) == []                # курсор дошёл до конца
+    assert state.wave(cfg)[2] == 6                   # 6 пунктов манифеста пройдены
+    q = state.get_queue(cfg)
+    assert len(q) == bcfg.list_target                # библиотечный fallback заполнил
+    assert set(q).issubset(lib_names)
+
+
+def test_incoming_cleared_before_timeout_waits(cfg, monkeypatch):
+    """Если ``request.txt`` исчез/файлы приехали до таймаута — ждём, без пропуска.
+
+    Порядок манифеста сохраняется: пункты забираются с сервера по порядку.
+    """
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    server = _stalled_server()                       # файлов нет + request.txt
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()                                         # взводим окно ожидания
+    assert state.get_queue(cfg) == []
+
+    # До таймаута запрос скушен и файлы приехали — ждём, не пропускаем пункты.
+    t[0] += _bcfg().wave_stall_seconds / 2
+    server._put.discard("request.txt")
+    server.files.update({"X.ogg": b"x", "Y.ogg": b"y", "Z.ogg": b"z"})
+    f.tick()
+
+    assert state.get_queue(cfg) == ["X.ogg", "Y.ogg", "Z.ogg"]   # порядок сохранён
+    assert state.remaining(cfg) == []
+
+
 def test_fetcher_normal_delivery_skips_library_fallback(cfg):
     """Сервер отдал файл: очередь не разбавляется локальными треками."""
     for i in range(1, 6):
@@ -551,10 +609,61 @@ def test_advance_consumes_and_returns_next(cfg):
 
 
 def test_remove_from_queue(cfg):
+    # Передний пункт (a.ogg) убрать нельзя — цель свайпа берём не с фронта.
     state.set_queue(cfg, ["a.ogg", "b.ogg"])
     client = _client(cfg, FakeServer())
-    data = client.post("/api/browser/remove", json={"items": ["a.ogg"]}).get_json()
-    assert data["ok"] and state.get_queue(cfg) == ["b.ogg"]
+    data = client.post("/api/browser/remove", json={"items": ["b.ogg"]}).get_json()
+    assert data["ok"] and state.get_queue(cfg) == ["a.ogg"]
+
+
+def test_queue_front_not_removable(cfg):
+    """Флаг removable решает сервер: только НЕ передние локальные пункты.
+
+    ``queue[0]`` — текущий/следующий трек (при длине 1 — единственный): его
+    свайпом убирать нельзя. Волновой хвост по-прежнему ``removable=false``.
+    """
+    state.set_wave(cfg, "sig", ["X", "Y"])          # хвост волны
+    state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"])
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue").get_json()
+
+    local = [it for it in data["items"] if it.get("state") != "wave"]
+    wave = [it for it in data["items"] if it.get("state") == "wave"]
+    assert [it["id"] for it in local] == ["a.ogg", "b.ogg", "c.ogg"]
+    assert local[0]["removable"] is False            # играющий/первый
+    assert local[1]["removable"] is True
+    assert local[2]["removable"] is True
+    assert wave                                       # хвост присутствует
+    for it in wave:
+        assert it["removable"] is False
+
+
+def test_remove_front_rejected(cfg):
+    """Передний пункт очереди через API убрать нельзя — 400 и без мутации."""
+    state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"])
+    client = _client(cfg, FakeServer())
+    resp = client.post("/api/browser/remove", json={"items": ["a.ogg"]})
+    assert resp.status_code == 400
+    assert resp.get_json()["ok"] is False
+    assert state.get_queue(cfg) == ["a.ogg", "b.ogg", "c.ogg"]
+
+
+def test_remove_single_item_rejected(cfg):
+    """Единственный/последний пункт (он же передний) убрать нельзя."""
+    state.set_queue(cfg, ["only.ogg"])
+    client = _client(cfg, FakeServer())
+    resp = client.post("/api/browser/remove", json={"items": ["only.ogg"]})
+    assert resp.status_code == 400
+    assert state.get_queue(cfg) == ["only.ogg"]
+
+
+def test_remove_non_front_still_works(cfg):
+    """Не-передний пункт убирается как раньше."""
+    state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"])
+    client = _client(cfg, FakeServer())
+    data = client.post("/api/browser/remove", json={"items": ["c.ogg"]}).get_json()
+    assert data["ok"] is True and data["removed"] == 1
+    assert state.get_queue(cfg) == ["a.ogg", "b.ogg"]
 
 
 def test_order_writes_request(cfg):
@@ -875,12 +984,13 @@ def test_webapp_play_and_remove_use_session(cfg):
     assert state.get_queue(cfg, sid="alice") == ["b.ogg", "a.ogg"]
     assert state.get_queue(cfg) == ["pub.ogg"]           # public не тронут
 
+    # b.ogg теперь передний (играющий) — убираем не с фронта, а a.ogg.
     client.post(
         "/api/browser/remove",
-        json={"items": ["b.ogg"]},
+        json={"items": ["a.ogg"]},
         headers={"X-Client-Id": "alice"},
     )
-    assert state.get_queue(cfg, sid="alice") == ["a.ogg"]
+    assert state.get_queue(cfg, sid="alice") == ["b.ogg"]
 
 
 def test_order_writes_into_session_dir(cfg):

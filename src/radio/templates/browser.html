@@ -119,7 +119,12 @@
 
       <div class="section-header section-header-status">
         <h2>Мой плейлист</h2>
-        <span id="download-status" class="dl-status unknown" role="status" aria-live="polite">Статус загрузки: нет данных</span>
+        <span id="download-status" class="dl-status unknown" role="status" aria-live="polite" title="Статус загрузки: нет данных" aria-label="Статус загрузки: нет данных">
+          <svg class="dl-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <rect x="1" y="5" width="22" height="14" rx="4" fill="currentColor"/>
+            <path d="M10 8.7l6 3.3-6 3.3z" fill="var(--bg-color)"/>
+          </svg>
+        </span>
       </div>
 
       <div id="orders-wave" class="wave-status hidden">

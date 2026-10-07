@@ -836,27 +836,30 @@
   }
 
   // Пассивный статус загрузки YouTube/сервера в шапке «Моего плейлиста».
-  // Обновляется на каждом loadOrders (в т.ч. тихом опросе). DOM трогаем только
-  // при реальном изменении текста/состояния — чтобы не было мерцания.
+  // Компактный значок-иконка: цвет и тинт кодируют состояние, а смысл и
+  // подробности («загрузка N мин назад») — в title/aria-label. Видимого текста
+  // нет. Обновляется на каждом loadOrders (в т.ч. тихом опросе). DOM трогаем
+  // только при реальной смене состояния/подписи — чтобы не было мерцания.
   function updateDownloadStatus(download) {
     const el = $("download-status");
     if (!el) return;
     const d = download || {};
     const st = (d.state === "ok" || d.state === "down") ? d.state : "unknown";
     const rel = relativeTime(d.last_server_ok);
-    let text;
+    let label;
     if (st === "ok") {
-      text = rel ? `Ютуб: качает · загрузка ${rel}` : "Ютуб: качает";
+      label = rel ? `Ютуб: качает · загрузка ${rel}` : "Ютуб: качает";
     } else if (st === "down") {
-      text = rel
+      label = rel
         ? `Ютуб недоступен — играет из своей библиотеки · загрузка ${rel}`
         : "Ютуб недоступен — играет из своей библиотеки";
     } else {
-      text = "Статус загрузки: нет данных";
+      label = "Статус загрузки: нет данных";
     }
-    if (el.textContent === text && el.dataset.state === st) return;
-    el.textContent = text;
+    if (el.dataset.state === st && el.getAttribute("aria-label") === label) return;
     el.dataset.state = st;
+    el.setAttribute("aria-label", label);
+    el.setAttribute("title", label);
     el.classList.remove("ok", "down", "unknown");
     el.classList.add(st);
     el.classList.remove("hidden");

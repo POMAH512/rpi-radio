@@ -1820,10 +1820,14 @@ def test_order_writes_request(cfg):
 def test_order_busy_when_request_pending(cfg):
     server = FakeServer()
     server._put.add("request.txt")   # сервер занят
-    client = _client(cfg, server)
+    # С выключенной локальной волной форма ответа — прежняя «чистая busy».
+    bcfg = dataclasses.replace(_bcfg(), local_wave=False)
+    client = _client_for(cfg, bcfg, server)
     data = client.post("/api/browser/order", json={"query": "jazz"}).get_json()
     assert data["ok"] and data.get("busy") is True
+    assert not data.get("local")
     assert server.requests == []
+    assert state.get_pending_order(cfg) == "jazz"   # заказ отложен фетчеру
 
 
 def test_stream_and_library_delete(cfg):
@@ -2185,6 +2189,231 @@ def test_order_busy_does_not_trim_or_pend(cfg):
     # заказ не отправлен — очередь не трогаем и pending не ставим
     assert state.get_queue(cfg, sid="alice") == ["a.ogg", "b.ogg", "c.ogg"]
     assert state.is_pending(cfg, sid="alice") is False
+
+
+# --- занятый сервер: заказ чтится локально + откладывается на потом --------
+
+def test_order_busy_installs_query_wave_local(cfg):
+    """Сервер занят -> сразу ставим query-подобранную локальную волну, заказ
+    откладываем; на сервер НИЧЕГО не шлём."""
+    for name in (
+        "Queen - We Will Rock You.ogg",
+        "Kino - Ya spasibo.mp3",
+        "Рок - Н - Ролл.ogg",
+    ):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")               # залежавшийся запрос
+    client = _client(cfg, server)
+
+    data = client.post("/api/browser/order", json={"query": "рок н ролл"}).get_json()
+
+    assert data == {"ok": True, "local": True, "busy": True}
+    sig, wave_titles, _cursor, _stall = state.wave(cfg)
+    assert sig.startswith("local:")
+    assert wave_titles[0] == "Рок - Н - Ролл"    # query-совпадение первым
+    assert len(state.get_queue(cfg)) <= 2
+    assert state.get_pending_order(cfg) == "рок н ролл"
+    assert state.is_pending(cfg) is False        # серверных файлов ещё нет
+    assert server.requests == []                 # на сервер НЕ отправляли
+
+
+def test_deferred_sent_on_churn_stale(cfg, monkeypatch):
+    """Отложенный заказ отправляется, когда сервер чурнит манифест без .ogg."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    state.set_pending_order(cfg, "рок н ролл")
+    server = FakeServer(files={}, manifest="M0\n")
+    server._put.add("request.txt")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=120.0)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()                                     # counter 0
+    t[0] += 1.0
+    server.manifest = "M1\n"
+    f.tick()                                     # counter 1
+    t[0] += 1.0
+    server.manifest = "M2\n"
+    f.tick()                                     # counter 2 -> отправка
+
+    assert server.requests == ["рок н ролл"]
+    assert state.get_pending_order(cfg) == ""
+    assert state.is_pending(cfg) is True
+    assert fe._sig_changes == 0
+
+
+def test_deferred_sent_on_takeover_timeout(cfg, monkeypatch):
+    """Постоянный манифест, request.txt висит непрерывно: через
+    ``order_takeover_seconds`` отложенный заказ всё равно уходит."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    state.set_pending_order(cfg, "рок н ролл")
+    server = FakeServer(files={}, manifest="M0\n")
+    server._put.add("request.txt")               # висит непрерывно
+    bcfg = dataclasses.replace(_bcfg(), order_takeover_seconds=180.0)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()                                     # seen=t0
+    assert server.requests == []                 # < 180с — ждём
+
+    t[0] += 181.0
+    f.tick()                                     # окно истекло -> отправка
+    assert server.requests == ["рок н ролл"]
+    assert state.get_pending_order(cfg) == ""
+    assert state.is_pending(cfg) is True
+
+
+def test_deferred_does_not_preempt_fresh_inflight(cfg, monkeypatch):
+    """Свежий inflight-запрос (<окна) не перебиваем; когда сервер освободился —
+    шлём ИМЕННО текст запроса (а не сид)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    state.set_pending_order(cfg, "mz query")
+    state.set_seed(cfg, "Seed")
+    server = FakeServer(files={}, manifest="M0\n")
+    server._put.add("request.txt")               # свежий запрос в полёте
+    bcfg = dataclasses.replace(_bcfg(), order_takeover_seconds=180.0)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    assert server.requests == []                  # запрос в полёте — не трогаем
+
+    # Сервер отдал .ogg (запрос ещё висит) — по-прежнему не отправляем.
+    t[0] += 5.0
+    server.files["A.ogg"] = b"x"
+    server.manifest = "A\n"
+    f.tick()
+    assert server.requests == []
+    assert "A.ogg" in state.get_queue(cfg)
+
+    # Запрос скушен (удалён) -> отправляем отложенный заказ, не сид.
+    t[0] += 5.0
+    server._put.discard("request.txt")
+    server.manifest = "B\n"
+    f.tick()
+    assert server.requests == ["mz query"]
+    assert state.get_pending_order(cfg) == ""
+
+
+def test_busy_zero_matches_random_wave(cfg):
+    """Неподбираемый запрос -> сегодняшняя случайная волна из всего пула."""
+    for i in range(1, 6):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client(cfg, server)
+
+    data = client.post(
+        "/api/browser/order", json={"query": "zzzunmatchable"}
+    ).get_json()
+    assert data == {"ok": True, "local": True, "busy": True}
+    sig, wave_titles, _c, _s = state.wave(cfg)
+    assert sig.startswith("local:")
+    assert set(wave_titles) == {f"L{i}" for i in range(1, 6)}
+
+
+def test_busy_all_format_matching(cfg):
+    """mp3/flac-совпадения входят при ``local_wave_any_format=True`` и
+    исключаются при ``False`` (ogg-only)."""
+    (Path(cfg.paths.library) / "Rock Hit.mp3").write_bytes(b"x")
+    (Path(cfg.paths.library) / "Rock Anthem.ogg").write_bytes(b"x")
+    (Path(cfg.paths.library) / "Rock Ballad.flac").write_bytes(b"x")
+
+    srv_on = FakeServer(files={}, manifest="S1\nS2\n")
+    srv_on._put.add("request.txt")
+    data = _client_for(cfg, _bcfg(), srv_on).post(
+        "/api/browser/order", json={"query": "rock"}
+    ).get_json()
+    assert data.get("local") is True
+    titles_on = state.wave(cfg)[1]
+    assert "Rock Hit" in titles_on and "Rock Ballad" in titles_on
+
+    state.set_wave(cfg, "reset", ["X"])          # сброс перед вторым заходом
+    srv_off = FakeServer(files={}, manifest="S1\nS2\n")
+    srv_off._put.add("request.txt")
+    data2 = _client_for(
+        cfg, dataclasses.replace(_bcfg(), local_wave_any_format=False), srv_off
+    ).post("/api/browser/order", json={"query": "rock"}).get_json()
+    assert data2.get("local") is True
+    titles_off = state.wave(cfg)[1]
+    assert "Rock Anthem" in titles_off
+    assert "Rock Hit" not in titles_off
+    assert "Rock Ballad" not in titles_off
+
+
+def test_busy_no_library_pure_busy(cfg):
+    """Нет пула/``local_wave=False`` -> чистая busy-форма; заказ всё равно отложен."""
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client(cfg, server)
+    data = client.post("/api/browser/order", json={"query": "jazz"}).get_json()
+    assert data == {"ok": True, "busy": True}     # без поля local
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert state.get_queue(cfg) == []
+    assert state.get_pending_order(cfg) == "jazz"
+
+    # Kill switch: непустая Библиотека, но local_wave=False -> тоже чистая busy.
+    (Path(cfg.paths.library) / "Song.ogg").write_bytes(b"x")
+    state.clear_pending_order(cfg)
+    srv2 = FakeServer(files={}, manifest="S1\nS2\n")
+    srv2._put.add("request.txt")
+    client2 = _client_for(cfg, dataclasses.replace(_bcfg(), local_wave=False), srv2)
+    data2 = client2.post("/api/browser/order", json={"query": "jazz"}).get_json()
+    assert data2 == {"ok": True, "busy": True}
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert state.get_pending_order(cfg) == "jazz"
+
+
+def test_sftp_dead_order_still_local(cfg):
+    """Мёртвый SFTP (``exists`` бросает) -> заказ всё равно чтится локально."""
+    (Path(cfg.paths.library) / "Hit Song.ogg").write_bytes(b"x")
+
+    class _DeadServer(FakeServer):
+        def exists(self, name):
+            raise OSError("sftp dead")
+
+    server = _DeadServer(files={}, manifest="")
+    client = _client(cfg, server)
+    data = client.post("/api/browser/order", json={"query": "hit song"}).get_json()
+
+    assert data.get("local") is True and data.get("busy") is True
+    assert state.wave(cfg)[0].startswith("local:")
+    assert state.get_pending_order(cfg) == "hit song"
+
+
+def test_deferred_survives_refetcher_restart(cfg, monkeypatch):
+    """Отложенный заказ персистится: свежий фетчер ждёт окно заново, затем шлёт."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    state.set_pending_order(cfg, "persist me")
+    server = FakeServer(files={}, manifest="M0\n")
+    server._put.add("request.txt")
+    bcfg = dataclasses.replace(_bcfg(), order_takeover_seconds=180.0)
+
+    f1 = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f1.tick()                                     # seen=t0
+    assert server.requests == []
+
+    # Рестарт: свежий фетчер (RAM-часы сброшены) поверх того же data-каталога.
+    t[0] += 1.0
+    f2 = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f2.tick()                                     # cold-start: seen=t1, < окна
+    assert server.requests == []                  # ещё рано
+    assert state.get_pending_order(cfg) == "persist me"
+
+    t[0] += 181.0
+    f2.tick()                                     # окно истекло -> отправка
+    assert server.requests == ["persist me"]
+    assert state.get_pending_order(cfg) == ""
 
 
 # --- пустые сессии: is_empty / gc / пропуск в фетчере --------------------

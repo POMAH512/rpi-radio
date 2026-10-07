@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from .. import library_util
 from .. import playlist_handler
 from .. import stations as stations_mod, titles
 from ..server_client import MusicServer
+from . import fetcher as fetcher_mod
 from . import metadata
 from . import playlists
 from . import state
@@ -773,6 +775,30 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             return jsonify({"ok": False, "error": "Нечего убирать"}), 400
         return jsonify({"ok": True, "removed": removed})
 
+    def _order_takeover(sid: str, query: str):
+        """Сервер занят/недоступен: чтим заказ ЛОКАЛЬНО, отправку откладываем.
+
+        Всегда сохраняем отложенный заказ (его отправит фетчер, когда канал
+        освободится/перестанет чурнить). Если разрешено — сразу ставим
+        query-подобранную локальную волну (`local:`), чтобы пользователь не ждал
+        молча. ``set_pending`` НЕ трогаем (серверных файлов ещё нет).
+        """
+        state.set_pending_order(cfg, query, sid)
+        queue = state.get_queue(cfg, sid)
+        if bcfg.local_wave and bcfg.fallback_to_library:
+            pool = fetcher_mod.merged_audio_names(cfg.paths.library, bcfg.archive_dir)
+            titles_ = fetcher_mod.select_local_wave_titles(
+                pool, query, queue, bcfg.local_wave_size, bcfg.local_wave_any_format
+            )
+            if titles_:
+                sig = "local:" + hashlib.sha256(
+                    f"{query}|{time.time()}|{chr(10).join(titles_)}".encode()
+                ).hexdigest()[:16]
+                state.set_wave(cfg, sig, titles_, sid=sid)
+                state.set_queue(cfg, queue[:2], sid=sid)
+                return jsonify({"ok": True, "local": True, "busy": True})
+        return jsonify({"ok": True, "busy": True})
+
     @app.post("/api/browser/order")
     def api_order():
         sid = _sid()
@@ -785,13 +811,14 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
             with _server(sid) as srv:
                 srv.ensure_dir()
                 if srv.exists(bcfg.request_name):
-                    # Сервер занят (чужой/наш запрос уже висит) — не мешаем и
-                    # НЕ трогаем очередь/pending: заказ фактически не отправлен.
-                    return jsonify({"ok": True, "busy": True})
+                    # Сервер занят (чужой/наш запрос уже висит) — чтим заказ
+                    # локально и откладываем отправку (а не молча роняем).
+                    return _order_takeover(sid, query)
                 srv.put_request(query)
         except Exception as exc:  # noqa: BLE001 — сервер внешний
             logger.warning("browser order: %s", exc)
-            return jsonify({"ok": False, "error": str(exc)}), 502
+            # SFTP мёртв — всё равно чтим заказ локально (раньше был 502-drop).
+            return _order_takeover(sid, query)
 
         # Запрос реально отправлен — только теперь меняем волну: текущий и
         # следующий треки остаются, хвост уходит.

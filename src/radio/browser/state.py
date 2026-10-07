@@ -254,6 +254,35 @@ def set_seed(cfg: Config, seed: str, sid: str = "public") -> None:
         _save(cfg, data, sid)
 
 
+# --- отложенный пользовательский заказ ------------------------------------
+def set_pending_order(cfg: Config, text, sid: str = "public") -> None:
+    """Запомнить отложенный заказ (отправим, когда канал сервера безопасен).
+
+    Пустой текст очищает поле. Длина ограничена (200) — это поисковый запрос.
+    """
+    text = str(text or "").strip()[:200]
+    with _LOCK:
+        data = _load(cfg, sid)
+        if text:
+            data["pending_order"] = text
+        else:
+            data.pop("pending_order", None)
+        _save(cfg, data, sid)
+
+
+def get_pending_order(cfg: Config, sid: str = "public") -> str:
+    """Отложенный заказ (пустая строка — нет)."""
+    return str(_load(cfg, sid).get("pending_order") or "")
+
+
+def clear_pending_order(cfg: Config, sid: str = "public") -> None:
+    """Очистить отложенный заказ (уже отправлен/неактуален)."""
+    with _LOCK:
+        data = _load(cfg, sid)
+        data.pop("pending_order", None)
+        _save(cfg, data, sid)
+
+
 # --- здоровье загрузки (сервер vs откат в Библиотеку) ----------------------
 #: Здоровье серверной загрузки — ГЛОБАЛЬНОЕ (свойство сервера/YouTube, не сессии).
 def _health_path(cfg: Config) -> str:

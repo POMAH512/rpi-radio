@@ -1028,7 +1028,9 @@
       spinner.classList.remove("hidden");
       try {
         const res = await apiPost("/api/browser/order", { query });
-        toast(res && res.busy ? "Сервер занят — волна придёт позже" : "Заказ отправлен", "success");
+        if (res && res.local) toast("Сервер занят — ставлю волну из библиотеки, заказ ждёт очереди", "info");
+        else if (res && res.busy) toast("Сервер занят — заказ поставлен в очередь, волна придёт позже", "info");
+        else toast("Заказ отправлен", "success");
         input.value = "";
         loadOrders();
       } catch (_e) {

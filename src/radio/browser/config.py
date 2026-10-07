@@ -51,6 +51,9 @@ class BrowserConfig:
     #: Смена sig'а playlist.txt без единого .ogg, N раз подряд => сервер «застыл»:
     #: ставить disk-волну сразу, не платя wave_stall_seconds. 0 = выключить.
     local_wave_fast_churn: int = 2
+    #: Сколько секунд request.txt висит непрерывно => считаем залежавшимся и
+    #: перезаписываем отложенным пользовательским заказом.
+    order_takeover_seconds: float = 180.0
     #: Если сервер не смог отдать волну (bot-check) — добирать очередь из
     #: локальной Библиотеки, чтобы буфер не голодал.
     fallback_to_library: bool = True

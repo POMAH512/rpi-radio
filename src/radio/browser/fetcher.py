@@ -18,12 +18,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import random
 import time
 
-from .. import library_util
+from .. import library_util, titles
 from ..config import Config
 from ..server_client import MusicServer
 from ..wave_fetcher import AUDIO_EXT, WaveFetcher
@@ -59,6 +60,9 @@ class _BrowserWaveFetcher(WaveFetcher):
         #: Когда заметили «голодание» (очередь < target, а волна не отдаёт
         #: файлы из-за сбоя сервера). Через ``wave_stall_seconds`` — fallback.
         self._starve_since: float | None = None
+        #: Свежий листинг ``.ogg`` сервера за текущий такт (для чурн-гварда
+        #: ``_set_wave``): пока файлов нет — локальную волну не вытесняем.
+        self._tick_files: list[str] = []
 
     # --- сервер -----------------------------------------------------------
     def _server(self) -> MusicServer:
@@ -71,6 +75,15 @@ class _BrowserWaveFetcher(WaveFetcher):
     # --- хуки: очередь/волна в browser.state (на сессию) ------------------
     def _ensure_remote_dir(self, srv: MusicServer) -> None:
         srv.ensure_dir()
+        try:
+            # Свежий снимок серверных .ogg: используется чурн-гвардом в
+            # ``_set_wave`` (сервер привёз файл -> локальную волну можно менять).
+            self._tick_files = [
+                n for n in srv.list_files() if n.lower().endswith(AUDIO_EXT)
+            ]
+        except Exception:  # noqa: BLE001 — листинг внешнего сервера
+            # fail-closed: ошибка листинга = «чурн» -> локальную волну НЕ вытесняем.
+            self._tick_files = []
 
     def _list_target(self) -> int:
         return int(self._b.list_target)
@@ -112,6 +125,17 @@ class _BrowserWaveFetcher(WaveFetcher):
         return state.wave(self._cfg, self._sid)
 
     def _set_wave(self, sig: str, titles: list[str]) -> bool:
+        # Чурн-гвард: застрявший сервер переписывает манифест (новый sig) без
+        # единого .ogg. Пока установлена ЛОКАЛЬНАЯ волна, такой серверный sig её
+        # не вытесняет — ротация только при реальной доставке (``_tick_files``
+        # непуст). Fail-closed: ошибка листинга оставляет локальную волну живой.
+        cur_sig = state.wave(self._cfg, self._sid)[0]
+        if (
+            cur_sig.startswith("local:")
+            and not sig.startswith("local:")
+            and not self._tick_files
+        ):
+            return False
         # Косметический «чурн» застрявшего сервера (новый ``playlist.txt`` каждые
         # ~30-45с без единого ``.ogg``) НЕ новая волна: сбрасывать здесь таймер
         # «голодания» нельзя — он не успеет истечь, и локальное восстановление
@@ -183,9 +207,17 @@ class _BrowserWaveFetcher(WaveFetcher):
             self._starve_since = None
             return 0
 
+        _sig, titles, cursor, _stall = self._wave()
+
+        # A. Ротация локальной волны: текущая ЛОКАЛЬНАЯ волна уже исчерпана
+        # (курсор в конце), а сервер по-прежнему пуст — перегенерируем НЕМЕДЛЕННО,
+        # без окна ``wave_stall_seconds`` (окно платится один раз при установке).
+        if _sig.startswith("local:") and cursor >= len(titles):
+            self._ensure_local_wave()
+            return 0
+
         now = time.time()
         incoming = self._wave_incoming(srv)
-        _sig, titles, cursor, _stall = self._wave()
         exhausted = cursor >= len(titles)
         if incoming:
             if self._starve_since is None:
@@ -197,6 +229,11 @@ class _BrowserWaveFetcher(WaveFetcher):
             if not self._b.fallback_to_library:
                 # Добор выключен — таймер НЕ снимаем: ``_maybe_request`` должен
                 # успеть перевыставить заказ поверх залежавшегося ``request.txt``.
+                return 0
+            # B. Бан сервера подтверждён — ставим синтетическую локальную волну.
+            # ``_starve_since`` НЕ чистим: реальный прогресс (следующий такт ->
+            # ``_replenish`` -> ``_add_local``) снимет его сам.
+            if self._ensure_local_wave():
                 return 0
             added = self._fill_from_library(need)
             if added:
@@ -213,6 +250,10 @@ class _BrowserWaveFetcher(WaveFetcher):
 
         # Манифест исчерпан без доставленных файлов (``incoming`` уже False).
         if not self._b.fallback_to_library:
+            return 0
+        # C. Локальная волна как штатный генератор (вместо произвольного добора).
+        if self._ensure_local_wave():
+            self._starve_since = None
             return 0
         self._starve_since = None
         return self._fill_from_library(need)
@@ -295,6 +336,61 @@ class _BrowserWaveFetcher(WaveFetcher):
             # Волну не отдали — отметили откат в Библиотеку.
             state.set_download_health(self._cfg, self._sid, last_fallback_ts=time.time())
         return added
+
+    def _ensure_local_wave(self) -> bool:
+        """Синтетическая «локальная волна»: манифест из локальной Библиотеки.
+
+        Тот же формат хранения, что и у серверной волны (``state.titles``/
+        ``cursor`` через ``self._set_wave``), поэтому дальнейший конвейер
+        (``_replenish`` -> буфер, ``state.remaining`` -> хвост) работает без
+        изменений. Заголовки — ЧИСТЫЕ показные стемы (без ``.ogg``/relpath);
+        первым идёт сид (как у серверной волны), он проходит present-skip и не
+        дублируется в очереди.
+
+        Возвращает ``True``, если манифест реально установлен. Пустой пул
+        «прочих» (все стемы уже в очереди) -> ``False`` и НЕ ставим seed-only
+        волну (иначе она бы чурнила каждый такт).
+        """
+        if not self._b.local_wave or not self._b.fallback_to_library:
+            return False
+        pool: list[tuple[str, str]] = []
+        seen_norm: set[str] = set()
+        for c in self._candidate_names():
+            stem = library_util.basename_no_ext(c)
+            norm = titles.normalize_title(stem)
+            if not norm:
+                # EMPTY-NORM GUARD (как в known.txt): @канал/эмодзи/•-имена не
+                # резолвятся (normalize пуст) — в волну их не берём.
+                continue
+            if norm in seen_norm:
+                # Уникальность по НОРМАЛИЗОВАННОМУ названию; первый в пуле побеждает.
+                continue
+            seen_norm.add(norm)
+            pool.append((stem, norm))
+        queue = state.get_queue(self._cfg, self._sid)
+        seed_stem = (library_util.basename_no_ext(queue[0]) if queue else "")
+        if not seed_stem:
+            s = state.get_seed(self._cfg, self._sid)
+            seed_stem = library_util.basename_no_ext(s) if s else ""
+        seed_ok = (
+            seed_stem
+            if seed_stem and titles.normalize_title(seed_stem) in seen_norm
+            else ""
+        )
+        q_stems = {library_util.basename_no_ext(x) for x in queue}
+        others = [
+            stem for stem, norm in pool if stem not in q_stems and stem != seed_ok
+        ]
+        if not others:
+            return False
+        rng = random.Random(f"{self._sid}:{time.time_ns()}")
+        rng.shuffle(others)
+        titles_list = ([seed_ok] if seed_ok else []) + others
+        titles_list = titles_list[: max(1, int(self._b.local_wave_size))]
+        sig = "local:" + hashlib.sha256(
+            ("\n".join(titles_list) + "|" + str(time.time())).encode("utf-8")
+        ).hexdigest()[:16]
+        return self._set_wave(sig, titles_list)
 
     # --- самопродление ----------------------------------------------------
     def _maybe_request(self) -> None:

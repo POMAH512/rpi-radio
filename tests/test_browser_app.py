@@ -17,6 +17,7 @@ from radio.browser.config import BrowserConfig
 from radio.browser.fetcher import BrowserFetcher
 from radio.browser.webapp import create_app
 from radio import library_util
+from radio import titles as titles_mod
 
 
 class FakeServer:
@@ -345,12 +346,13 @@ def _stalled_server():
 
 
 def test_fetcher_falls_back_to_library_when_wave_stalled(cfg, monkeypatch):
-    """Волна не доставлена (bot-check): через wave_stall_seconds добираем из Библиотеки."""
+    """Волна не доставлена (bot-check): через wave_stall_seconds ставим локальную
+    волну, а следующий такт добирает буфер из Библиотеки в её порядке."""
     import radio.browser.fetcher as bf
 
     t = [1_000_000.0]
     monkeypatch.setattr(bf.time, "time", lambda: t[0])
-    lib_names = {f"L{i}.ogg" for i in range(1, 6)}
+    lib_names = {f"L{i}.ogg" for i in range(1, 7)}   # ровно 6 -> local_wave_size
     for name in lib_names:
         (Path(cfg.paths.library) / name).write_bytes(b"x")
     bcfg = _bcfg()
@@ -359,9 +361,17 @@ def test_fetcher_falls_back_to_library_when_wave_stalled(cfg, monkeypatch):
 
     f.tick()                                   # окно ожидания — ещё не добираем
     assert state.get_queue(cfg) == []
+    assert not state.wave(cfg)[0].startswith("local:")
 
     t[0] += bcfg.wave_stall_seconds + 1
-    f.tick()
+    f.tick()                                   # такт УСТАНОВКИ локальной волны
+    sig, wave_titles, cursor, _stall = state.wave(cfg)
+    assert sig.startswith("local:")            # синтетический манифест
+    assert len(wave_titles) == bcfg.local_wave_size == 6
+    assert cursor == 0                         # ещё не потребляли
+    assert state.get_queue(cfg) == []          # install-такт очередь не заполняет
+
+    f.tick()                                   # следующий такт — добор до target
     q = state.get_queue(cfg)
     assert len(q) == bcfg.list_target          # ровно до list_target
     assert len(set(q)) == len(q)               # без дублей
@@ -380,7 +390,7 @@ def test_incoming_request_timeout_skips_wave(cfg, monkeypatch):
 
     t = [1_000_000.0]
     monkeypatch.setattr(wf.time, "time", lambda: t[0])
-    lib_names = {f"L{i}.ogg" for i in range(1, 6)}
+    lib_names = {f"L{i}.ogg" for i in range(1, 7)}   # 6 -> полная локальная волна
     for name in lib_names:
         (Path(cfg.paths.library) / name).write_bytes(b"x")
     bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0)
@@ -393,9 +403,14 @@ def test_incoming_request_timeout_skips_wave(cfg, monkeypatch):
     assert len(state.remaining(cfg)) == 6
 
     t[0] += bcfg.wave_stall_seconds + 1
-    f.tick()
-    assert state.remaining(cfg) == []                # курсор дошёл до конца
-    assert state.wave(cfg)[2] == 6                   # 6 пунктов манифеста пройдены
+    f.tick()                                         # таймаут -> локальная волна
+    sig, wave_titles, cursor, _stall = state.wave(cfg)
+    assert sig.startswith("local:")                  # синтетический манифест
+    assert cursor == 0
+    assert state.remaining(cfg) == wave_titles       # remaining = 6 локальных заголовков
+    assert len(state.remaining(cfg)) == 6
+
+    f.tick()                                         # следующий такт — добор
     q = state.get_queue(cfg)
     assert len(q) == bcfg.list_target                # библиотечный fallback заполнил
     assert set(q).issubset(lib_names)
@@ -456,14 +471,21 @@ def test_churning_manifest_still_falls_back(cfg, monkeypatch):
     f.tick()
     assert state.get_queue(cfg) == ["Head.ogg"]      # окно ещё не истекло
 
-    # Окно истекло — «голодание» наконец фиксируется, буфер добирается локально.
+    # Окно истекло — фиксируется «бан» и ставится локальная волна (сид = Head).
     t[0] = 1_000_000.0 + bcfg.wave_stall_seconds + 1
     server.manifest = "Head\nA1d\nA2d\n"
+    f.tick()                                         # такт установки локальной волны
+    sig, wave_titles, cursor, _stall = state.wave(cfg)
+    assert sig.startswith("local:")
+    assert cursor == 0
+    assert state.get_queue(cfg) == ["Head.ogg"]      # install-такт очередь не трогает
+
+    # Следующий такт — добор СТРОГО в порядке локальной волны (не случайный L*).
     f.tick()
     q = state.get_queue(cfg)
     assert len(q) == bcfg.list_target
     assert q[0] == "Head.ogg"
-    assert all(n.startswith("L") for n in q[1:])
+    assert [library_util.basename_no_ext(n) for n in q[1:]] == wave_titles[1:3]
 
 
 def test_stale_request_overwritten_by_seed_after_stall(cfg, monkeypatch):
@@ -566,6 +588,413 @@ def test_fetcher_fallback_disabled_by_flag(cfg, monkeypatch):
     t[0] += bcfg.wave_stall_seconds + 1
     f.tick()
     assert state.get_queue(cfg) == []
+
+
+# --- синтетическая «локальная волна» (бан сервера) ------------------------
+
+def _blocked_server(manifest="S1\nS2\n"):
+    """«Забаненный» сервер: манифест есть, ``.ogg`` нет, ``request.txt`` не скушен."""
+    srv = FakeServer(files={}, manifest=manifest)
+    srv.put_request("чужой")
+    return srv
+
+
+def test_local_wave_parity_manifest_shape(cfg, monkeypatch):
+    """Локальная волна хранится в ТОМ ЖЕ формате, что серверная (sig/titles/cursor)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0)
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+
+    sig, wave_titles, cursor, stall = state.wave(cfg)
+    assert sig.startswith("local:")
+    assert isinstance(wave_titles, list) and len(wave_titles) == bcfg.local_wave_size
+    assert cursor == 0 and stall is None
+    for title in wave_titles:
+        assert not title.endswith(".ogg")
+        assert "/" not in title and "\\" not in title
+        assert titles_mod.normalize_title(title)     # непустые/резолвимые
+
+
+def test_local_wave_tail_renders_like_server_wave(cfg, monkeypatch):
+    """Хвост локальной волны рендерится как серверный: state=wave, removable=False,
+    title=clean_display(stem), source=disk, никаких новых JSON-полей."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0)
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+    _sig, wave_titles, _cursor, _stall = state.wave(cfg)
+
+    client = _client(cfg, server)
+    data = client.get("/api/browser/queue").get_json()
+    wave_items = [it for it in data["items"] if it.get("state") == "wave"]
+    assert [it["title"] for it in wave_items] == [
+        titles_mod.clean_display(x) for x in wave_titles
+    ]
+    for it in wave_items:
+        assert it["removable"] is False
+        assert it["source"] == "disk"
+        assert set(it.keys()) == {
+            "id", "title", "subtitle", "duration", "state", "source", "removable",
+        }
+
+
+def test_local_wave_seed_is_front(cfg, monkeypatch):
+    """Сид = queue[0] (или запомненный) встаёт головой; стухший сид отбрасывается."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("Head.ogg", "L1.ogg", "L2.ogg", "L3.ogg", "L4.ogg", "L5.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    # queue[0] как сид
+    state.set_queue(cfg, ["Head.ogg"])
+    assert fe._ensure_local_wave() is True
+    assert state.wave(cfg)[1][0] == "Head"
+
+    # пустая очередь + запомненный сид
+    t[0] += 1
+    state.set_queue(cfg, [])
+    state.set_seed(cfg, "Head")
+    assert fe._ensure_local_wave() is True
+    assert state.wave(cfg)[1][0] == "Head"
+
+    # стухший сид не из пула -> голова без него, установка успешна
+    t[0] += 1
+    state.set_queue(cfg, [])
+    state.set_seed(cfg, "Несуществующий")
+    assert fe._ensure_local_wave() is True
+    wave_titles = state.wave(cfg)[1]
+    assert "Несуществующий" not in wave_titles
+    assert wave_titles and wave_titles[0] != "Несуществующий"
+
+
+def test_local_wave_skips_empty_norm_stems(cfg, monkeypatch):
+    """Стемы с пустой нормализацией (@канал/эмодзи/•) в волну не берутся."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    (Path(cfg.paths.library) / "@канал - трек.ogg").write_bytes(b"x")
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    assert fe._ensure_local_wave() is True
+    wave_titles = state.wave(cfg)[1]
+    assert "@канал - трек" not in wave_titles
+    assert all(titles_mod.normalize_title(x) for x in wave_titles)
+
+
+def test_local_wave_dedups_by_normalized_title(cfg, monkeypatch):
+    """Дедуп по НОРМАЛИЗОВАННОМУ названию: «(2020 Remaster)» не создаёт дубль."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    (Path(cfg.paths.library) / "Song.ogg").write_bytes(b"x")
+    (Path(cfg.paths.library) / "Song (2020 Remaster).ogg").write_bytes(b"x")
+    for i in range(1, 5):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    assert fe._ensure_local_wave() is True
+    wave_titles = state.wave(cfg)[1]
+    assert sum(1 for x in wave_titles if titles_mod.normalize_title(x) == "song") <= 1
+
+
+def test_local_wave_uses_merged_ssd_pool(cfg, tmp_path, monkeypatch):
+    """SSD-only стемы участвуют в пуле локальной волны (SSD-first + SD)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    for i in range(1, 7):
+        (arc / f"S{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    assert fe._ensure_local_wave() is True
+    wave_titles = state.wave(cfg)[1]
+    assert wave_titles
+    assert set(wave_titles).issubset({f"S{i}" for i in range(1, 7)})
+
+
+def test_local_wave_dedup_against_queue(cfg, monkeypatch):
+    """Треки из очереди (кроме сида-головы) в хвост волны не дублируются."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    state.set_queue(cfg, ["L1.ogg", "L2.ogg"])
+    assert fe._ensure_local_wave() is True
+    wave_titles = state.wave(cfg)[1]
+    assert wave_titles[0] == "L1"              # сид = queue[0]
+    assert "L2" not in wave_titles             # queue-трек не дублируется
+    assert len(wave_titles) == len(set(wave_titles))
+
+
+def test_local_wave_survives_manifest_churn(cfg, monkeypatch):
+    """Локальная волна не вытесняется чурном серверного манифеста без файлов."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0)
+    server = _blocked_server(manifest="S1\nS2\n")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                   # install
+    assert state.wave(cfg)[0].startswith("local:")
+    f.tick()                                   # заполняем буфер (курсор идёт вперёд)
+    assert len(state.get_queue(cfg)) == bcfg.list_target
+    frozen = state.wave(cfg)                   # (sig, titles, cursor, stall)
+
+    server.manifest = "S1b\nS2b\n"
+    f.tick()
+    server.manifest = "S1c\nS2c\n"
+    f.tick()
+    assert state.wave(cfg) == frozen           # чурн не вытеснил локальную волну
+    assert frozen[0].startswith("local:")
+
+
+def test_local_wave_reverts_on_files(cfg, monkeypatch):
+    """Первый серверный ``.ogg`` под новым манифестом возвращает серверную волну."""
+    import hashlib
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for name in ("Head.ogg", "L1.ogg", "L2.ogg", "L3.ogg", "L4.ogg", "L5.ogg"):
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0)
+    server = FakeServer(files={}, manifest="Head\nA1\nA2\n")
+    server.put_request("чужой")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    assert state.get_queue(cfg) == ["Head.ogg"]
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                   # install local wave
+    assert state.wave(cfg)[0].startswith("local:")
+
+    server.manifest = "Head\nB\n"
+    server.files["B.ogg"] = b"x"
+    server._put.discard("request.txt")
+    f.tick()
+
+    sig, _wave_titles, _cursor, _stall = state.wave(cfg)
+    assert not sig.startswith("local:")
+    assert sig == hashlib.sha256(server.manifest.encode("utf-8")).hexdigest()
+    q = state.get_queue(cfg)
+    assert q == ["Head.ogg", "B.ogg"]          # порядок серверного манифеста
+    assert len(q) == len(set(q))               # без дублей (Head не задвоен)
+
+
+def test_local_wave_rotation_immediate_when_exhausted(cfg, monkeypatch):
+    """Исчерпанная локальная волна ротируется БЕЗ ожидания wave_stall_seconds."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=60.0)
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                   # install
+    f.tick()                                   # fill (cursor 3)
+    state.remove_items(cfg, list(state.get_queue(cfg)))
+    f.tick()                                   # cursor -> 6 (волна исчерпана)
+    assert state.wave(cfg)[2] == 6
+
+    state.remove_items(cfg, list(state.get_queue(cfg)))
+    old_sig = state.wave(cfg)[0]
+    t[0] += 1                                  # гарантируем новый sig (окно НЕ ждём)
+    f.tick()                                   # A: немедленная ротация
+    new_sig, _titles_after, cursor_after, _ = state.wave(cfg)
+    assert new_sig.startswith("local:") and new_sig != old_sig
+    assert cursor_after == 0
+    assert state.get_queue(cfg) == []          # install-такт не заполняет
+    f.tick()                                   # следующий такт — refill
+    assert len(state.get_queue(cfg)) == bcfg.list_target
+
+
+def test_local_wave_short_library_cycles(cfg, monkeypatch):
+    """Короткий пул (3 уникальных) -> волна из 3 пунктов, ротация работает."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 4):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0, list_target=2)
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                   # install
+    sig0, titles0, _cursor0, _ = state.wave(cfg)
+    assert sig0.startswith("local:")
+    assert len(titles0) == 3                   # min(size, unique) = 3
+    f.tick()                                   # fill -> queue 2
+    assert len(state.get_queue(cfg)) == 2
+
+    state.remove_items(cfg, list(state.get_queue(cfg)))
+    state.advance(cfg, 3)                      # волна исчерпана
+    t[0] += 1
+    f.tick()                                   # ротация короткого пула
+    sig1, titles1, _cursor1, _ = state.wave(cfg)
+    assert sig1.startswith("local:") and sig1 != sig0
+    assert len(titles1) == 3
+    f.tick()
+    assert len(state.get_queue(cfg)) == 2
+
+
+def test_local_wave_empty_pool_no_thrash(cfg, monkeypatch):
+    """Пустой пул «прочих» (все стемы уже в очереди) -> seed-only волну НЕ ставим."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    (Path(cfg.paths.library) / "L1.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=20.0)
+    state.set_queue(cfg, ["L1.ogg"])
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    f.tick()
+    assert fe._starve_since is not None        # таймер взведён, локальной волны нет
+    assert not state.wave(cfg)[0].startswith("local:")
+    sig_before = state.wave(cfg)[0]
+
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                   # пул пуст -> без локальной волны
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert state.wave(cfg)[0] == sig_before    # sig не менялся (нет тряски)
+
+    t[0] += 1
+    f.tick()
+    t[0] += 1
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")
+    assert server.requests == ["чужой", "L1"]  # E4 перевыставил сид ровно один раз
+
+
+def test_local_wave_restart_resilient(cfg, monkeypatch):
+    """После рестарта фетчера локальная волна сохраняется (маркер — ``local:`` sig)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0)
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()                                   # install
+    frozen = state.wave(cfg)
+
+    server.manifest = "N1\nN2\n"               # чурн: новый серверный sig без файлов
+    f2 = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f2.tick()                                  # свежий RAM-стейт, тот же state-dir
+    sig, wave_titles, _cursor, _stall = state.wave(cfg)
+    assert sig == frozen[0] and sig.startswith("local:")
+    assert wave_titles == frozen[1]
+
+
+def test_local_wave_kill_switches(cfg, monkeypatch):
+    """``local_wave=false`` -> синтетики нет, работает старый добор из Библиотеки."""
+    import radio.browser.fetcher as bf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(bf.time, "time", lambda: t[0])
+    lib_names = {f"L{i}.ogg" for i in range(1, 7)}
+    for name in lib_names:
+        (Path(cfg.paths.library) / name).write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), local_wave=False)
+    server = _stalled_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
+    assert not state.wave(cfg)[0].startswith("local:")   # синтетика выключена
+    q = state.get_queue(cfg)
+    assert len(q) == bcfg.list_target
+    assert set(q).issubset(lib_names)
+
+
+def test_maybe_request_gates_during_local_wave(cfg, monkeypatch):
+    """Активная локальная волна заказ не шлёт; при «голодании» E4 шлёт сид один раз."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    for i in range(1, 7):
+        (Path(cfg.paths.library) / f"L{i}.ogg").write_bytes(b"x")
+    bcfg = _bcfg()
+    server = _blocked_server()
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    state.set_seed(cfg, "L1")
+    assert fe._ensure_local_wave() is True
+    fe._starve_since = None
+    assert state.wave(cfg)[0].startswith("local:")
+
+    # Активная (не исчерпанная) локальная волна: remaining > порога -> тишина.
+    fe._maybe_request()
+    fe._maybe_request()
+    assert server.requests == ["чужой"]
+
+    # Исчерпали + «голодание»: E4 перевыставляет сид ровно один раз.
+    state.advance(cfg, 6)
+    fe._starve_since = t[0] - bcfg.wave_stall_seconds - 1
+    fe._maybe_request()
+    assert server.requests == ["чужой", "L1"]
+    fe._maybe_request()                        # pending-гейт: без повтора
+    assert server.requests == ["чужой", "L1"]
 
 
 def test_fetcher_download_health_timestamps(cfg, monkeypatch):
@@ -886,7 +1315,9 @@ def test_fetcher_fill_from_library_includes_ssd(cfg, tmp_path, monkeypatch):
     assert state.get_queue(cfg) == []
 
     t[0] += bcfg.wave_stall_seconds + 1
-    f.tick()
+    f.tick()                                   # установка локальной волны (SSD-пул)
+    assert state.wave(cfg)[0].startswith("local:")
+    f.tick()                                   # добор: SSD-трек попадает в очередь
     assert state.get_queue(cfg) == ["S1.ogg"]
 
 

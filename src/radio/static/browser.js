@@ -697,6 +697,18 @@
       if ((swipeRemove || isOrders) && !isWave) {
         li.className = "track-wrapper";
 
+        // Единый «откáт» жеста: закрывает красную подложку, возвращает строку
+        // на место и снимает активное состояние. Один и тот же путь для
+        // недотянутого свайпа (<50%) и для запрещённого трека (removable=false),
+        // чтобы после отмены не оставалось открытой полосы/подсказки «Убрать».
+        const resetSwipe = () => {
+          li.style.setProperty("--swipe-x", "0px");
+          btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
+          btn.style.transform = "translateX(0)";
+          setTimeout(() => { isSwiping = false; }, 50);
+          setTimeout(() => { state.activeGesture = false; }, 300);
+        };
+
         btn.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           pointerStartX = e.clientX;
@@ -721,9 +733,9 @@
           if (isSwiping) {
             if (isOrders && item.removable === false) {
               if (!toastShown && dx > 10) { toast("Нельзя: этот трек играет", "info"); toastShown = true; }
-              li.style.setProperty("--swipe-x", "0px");
-              isDragging = false; isSwiping = false;
-              btn.style.transition = "transform 0.2s ease"; btn.style.transform = "translateX(0)";
+              // Как и при недотянутом свайпе: тот же откáт (подложка + строка).
+              isDragging = false;
+              resetSwipe();
               btn.releasePointerCapture(e.pointerId);
               return;
             }
@@ -762,14 +774,15 @@
               } else if (isOrders) {
                 setTimeout(() => removeSingleOrder(item.id, btn), 150);
               }
+              setTimeout(() => { isSwiping = false; }, 50);
+              setTimeout(() => { state.activeGesture = false; }, 300);
             } else {
-              li.style.setProperty("--swipe-x", "0px");
-              btn.style.transition = "transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)";
-              btn.style.transform = "translateX(0)";
+              // Недотянутый свайп — тот же общий откáт, что и для запрещённого трека.
+              resetSwipe();
             }
-            setTimeout(() => { isSwiping = false; }, 50);
+          } else {
+            setTimeout(() => { state.activeGesture = false; }, 300);
           }
-          setTimeout(() => { state.activeGesture = false; }, 300);
         });
 
         btn.addEventListener("pointercancel", () => {

@@ -6,6 +6,9 @@ Type=simple
 WorkingDirectory=/home/pi/radio/src
 Environment=PYTHONPATH=/home/pi/radio/src
 Environment=PYTHONUNBUFFERED=1
+# Разбор запроса — только правилами (без локальной LLM): правила самодостаточны,
+# экономит ~2 ГБ RAM и снимает swap-давление на Pi5. Рантайм query-llm.service не нужен.
+Environment=QUERY_PARSER=rules
 # config — общий /home/pi/radio/config.yaml (секция browser); SSH/ключ берутся из music_server
 ExecStart=/home/pi/radio/.venv/bin/python -m radio.browser.app
 Restart=on-failure

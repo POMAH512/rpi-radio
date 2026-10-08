@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from radio.browser import state
 from radio.browser import webapp as webapp_mod
 from radio.browser.config import BrowserConfig
+from radio.browser import fetcher as fetcher_mod
 from radio.browser.fetcher import BrowserFetcher
 from radio.browser.webapp import create_app
 from radio import library_util
@@ -2194,13 +2195,14 @@ def test_order_busy_does_not_trim_or_pend(cfg):
 # --- занятый сервер: заказ чтится локально + откладывается на потом --------
 
 def test_order_busy_installs_query_wave_local(cfg):
-    """Сервер занят -> сразу ставим query-подобранную локальную волну, заказ
-    откладываем; на сервер НИЧЕГО не шлём."""
-    for name in (
+    """Сервер занят -> сразу ставим локальную волну (через обработчик, как вкладка
+    Библиотеки), заказ откладываем; на сервер НИЧЕГО не шлём."""
+    names = (
         "Queen - We Will Rock You.ogg",
         "Kino - Ya spasibo.mp3",
         "Рок - Н - Ролл.ogg",
-    ):
+    )
+    for name in names:
         (Path(cfg.paths.library) / name).write_bytes(b"x")
     server = FakeServer(files={}, manifest="S1\nS2\n")
     server._put.add("request.txt")               # залежавшийся запрос
@@ -2211,11 +2213,268 @@ def test_order_busy_installs_query_wave_local(cfg):
     assert data == {"ok": True, "local": True, "busy": True}
     sig, wave_titles, _cursor, _stall = state.wave(cfg)
     assert sig.startswith("local:")
-    assert wave_titles[0] == "Рок - Н - Ролл"    # query-совпадение первым
+    # Дефолтный stub игнорирует query -> обе вкладки получают те же случайные стемы.
+    assert set(wave_titles) == {library_util.basename_no_ext(n) for n in names}
     assert len(state.get_queue(cfg)) <= 2
     assert state.get_pending_order(cfg) == "рок н ролл"
     assert state.is_pending(cfg) is False        # серверных файлов ещё нет
     assert server.requests == []                 # на сервер НЕ отправляли
+
+
+# --- takeover через обработчик (общий селектор с вкладкой «Библиотека») -----
+
+def _pool_of(cfg, bcfg):
+    return fetcher_mod.merged_audio_names(cfg.paths.library, bcfg.archive_dir)
+
+
+def _pool_norms(pool, any_format=True):
+    return {
+        titles_mod.normalize_title(library_util.basename_no_ext(c))
+        for c in pool
+        if any_format or str(c).lower().endswith(".ogg")
+    }
+
+
+def _norm_dedup_resolvable(items, pool, size=6):
+    """Независимый эталон: norm-dedup резолвимых стемов из элементов плейлиста."""
+    pn = _pool_norms(pool)
+    seen: set[str] = set()
+    out: list[str] = []
+    for it in items:
+        f = str(it.get("file") or "")
+        if not f:
+            continue
+        stem = library_util.basename_no_ext(f)
+        norm = titles_mod.normalize_title(stem)
+        if not norm or norm in seen or norm not in pn:
+            continue
+        seen.add(norm)
+        out.append(stem)
+        if len(out) >= size:
+            break
+    return out
+
+
+def _reco_capture(monkeypatch, payload, bodies):
+    """Замокать urlopen движка, СНИМАЯ байты POST (для байт-равенства тел)."""
+    from radio import playlist_handler as ph
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(payload).encode("utf-8")
+
+    def _urlopen(req, *a, **k):
+        bodies.append(getattr(req, "data", None))
+        return _Resp()
+
+    monkeypatch.setattr(ph.urllib.request, "urlopen", _urlopen)
+
+
+def _reco_down(monkeypatch):
+    """urlopen движка всегда падает (движок недоступен)."""
+    import urllib.error
+    from radio import playlist_handler as ph
+
+    def _urlopen(req, *a, **k):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(ph.urllib.request, "urlopen", _urlopen)
+
+
+def _arc(tmp_path, root_names=(), nested=()):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    for n in root_names:
+        (arc / n).write_bytes(b"x")
+    for rel in nested:
+        p = arc / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    return arc
+
+
+def _reco_bcfg(tmp_path, arc):
+    return dataclasses.replace(
+        _bcfg(), playlist_handler="reco", archive_dir=str(arc),
+        playlist_path=str(tmp_path / "playlist.json"),
+    )
+
+
+def test_takeover_defo_wave_matches_library_tab(cfg, tmp_path, monkeypatch):
+    """Флагман: busy-takeover ставит ровно голову БИБЛИОТЕЧНОЙ выдачи движка."""
+    monkeypatch.setenv("QUERY_PARSER", "rules")
+    nested_rel = "music_things/music/YandexMusic/the pak - ДЭФО.flac"
+    distractors = [f"Distractor {i:02d}.ogg" for i in range(1, 11)]
+    arc = _arc(
+        tmp_path,
+        root_names=["the pak — ДЭФО (Official Music Video).ogg", *distractors],
+        nested=[nested_rel],
+    )
+    items = [
+        {"file": nested_rel, "title": "ДЭФО", "artist": "the pak", "duration_s": 200.0},
+        {"file": "the pak — ДЭФО (Official Music Video).ogg",
+         "title": "ДЭФО", "artist": "the pak"},
+        *[{"file": n} for n in distractors],
+        {"file": "ghost/nowhere - Ghost.ogg", "title": "Ghost"},   # нет на диске
+    ]
+    bodies: list = []
+    _reco_capture(monkeypatch, {"count": len(items), "items": items}, bodies)
+
+    bcfg = _reco_bcfg(tmp_path, arc)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client_for(cfg, bcfg, server)
+
+    L = client.post(
+        "/api/browser/playlist/order", json={"query": "дефо"}
+    ).get_json()["items"]
+    data = client.post("/api/browser/order", json={"query": "дефо"}).get_json()
+
+    assert data == {"ok": True, "local": True, "busy": True}
+    _sig, W, _c, _s = state.wave(cfg)
+    pool = _pool_of(cfg, bcfg)
+    assert W[0] == "the pak - ДЭФО"
+    assert "the pak — ДЭФО (Official Music Video)" not in W     # norm-twin dedup
+    assert W == _norm_dedup_resolvable(L, pool, 6)              # == голова вкладки
+    pn = _pool_norms(pool, True)
+    assert W and all(titles_mod.normalize_title(w) in pn for w in W)
+    assert len(bodies) == 2 and bodies[0] == bodies[1]          # POST-тела байт-равны
+    assert len(state.get_queue(cfg)) <= 2
+    assert state.get_pending_order(cfg) == "дефо"
+    assert server.requests == []
+
+
+def test_takeover_unresolvable_handler_tracks_skipped(cfg, tmp_path, monkeypatch):
+    """Призрачные файлы движка не попадают ни в волну, ни в очередь."""
+    from test_playlist_handler import _patch_urlopen
+
+    monkeypatch.setenv("QUERY_PARSER", "rules")
+    real = [f"Real {i:02d}.ogg" for i in range(1, 9)]
+    arc = _arc(tmp_path, root_names=real)
+    items = [
+        {"file": "ghost1.ogg"},
+        {"file": "ghost/deep.ogg"},
+        *[{"file": n} for n in real],
+    ]
+    _patch_urlopen(monkeypatch, {"items": items})
+
+    bcfg = _reco_bcfg(tmp_path, arc)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client_for(cfg, bcfg, server)
+
+    data = client.post("/api/browser/order", json={"query": "anything"}).get_json()
+    assert data.get("local") is True
+    _sig, W, _c, _s = state.wave(cfg)
+    assert W and len(W) <= 6
+    assert all(w != "ghost1" and w != "deep" for w in W)
+
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+    q = state.get_queue(cfg)
+    assert q
+    for name in q:
+        assert library_util.resolve_track(cfg.paths.library, str(arc), name) is not None
+
+
+def test_takeover_engine_down_falls_back_to_selector(cfg, tmp_path, monkeypatch):
+    """Движок недоступен -> legacy-селектор, форма ответа та же."""
+    monkeypatch.setenv("QUERY_PARSER", "rules")
+    arc = _arc(tmp_path, root_names=["Rock Hit.ogg", "Ballad.ogg"])
+    _reco_down(monkeypatch)
+    bcfg = _reco_bcfg(tmp_path, arc)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client_for(cfg, bcfg, server)
+
+    data = client.post("/api/browser/order", json={"query": "rock"}).get_json()
+    assert data == {"ok": True, "local": True, "busy": True}
+    _sig, W, _c, _s = state.wave(cfg)
+    assert W[0] == "Rock Hit"
+    assert state.get_pending_order(cfg) == "rock"
+
+
+def test_takeover_defo_fallback_folds_e(cfg, tmp_path, monkeypatch):
+    """Движок мёртв: е/э-свёртка ловит «дефо»->«дэфо»; стем остаётся raw."""
+    monkeypatch.setenv("QUERY_PARSER", "rules")
+    arc = _arc(
+        tmp_path,
+        root_names=[f"Unrelated {i}.ogg" for i in range(1, 5)],
+        nested=["the pak - ДЭФО.flac"],
+    )
+    _reco_down(monkeypatch)
+    bcfg = _reco_bcfg(tmp_path, arc)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client_for(cfg, bcfg, server)
+
+    data = client.post("/api/browser/order", json={"query": "дефо"}).get_json()
+    assert data.get("local") is True
+    _sig, W, _c, _s = state.wave(cfg)
+    assert W[0] == "the pak - ДЭФО"                 # свёртка сработала
+    assert titles_mod.normalize_title(W[0]) == "the pak дэфо"   # стем raw
+
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    assert fe._library_match("the pak - ДЭФО") is not None      # резолвится
+
+
+def test_takeover_handler_lock_busy_uses_legacy(cfg, tmp_path, monkeypatch):
+    """Лок занят -> движок не зовём, legacy-селектор, ответ сразу."""
+    import urllib.error
+    from radio import playlist_handler as ph
+
+    monkeypatch.setenv("QUERY_PARSER", "rules")
+    arc = _arc(tmp_path, root_names=["Rock Hit.ogg"])
+    calls = []
+
+    def _down(req, *a, **k):
+        calls.append(req)
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(ph.urllib.request, "urlopen", _down)
+    bcfg = _reco_bcfg(tmp_path, arc)
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client_for(cfg, bcfg, server)
+
+    webapp_mod._HANDLER_WAVE_LOCK.acquire()
+    try:
+        data = client.post("/api/browser/order", json={"query": "rock"}).get_json()
+    finally:
+        webapp_mod._HANDLER_WAVE_LOCK.release()
+
+    assert data.get("local") is True
+    assert calls == []                              # движок не звался
+    _sig, W, _c, _s = state.wave(cfg)
+    assert W[0] == "Rock Hit"                       # legacy-селектор
+
+
+def test_takeover_stub_handler_agrees_with_library_tab(cfg, tmp_path, monkeypatch):
+    """Согласие «по построению» и для stub: голова библиотеки == голова волны."""
+    monkeypatch.setenv("QUERY_PARSER", "rules")
+    for i in range(10):
+        (Path(cfg.paths.library) / f"{i:02d} - Song.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), playlist_path=str(tmp_path / "playlist.json"))
+    server = FakeServer(files={}, manifest="S1\nS2\n")
+    server._put.add("request.txt")
+    client = _client_for(cfg, bcfg, server)
+
+    L = client.post("/api/browser/playlist/order", json={"query": "q"}).get_json()["items"]
+    data = client.post("/api/browser/order", json={"query": "q"}).get_json()
+    assert data.get("local") is True
+    _sig, W, _c, _s = state.wave(cfg)
+
+    assert len(L) == 10
+    stems = [library_util.basename_no_ext(it["file"]) for it in L]
+    assert len(W) == 6
+    assert stems[: len(W)] == W
 
 
 def test_deferred_sent_on_churn_stale(cfg, monkeypatch):

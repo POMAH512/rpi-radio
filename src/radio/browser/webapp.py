@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 from urllib.parse import quote
@@ -32,6 +33,11 @@ from . import state
 from .config import session_server_cfg
 
 logger = logging.getLogger(__name__)
+
+#: Глобальный (не per-sid) неблокирующий лок отложенного takeover: движок reco-api
+#: один на процесс, второй одновременный заказ не должен стекать второй долгий вызов.
+#: Проигравший берёт legacy-селектор и отвечает сразу.
+_HANDLER_WAVE_LOCK = threading.Lock()
 
 #: Шаблоны/статика берём из общего пакета radio/ (browser.html, app.css, browser.js).
 _RADIO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -207,6 +213,42 @@ def _transcode_to_mp3(
         _remove_file(out_path)
         return None
     return out_path
+
+
+def _handler_wave_titles(tracks, pool, queue, any_format, size) -> list[str]:
+    """Спроецировать треки обработчика на показные стемы локальной волны.
+
+    Порядок движка = порядок волны. Оставляем только РЕЗОЛВИМЫЕ стемы: норма
+    должна входить в ``pool_norms`` (построен ровно как фильтр
+    ``fetcher.select_local_wave_titles`` — ``any_format`` или ``.ogg``) и не
+    стоять в очереди; дедуп по нормализованному названию; стоп на ``size``.
+    """
+    pool_norms = {
+        titles.normalize_title(library_util.basename_no_ext(c))
+        for c in pool
+        if any_format or str(c).lower().endswith(fetcher_mod.AUDIO_EXT)
+    }
+    q_norms = {
+        titles.normalize_title(library_util.basename_no_ext(x)) for x in queue
+    }
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in tracks:
+        f = str(t.get("file") or "")
+        if not f:
+            continue
+        stem = library_util.basename_no_ext(f)
+        norm = titles.normalize_title(stem)
+        if not norm or norm in seen or norm in q_norms:
+            continue
+        if norm not in pool_norms:
+            logger.debug("takeover handler: нерезолвимый стем %r", stem)
+            continue
+        seen.add(norm)
+        out.append(stem)
+        if len(out) >= size:
+            break
+    return out
 
 
 def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
@@ -789,9 +831,36 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         queue = state.get_queue(cfg, sid)
         if bcfg.local_wave and bcfg.fallback_to_library:
             pool = fetcher_mod.merged_audio_names(cfg.paths.library, bcfg.archive_dir)
-            titles_ = fetcher_mod.select_local_wave_titles(
-                pool, query, queue, bcfg.local_wave_size, bcfg.local_wave_any_format
-            )
+            titles_: list[str] = []
+            lock_busy = not _HANDLER_WAVE_LOCK.acquire(blocking=False)
+            if not lock_busy:
+                try:
+                    # ЗЕРКАЛО библиотечной вкладки (api_playlist_order): те же
+                    # kwargs => тот же POST/ранжирование у движка.
+                    result = playlist_handler.handle(
+                        query,
+                        library=cfg.paths.library,
+                        archive=bcfg.archive_dir,
+                        count=bcfg.default_playlist_size,
+                        sid=sid,
+                        handler=bcfg.playlist_handler,
+                        max_count=bcfg.max_playlist_size,
+                    )
+                    # Пустой/отклонённый результат -> [] -> legacy-фолбэк ниже.
+                    titles_ = _handler_wave_titles(
+                        result.get("tracks") or [], pool, queue,
+                        bcfg.local_wave_any_format, bcfg.local_wave_size,
+                    )
+                except Exception as exc:  # noqa: BLE001 — заказ не должен падать
+                    logger.warning("takeover handler: %s", exc)
+                    titles_ = []
+                finally:
+                    _HANDLER_WAVE_LOCK.release()
+            if not titles_:
+                # Tier-2: legacy-селектор (движок недоступен/пуст/лок занят).
+                titles_ = fetcher_mod.select_local_wave_titles(
+                    pool, query, queue, bcfg.local_wave_size, bcfg.local_wave_any_format
+                )
             if titles_:
                 sig = "local:" + hashlib.sha256(
                     f"{query}|{time.time()}|{chr(10).join(titles_)}".encode()

@@ -69,6 +69,17 @@ def merged_audio_names(library: str, archive: str) -> list[str]:
     return out
 
 
+#: Свёртка е/э и ё/е ТОЛЬКО для сравнения запроса в tier-2 селекторе (движок
+#: покрывает фаззи, когда жив; фолбэк должен ловить «дефо»->«дэфо»). Нормализацию
+#: ``titles.normalize_title`` (общий контракт с сервером) не трогаем.
+_FOLD_MAP = str.maketrans("эё", "ее")
+
+
+def _fold_norm(s: str) -> str:
+    """Свернуть е/э и ё/е в строке (уже нормализованной/нижнем регистре)."""
+    return s.translate(_FOLD_MAP)
+
+
 def select_local_wave_titles(
     pool, query, queue, size, any_format, seed_stem=""
 ) -> list[str]:
@@ -78,7 +89,8 @@ def select_local_wave_titles(
     стемы/нормы уже стоящих в очереди исключаются. При ``query == ""`` — ровно
     сегодняшнее поведение (сид + случайный добор).
     """
-    norm_keys: list[tuple[str, str]] = []   # (stem, norm) в порядке пула
+    # (stem, norm, fold) в порядке пула; сравнение запроса идёт по fold.
+    norm_keys: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for c in pool:
         if not any_format and not str(c).lower().endswith(AUDIO_EXT):
@@ -88,7 +100,7 @@ def select_local_wave_titles(
         if not norm or norm in seen:
             continue
         seen.add(norm)
-        norm_keys.append((stem, norm))
+        norm_keys.append((stem, norm, _fold_norm(norm)))
 
     q_stems = {library_util.basename_no_ext(x) for x in queue}
     q_norms = {titles.normalize_title(library_util.basename_no_ext(x)) for x in queue}
@@ -104,16 +116,18 @@ def select_local_wave_titles(
 
     q = titles.normalize_title(query)
     if q:
-        q_tokens = q.split()
+        # Сравниваем по fold-ключу (е/э, ё/е), installed stems остаются raw.
+        qf = _fold_norm(q)
+        q_tokens = qf.split()
         tiers = (
-            lambda n: n == q,                          # точное
-            lambda n: q in n,                          # вхождение запроса
-            lambda n: n in q and len(q) >= 10,         # обратное вхождение (фаззи)
+            lambda n: n == qf,                         # точное
+            lambda n: qf in n,                         # вхождение запроса
+            lambda n: n in qf and len(qf) >= 10,       # обратное вхождение (фаззи)
             lambda n: bool(q_tokens) and all(t in n for t in q_tokens),  # все токены
         )
         for pred in tiers:
-            for stem, norm in norm_keys:
-                if pred(norm):
+            for stem, norm, norm_fold in norm_keys:
+                if pred(norm_fold):
                     _take(stem, norm)
 
     # Добор до ``size``: сид (если резолвится) первым — как голова серверной
@@ -122,7 +136,7 @@ def select_local_wave_titles(
     if seed_stem and seed_norm in seen and seed_norm not in chosen_norms:
         chosen.append(seed_stem)
         chosen_norms.add(seed_norm)
-    rest = [(s, n) for s, n in norm_keys if n not in chosen_norms]
+    rest = [(s, n) for s, n, _f in norm_keys if n not in chosen_norms]
     rng = random.Random(f"local:{time.time_ns()}")
     rng.shuffle(rest)
     for stem, norm in rest:

@@ -4,7 +4,7 @@
 
 ```powershell
 cd D:\AI\rpi_audio\radio
-.\.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 235 passed
+.\.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 321 passed
 ```
 
 Dev‑окружение: `radio\.venv` (Python 3.12), зависимости — `requirements.txt` (+ `requirements-dev.txt`).

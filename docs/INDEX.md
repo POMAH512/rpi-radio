@@ -26,6 +26,6 @@ Raspberry Pi 5 отдаёт веб-приложение и держит серв
 - Опасность №1: **не трогать docker‑контейнеры** на Pi (`flat_finder_*`, `hiddify`).
 - Доступ/деплой — только через хелперы `../tools/rpi_{run,put,put_dir}.py`.
 - Единственный боевой сервис радио — `radio-browser.service` (порт 8082).
-- Тесты: `.venv\Scripts\python.exe -m pytest tests -q` (235 passed).
+- Тесты: `.venv\Scripts\python.exe -m pytest tests -q` (321 passed).
 - Перед пушем — `D:\AI\.opencode\scripts\secret_scan.ps1`.
 - Секреты — в `config.yaml`/env, в git не коммитить.

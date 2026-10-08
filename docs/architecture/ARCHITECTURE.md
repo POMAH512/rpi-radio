@@ -147,6 +147,19 @@ System (root): `radio-music-copy.timer` — ночное копирование 
   тихий фолбэк на правила. `playlist_handler._reco` использует `parse_intent` и шлёт в reco‑api
   чистый запрос + фильтры (`year_lo/hi`, `bpm_lo/hi`, `target_bpm`, `tol`, `exclude_genre/artist`).
 - `POST /api/browser/playlist/order {query}` прогоняет обработчик и **заменяет** личный плейлист.
+- **Занятость/бан сервера → локальная волна.** Когда внешний сервер уходит в bot-check (чурн
+  манифеста без `.ogg`, залипший `request.txt`), браузерный канал ставит синтетическую волну
+  ≤`local_wave_size` из локального пула (сид — фронт очереди/запомненный сид) через обычный
+  `_set_wave`; чурн-гард не даёт серверу её вытеснить, откат — на первой волне с реальным `.ogg`.
+  Конфиг: `local_wave`, `local_wave_size`, `local_wave_any_format`, `local_wave_fast_churn`;
+  `order_takeover_seconds` задаёт, через сколько висящего `request.txt` серверный заказ
+  перезаписывается пользовательским.
+- **«Мой плейлист» при занятости = тот же движок, что у вкладки «Библиотека».** Local takeover
+  (`webapp._order_takeover`) вызывает `playlist_handler.handle()` с **теми же kwargs**, что
+  `POST /api/browser/playlist/order`, и проецирует результат в ≤`local_wave_size` реально
+  разрешаемых стемов (`_handler_wave_titles`). Неблокирующий `_HANDLER_WAVE_LOCK` не даёт
+  наложить второй тяжёлый вызов движка (до 180 c); при недоступности движка — tier-2 фолбэк
+  `fetcher.select_local_wave_titles` (со свёрткой `э/ё→е` только на сравнении).
 - `library_util.audio_files_in(root)` / `make_entry(source, root, name)` — общий перебор/формат
   пункта (использует обработчик).
 

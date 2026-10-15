@@ -14,7 +14,7 @@ Raspberry Pi 5 отдаёт веб-приложение и держит серв
 | [`../README.md`](../README.md) | Пользовательское описание: что это, как пользоваться, URL, быстрый старт. |
 | [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md) | Как устроен браузерный канал 8082: потоки, хранилища, алгоритм волны, мультиюзер, названия, обложки, HTTP API. Архив 8081 — только указателем. |
 | [operations/OPERATIONS.md](operations/OPERATIONS.md) | Эксплуатация: доступ/хелперы, systemd, деплой с откатом, статика, Samba, внешний доступ/админ, диагностика, грабли. |
-| [operations/SERVER_CONTRACT.md](operations/SERVER_CONTRACT.md) | Внешний сервер музыки (браузерный канал): файловый контракт, патч `pi.py`, дедуп (`normalize_title`/`is_known`/`known.txt`). |
+| [operations/SERVER_CONTRACT.md](operations/SERVER_CONTRACT.md) | Внешний сервер музыки (наш `youtubot`, Docker): порядок взаимодействия, файловый контракт, дедуп (`normalize_title`/`is_known`/`known.txt`). |
 | [operations/TESTING.md](operations/TESTING.md) | Как гонять тесты, фикстуры/моки, чего нет (JS). |
 | [history/CHANGELOG.md](history/CHANGELOG.md) | История изменений по коммитам/темам. |
 | [history/ROADMAP.md](history/ROADMAP.md) | Что не сделано/отложено, идеи, как продолжить. |

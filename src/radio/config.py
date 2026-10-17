@@ -1,9 +1,6 @@
 """Загрузка конфигурации браузерного радио (8082) из YAML + перекрытие секретов из env.
 
 Приоритет: значения по умолчанию < config.yaml < переменные окружения (секреты).
-
-Секции старого канала 8081 (mpd/weather/tts/schedule/autoplay/announcements/webapp)
-удалены — их код законсервирован в :mod:`radio.legacy`.
 """
 
 from __future__ import annotations
@@ -22,13 +19,7 @@ DEFAULT_CONFIG_PATH = os.environ.get("RADIO_CONFIG", "/home/pi/radio/config.yaml
 class Paths:
     base: str = "/home/pi/radio"
     library: str = "/home/pi/radio/library"
-    playlists: str = "/home/pi/radio/playlists"
-    sounds: str = "/home/pi/radio/sounds"
-    tts_cache: str = "/home/pi/radio/tts_cache"
     data: str = "/home/pi/radio/data"
-    schedule_file: str = "/home/pi/radio/schedule.txt"
-    holiday_file: str = "/home/pi/radio/holiday.txt"
-    birthday_file: str = "/home/pi/radio/birthday.txt"
 
 
 @dataclass

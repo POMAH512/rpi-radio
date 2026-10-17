@@ -1,6 +1,6 @@
 # Example config for the browser-only radio (8082).
 # 8081 / BT / MPD / schedule / weather / TTS / announcements / autoplay / webapp
-# sections were removed; their code is archived in src/radio/legacy/.
+# sections were removed and their code moved out to a separate Raspberry Pi 3 project.
 # music_pipeline/scripts/radio_cfg_patch.py still anchors on the
 # `browser.session_ttl_seconds` line (value 604800) — do not remove that line.
 #
@@ -10,13 +10,7 @@
 paths:
   base: /home/pi/radio
   library: /home/pi/radio/library
-  playlists: /home/pi/radio/playlists
-  sounds: /home/pi/radio/sounds
-  tts_cache: /home/pi/radio/tts_cache
   data: /home/pi/radio/data
-  schedule_file: /home/pi/radio/schedule.txt
-  holiday_file: /home/pi/radio/holiday.txt
-  birthday_file: /home/pi/radio/birthday.txt
 
 music_server:
   host: music.example.com     # адрес сервера, отдающего заказы (задайте свой)

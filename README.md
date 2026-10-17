@@ -84,7 +84,6 @@ src/radio/   config, server_client, library_util, wave_store, wave_fetcher,
              browser/   config, state, playlists, metadata, fetcher, webapp, app
              static/, templates/                         # UI (browser.html, browser.js,
                                                           #   library_player.js, app.css)
-             legacy/    архив 8081/BT/MPD (RPi3 + AIY Voice Kit, не используется)
 deploy/      bin/*.sh, systemd/*, samba/*
 docs/        INDEX, architecture/, operations/, history/, images/
 tests/       pytest (unit)

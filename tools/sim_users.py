@@ -300,14 +300,8 @@ def _make_cfg(tmp: Path) -> Config:
     c = Config()
     c.paths.base = str(tmp)
     c.paths.library = str(tmp / "library")
-    c.paths.playlists = str(tmp / "playlists")
-    c.paths.sounds = str(tmp / "sounds")
-    c.paths.tts_cache = str(tmp / "tts_cache")
     c.paths.data = str(tmp / "data")
-    c.paths.schedule_file = str(tmp / "schedule.txt")
-    c.paths.holiday_file = str(tmp / "holiday.txt")
-    c.paths.birthday_file = str(tmp / "birthday.txt")
-    for p in (c.paths.library, c.paths.playlists, c.paths.sounds, c.paths.tts_cache, c.paths.data):
+    for p in (c.paths.library, c.paths.data):
         Path(p).mkdir(parents=True, exist_ok=True)
     return c
 

@@ -25,7 +25,7 @@ Runbook для Pi и внешнего сервера. Браузерный ка�
 
 ```
 /home/pi/radio/
-  src/radio/       код (заливается из repo src/); src/radio/legacy/ — архив 8081 (не используется)
+  src/radio/       код (заливается из repo src/)
   library/         аудио .ogg + .jpg (общая библиотека)
   data/            browser_state.json, browser_sessions/<sid>.json,
                    library_playlists/<sid>.json, download_health.json

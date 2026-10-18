@@ -35,6 +35,7 @@ class MusicServerConfig:
     push_known: bool = True            # выкладывать known.txt на сервер
     poll_interval: int = 30
     password: str = ""  # только для первичной установки ключа; обычно пусто
+    known_hosts: str = "/home/pi/.ssh/known_hosts"  # проверка host key сервера (RejectPolicy)
 
 
 @dataclass

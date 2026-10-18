@@ -15,6 +15,7 @@ music_server:
   port: 22
   user: user
   key: /home/pi/.ssh/id_ed25519_music
+  known_hosts: /home/pi/.ssh/known_hosts  # проверка host key сервера (RejectPolicy)
   remote_dir: /home/user/youtubot/downloads/pi
   request_name: request.txt
   playlist_name: playlist.txt
@@ -29,6 +30,7 @@ music_server:
 browser:
   host: 0.0.0.0
   port: 8082
+  admin_token: ""                # общий секрет для изменяющих API (пусто = выключено)
   remote_dir: /home/user/youtubot/downloads/pi-browser   # ВТОРАЯ обменная папка сервера
   request_name: request.txt
   playlist_name: playlist.txt
@@ -70,6 +72,6 @@ browser:
   export_format: mp3
   export_mp3_quality: V0         # качество MP3: "V0" (LAME VBR ~245 kbps) | "320k" | "192k"
   ffmpeg_path: ""                # путь к ffmpeg; пусто -> искать в PATH (shutil.which)
-  playlist_handler: reco        # обработчик запросов: "reco" (движок на Pi) или "stub"
+  playlist_handler: stub        # обработчик запросов: "stub" по умолчанию или "reco" (движок на Pi)
   default_playlist_size: 20     # сколько треков отдаёт обработчик, если размер не задан
   max_playlist_size: 100        # верхняя граница запрошенного размера (clamp)

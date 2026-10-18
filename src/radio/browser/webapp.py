@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import json
 import logging
 import os
+import secrets
 import shutil
 import subprocess  # noqa: F401 — тесты патчат webapp.subprocess (общий модуль с export)
 import tempfile
 import threading
 import time
 import zipfile
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
@@ -123,6 +123,81 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     app.config["RADIO_BASE_CFG"] = cfg
     app.config["RADIO_BROWSER_CFG"] = bcfg
 
+    #: Общий секрет для ВСЕХ мутирующих API. Пусто -> гейт выключен
+    #: (доверенная LAN, прежнее поведение). Непусто -> обязателен заголовок
+    #: ``X-Admin-Token`` (сравнение постоянного времени).
+    admin_token = str(getattr(bcfg, "admin_token", "") or "")
+
+    #: POST-роуты, меняющие состояние/файлы. Гейт проверяется ДО обработчика,
+    #: поэтому неавторизованный запрос не успевает ничего создать/изменить.
+    _MUTATING_PATHS = frozenset({
+        "/api/browser/play",
+        "/api/browser/advance",
+        "/api/browser/remove",
+        "/api/browser/order",
+        "/api/browser/playlist/remove",
+        "/api/browser/playlist/order",
+        "/api/browser/export-zip",
+        "/api/browser/library/delete",
+    })
+
+    def _token_ok() -> bool:
+        if not admin_token:
+            return True
+        provided = request.headers.get("X-Admin-Token", "") or ""
+        return secrets.compare_digest(
+            provided.encode("utf-8"), admin_token.encode("utf-8")
+        )
+
+    @app.before_request
+    def _gate_mutating():
+        if request.method != "POST" or request.path not in _MUTATING_PATHS:
+            return None
+        if _token_ok():
+            return None
+        return jsonify({
+            "ok": False,
+            "error": "Требуется корректный заголовок X-Admin-Token",
+        }), 401
+
+    def _origin_ok() -> bool:
+        """Origin/Referer (если прислан) должен указывать на наш хост.
+
+        Разрешаем ``Host`` запроса (с портом) и настроенный ``browser.host``
+        (если это не wildcard). Браузерные same-origin POST присылают Origin;
+        не-браузерные клиенты могут его не слать — тогда решает токен-гейт.
+        """
+        hosts: set[str] = set()
+
+        def _add_host(host: str) -> None:
+            """Добавить хост и его вариант с портом приложения."""
+            host = str(host or "").strip().lower()
+            if not host:
+                return
+            hosts.add(host)
+            if ":" not in host:
+                try:
+                    hosts.add(f"{host}:{int(getattr(bcfg, 'port', 8082))}")
+                except (TypeError, ValueError):
+                    pass
+
+        _add_host(request.host)
+        bhost = str(getattr(bcfg, "host", "") or "").strip()
+        if bhost and bhost not in ("0.0.0.0", "::", "*"):
+            _add_host(bhost)
+        for header in ("Origin", "Referer"):
+            value = request.headers.get(header)
+            if value:
+                return urlsplit(value).netloc.lower() in hosts
+        return True
+
+    def _json_body() -> dict | None:
+        """Тело только ``application/json`` (form-фолбэка у разрушающих нет)."""
+        if not request.is_json:
+            return None
+        data = request.get_json(silent=True)
+        return data if isinstance(data, dict) else None
+
     def _asset_ver(name: str) -> str:
         return library_util.asset_ver(app.static_folder, name)
 
@@ -215,14 +290,19 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         from .config import server_holder
         return MusicServer(server_holder(scfg))
 
-    def _sid() -> str:
+    def _sid(touch: bool = True) -> str:
         """Идентификатор устройства из заголовка ``X-Client-Id``.
 
         Санитизируем (``[A-Za-z0-9_-]``, ≤64); пусто/невалидно -> ``"public"``
-        (легаси-канал). Отмечаем активность сессии (``state.touch``).
+        (легаси-канал). Файл сессии создаём/трогаем только когда это осмысленно:
+        мутирующий запрос (``touch=True``), включённый токен-гейт (запрос
+        аутентифицирован) или легаси-``public`` (его поведение не меняем).
+        Read-only запросы чужого sid больше не плодят пустые JSON в
+        ``data/browser_sessions/``.
         """
         sid = state.safe_sid(request.headers.get("X-Client-Id", ""))
-        state.touch(cfg, sid)
+        if touch or sid == "public" or admin_token:
+            state.touch(cfg, sid)
         return sid
 
     def _sid_ro() -> str:
@@ -241,6 +321,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         from flask import make_response
         resp = make_response(render_template(
             "browser.html",
+            admin_token=admin_token,
             asset_js=_asset_ver("browser.js"),
             asset_css=_asset_ver("app.css"),
             asset_lib=_asset_ver("library_player.js"),
@@ -368,9 +449,11 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     def api_export_zip():
         """Собрать подборку в один ZIP и отдать файлом (окно «Сохранить как»).
 
-        Принимает JSON телом или form-поле ``payload``: ``{source, folder,
-        files:[{file,artist,title,ext}]}`` + необязательный ``format``
-        (``"mp3"`` | ``"original"``; отсутствует/невалиден -> ``bcfg.export_format``).
+        Разрушающий роут: принимает ТОЛЬКО ``application/json`` и только с
+        нашего Origin/Referer (см. ``_origin_ok``). Тело:
+        ``{source, folder, files:[{file,artist,title,ext}]}`` + необязательный
+        ``format`` (``"mp3"`` | ``"original"``; отсутствует/невалиден ->
+        ``bcfg.export_format``). Form-поле ``payload`` больше не поддерживается.
         Формат ``mp3`` (дефолт; веб-UI его не шлёт) отдаёт MP3: mp3-источники
         копируются как есть, остальные перекодируются ffmpeg в MP3 (libmp3lame,
         теги, парная обложка). Сбой/отсутствие ffmpeg -> трек пропускается, запрос
@@ -378,15 +461,10 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         источника; имена — ``Исполнитель - Название.ext`` (+ ``.m3u8``). Файлы
         РПи/битые/выходящие за корень — пропускаются.
         """
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            raw = request.form.get("payload")
-            if raw:
-                try:
-                    data = json.loads(raw)
-                except (ValueError, TypeError):
-                    data = None
-        if not isinstance(data, dict):
+        if not _origin_ok():
+            return jsonify({"ok": False, "error": "Запрос с чужого Origin"}), 403
+        data = _json_body()
+        if data is None:
             return jsonify({"ok": False, "error": "Некорректный запрос"}), 400
 
         root = _root_for(str(data.get("source") or "disk"))
@@ -406,9 +484,9 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         temp_dir = _export_temp_dir(bcfg)
         _cleanup_stale_archives(temp_dir)
 
-        # Формат вывода: из JSON-тела/payload (или отдельного form-поля), иначе
-        # из конфига. Невалидное значение -> дефолт конфига -> mp3.
-        fmt = str(data.get("format") or request.form.get("format") or "").strip().lower()
+        # Формат вывода: только из JSON-тела, иначе из конфига.
+        # Невалидное значение -> дефолт конфига -> mp3.
+        fmt = str(data.get("format") or "").strip().lower()
         if fmt not in ("mp3", "original"):
             fmt = str(getattr(bcfg, "export_format", "mp3") or "mp3").strip().lower()
         if fmt not in ("mp3", "original"):
@@ -551,7 +629,8 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
 
     @app.get("/api/browser/queue")
     def api_queue():
-        sid = _sid()
+        # Read-only: чужой sid не должен создавать файл сессии (см. _sid).
+        sid = _sid(touch=False)
         queue = state.get_queue(cfg, sid)
         # Локальные пункты: удаляемость решает СЕРВЕР, а не клиент. ``queue[0]`` —
         # канонически текущий/следующий (а при длине 1 — единственный) трек: его
@@ -767,7 +846,21 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
 
     @app.post("/api/browser/library/delete")
     def api_library_delete():
-        data = request.get_json(silent=True) or request.form.to_dict()
+        """Удалить физические файлы Библиотеки — только JSON + ``confirm: true``.
+
+        Разрушающий роут: form-тело не принимается, Origin/Referer обязан
+        указывать на наш хост, а тело — явно подтверждать удаление.
+        """
+        if not _origin_ok():
+            return jsonify({"ok": False, "error": "Запрос с чужого Origin"}), 403
+        data = _json_body()
+        if data is None:
+            return jsonify({"ok": False, "error": "Некорректный запрос"}), 400
+        if data.get("confirm") is not True:
+            return jsonify({
+                "ok": False,
+                "error": "Удаление требует подтверждения (confirm: true)",
+            }), 400
         raw = data.get("items")
         if isinstance(raw, str):
             raw = [raw]

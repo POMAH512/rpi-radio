@@ -3,12 +3,14 @@
 ## Запуск (Windows)
 
 ```powershell
-cd D:\AI\rpi_audio\radio
-.\.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 321 passed
+cd D:\python\Ai\rpi-radio
+.\.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: весь набор зелёный
 ```
 
+Число тестов в доках не фиксируем — единственный актуальный источник это вывод `pytest`.
 Dev‑окружение: `radio\.venv` (Python 3.12), зависимости — `requirements.txt` (+ `requirements-dev.txt`).
-`pytest.ini` в корне (`pythonpath=src`, `testpaths=tests`, `addopts=-q`). Модули — чистый Python;
+`pyproject.toml` в корне (`[tool.pytest.ini_options]`: `pythonpath=src`, `testpaths=tests`,
+`addopts=-q`). Модули — чистый Python;
 сеть/SFTP мокаются, реальный Pi/сервер не нужен. Тесты покрывают **браузерный канал 8082**;
 кода старого канала 8081 в репозитории больше нет (вынесен в отдельный проект RPi3).
 
@@ -30,6 +32,7 @@ Dev‑окружение: `radio\.venv` (Python 3.12), зависимости �
 | `test_playlist_handler.py` | обработчик запросов (`stub`/`reco`), разбор размера, ошибки движка |
 | `test_query_parser.py` | LLM‑фронтенд запроса: правила + LLM‑путь (мок HTTP), гарды мерджа, фолбэк |
 | `test_stations.py` | каталог станций |
+| `test_packaging.py` | wheel/package-data: `static/browser.js`, `static/app.css`, `templates/browser.html` через `importlib.resources` |
 
 ## Приёмы мокинга
 

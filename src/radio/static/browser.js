@@ -37,6 +37,19 @@
 
   const SID = deviceSid();
 
+  /* Общий секрет мутирующих API (если включён в config.yaml) сервер кладёт в
+     <meta name="admin-token">. Пользователь ничего не вводит: apiPost сам
+     добавляет заголовок X-Admin-Token ко всем изменяющим запросам. */
+  const ADMIN_TOKEN = (() => {
+    const el = document.querySelector('meta[name="admin-token"]');
+    return el ? (el.getAttribute("content") || "") : "";
+  })();
+
+  function withAdminToken(headers) {
+    if (ADMIN_TOKEN) headers["X-Admin-Token"] = ADMIN_TOKEN;
+    return headers;
+  }
+
   function coverUrl(id) {
     return "/api/browser/cover/" + encodeURIComponent(id);
   }
@@ -62,13 +75,71 @@
   async function apiPost(path, body) {
     const res = await fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Client-Id": SID },
+      headers: withAdminToken({ "Content-Type": "application/json", Accept: "application/json", "X-Client-Id": SID }),
       body: JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false || data.error) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   }
+
+  /* Скачивание ZIP подборки: POST JSON'ом (form-тело сервер больше не
+     принимает), с токеном, и сохранение полученного blob обычным «Сохранить
+     как». Имя берём из Content-Disposition. */
+  async function apiDownload(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: withAdminToken({
+        "Content-Type": "application/json",
+        Accept: "application/zip, application/json",
+        "X-Client-Id": SID,
+      }),
+      body: JSON.stringify(body || {}),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    let name = "podborka.zip";
+    const cd = res.headers.get("Content-Disposition") || "";
+    const m = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(cd);
+    if (m) {
+      try { name = decodeURIComponent(m[1].replace(/"/g, "").trim()); }
+      catch (_e) { name = m[1].replace(/"/g, "").trim() || name; }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return blob;
+  }
+
+  /* library_player.js отправляет экспорт скрытой HTML-формой: нативная
+     отправка не умеет ни JSON, ни заголовок X-Admin-Token. Перехватываем
+     только форму export-zip и повторяем её fetch'ем через apiDownload. */
+  (() => {
+    const nativeSubmit = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function () {
+      try {
+        const action = this.getAttribute("action") || "";
+        if (action.indexOf("/api/browser/export-zip") !== -1) {
+          const field = this.querySelector('input[name="payload"]');
+          let payload = {};
+          try { payload = JSON.parse(field ? field.value : "{}"); } catch (_e) { payload = {}; }
+          apiDownload("/api/browser/export-zip", payload)
+            .then(() => toast("Файл подборки скачивается…", "info"))
+            .catch((err) => toast(err.message || "Не удалось сохранить подборку", "error"));
+          return;
+        }
+      } catch (_e) { /* не наша форма — обычная отправка */ }
+      return nativeSubmit.call(this);
+    };
+  })();
 
   function streamUrl(id) {
     return "/api/browser/stream/" + encodeURIComponent(id);

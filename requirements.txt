@@ -1,4 +1,6 @@
-# Runtime dependencies (installed on Pi into a venv, and in dev on Windows)
+# Runtime dependencies for the Pi venv and dev.
+# Single source of truth: pyproject.toml [project].dependencies.
+# Keep this list in sync with that section (same pins/specifiers).
 PyYAML>=6.0
 paramiko>=3.4
 Flask>=3.0

@@ -62,7 +62,7 @@ cd /home/pi/radio
 
 ```powershell
 cd D:\python\Ai\rpi-radio
-.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 332 passed
+.venv\Scripts\python.exe -m pytest tests -q      # весь набор зелёный (детали — docs/operations/TESTING.md)
 ```
 
 Деплой кода: залить `src/` через `..\tools\rpi_put_dir.py`, затем

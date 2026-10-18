@@ -1886,7 +1886,10 @@ def test_stream_and_library_delete(cfg):
     client = _client(cfg, FakeServer())
     assert client.get("/api/browser/stream/track.ogg").data == b"OGG"
     assert client.get("/api/browser/stream/../secret.txt").status_code == 404
-    assert client.post("/api/browser/library/delete", json={"items": ["track.ogg"]}).status_code == 200
+    assert client.post(
+        "/api/browser/library/delete",
+        json={"items": ["track.ogg"], "confirm": True},
+    ).status_code == 200
     assert not f.exists()
 
 
@@ -2997,7 +3000,7 @@ def test_export_zip_packages_disk_tracks(cfg, tmp_path):
         {"file": "missing.ogg", "artist": "X", "title": "Y", "ext": ".ogg"},
         {"file": "../../etc/passwd", "artist": "X", "title": "Y", "ext": ""},
     ], fmt="original")
-    resp = client.post("/api/browser/export-zip", data={"payload": json.dumps(payload)})
+    resp = client.post("/api/browser/export-zip", json=payload)
 
     assert resp.status_code == 200
     assert resp.headers["Content-Type"].startswith("application/zip")

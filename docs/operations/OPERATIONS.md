@@ -113,6 +113,23 @@ journalctl --user -u radio-browser.service -f   # логи 8082
 - Локальный хендбук `<notes-file>` (IP/хосты/секреты) **никогда не коммитится** и держится в `.gitignore`.
 - Перед коммитом/пушем: `D:\AI\.opencode\scripts\secret_scan.ps1` (вне репо) → 0 находок.
 
+### SSH host key music-сервера (TOFU)
+
+`server_client` и `tools/build_library_playlist.py` работают со строгой проверкой host key
+(`paramiko.RejectPolicy()`): незнакомый ключ сервера — отказ, **первый коннект падает
+намеренно**. Перед первым запуском добавьте ключ в `known_hosts` (на Pi путь задаётся
+`music_server.known_hosts`, по умолчанию `/home/pi/.ssh/known_hosts`):
+
+```bash
+ssh-keyscan -p 22 <host> >> /home/pi/.ssh/known_hosts
+ssh-keygen -lf /home/pi/.ssh/known_hosts   # сверьте отпечаток с сервером
+```
+
+Для нестандартного порта `ssh-keyscan -p <port>`, и в файле ключ будет в формате
+`[<host>]:<port>` — paramiko ищет именно так. Утилита `tools/build_library_playlist.py`
+запускается с Windows и берёт `~/.ssh/known_hosts` (или `--known-hosts <path>`). При ошибке
+подключения в логе будет подсказка с этой командой.
+
 ## Диагностика (частые проверки)
 
 ```bash

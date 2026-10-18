@@ -37,10 +37,29 @@ class MusicServer:
         self._sftp: paramiko.SFTPClient | None = None
 
     # --- соединение -------------------------------------------------------
+    def _prepare_ssh(self) -> paramiko.SSHClient:
+        """Создать клиент со строгой проверкой host key (``RejectPolicy``).
+
+        Системные ``known_hosts`` загружаются всегда; дополнительный файл из
+        ``music_server.known_hosts`` — если он существует. Незнакомый ключ
+        сервера означает отказ (TOFU: ключ добавляется вручную, см.
+        ``docs/operations/OPERATIONS.md``).
+        """
+        ssh = paramiko.SSHClient()
+        ssh.load_system_host_keys()
+        known_hosts = self._cfg.known_hosts
+        if known_hosts:
+            path = os.path.expanduser(known_hosts)
+            if os.path.isfile(path):
+                ssh.load_host_keys(path)
+            else:
+                log.debug("music server: known_hosts not found: %s", path)
+        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+        return ssh
+
     def connect(self) -> "MusicServer":
         """Установить SSH/SFTP-соединение (строго по ключу, пароль — фолбэк)."""
-        ssh = paramiko.SSHClient()
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh = self._prepare_ssh()
 
         password = self._cfg.password or None
         last_err: Exception | None = None
@@ -85,7 +104,9 @@ class MusicServer:
 
         if not connected:
             raise ConnectionError(
-                f"Не удалось подключиться к music server {self._cfg.host}:{self._cfg.port}"
+                f"Не удалось подключиться к music server {self._cfg.host}:{self._cfg.port} "
+                f"(проверьте known_hosts: {self._cfg.known_hosts}; "
+                f"TOFU — ssh-keyscan -p {self._cfg.port} {self._cfg.host} >> known_hosts)"
             ) from last_err
 
         transport = ssh.get_transport()

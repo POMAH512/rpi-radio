@@ -25,6 +25,8 @@ class BrowserConfig:
 
     host: str = "0.0.0.0"
     port: int = 8082
+    #: Общий секрет для мутирующих API. Пусто = гейт выключен (только для доверенной LAN).
+    admin_token: str = ""
     #: Обменная папка ВТОРОГО канала на внешнем сервере (пишет request.txt, читает playlist.txt).
     remote_dir: str = "/home/user/youtubot/downloads/pi-browser"
     request_name: str = "request.txt"
@@ -86,7 +88,7 @@ class BrowserConfig:
     #: Путь к ``ffmpeg`` (пусто -> искать в PATH через ``shutil.which("ffmpeg")``).
     ffmpeg_path: str = ""
     #: Обработчик запросов на плейлист Библиотеки: "reco" (движок на Pi) или "stub" (встроенная заглушка).
-    playlist_handler: str = "reco"
+    playlist_handler: str = "stub"
     #: Сколько треков отдаёт обработчик на один запрос, если размер не задан.
     default_playlist_size: int = 20
     #: Верхняя граница запрошенного размера плейлиста (защита от «count=100000»).

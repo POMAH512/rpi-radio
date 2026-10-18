@@ -1,5 +1,7 @@
-# Dev-only test/lint dependencies
+# Dev-only test/lint/build dependencies.
+# Mirrors pyproject.toml [project.optional-dependencies].dev.
 -r requirements.txt
 pytest>=8.0
 pytest-mock>=3.12
 ruff>=0.6
+build>=1.2

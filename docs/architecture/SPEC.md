@@ -6,7 +6,8 @@
 [ARCHITECTURE.md](ARCHITECTURE.md) §«Архив 8081»).
 
 ## Общие правила
-- Python 3.11+, только stdlib + зависимости из `requirements.txt`.
+- Python 3.11+, только stdlib + зависимости из `pyproject.toml` (`[project].dependencies`);
+  `requirements.txt` — синхронизированное зеркало для venv на Pi.
 - Никаких хардкодов путей/секретов — всё через `Config`/`BrowserConfig`.
 - Модули тестируемы офлайн: сетевые вызовы (paramiko/urllib) мокаются, реальный Pi/сервер не
   нужен.
@@ -35,7 +36,6 @@ class MusicServer:
     def put_text(self, name: str, text: str) -> None
     def read_text(self, name: str) -> str | None
     def exists(self, name: str) -> bool
-    def wait_playlist(self, timeout: float | None = None) -> str | None
     def list_files(self) -> list[str]
     def download(self, name: str, dest_dir: str) -> str
     def delete(self, name: str) -> None
@@ -57,15 +57,19 @@ class MusicServer:
 AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
 OGG_EXT = ".ogg"          # основное расширение заказов и сопоставления волны
 COVER_EXT = ".jpg"
+SSD_INDEX_TTL = 300.0     # TTL-кэш рекурсивного листинга/индекса SSD
 
 def is_audio(name: str) -> bool
 def basename_no_ext(path: str) -> str
 def audio_files_in(root: str) -> list[str]          # отсортированные имена аудио в каталоге
 def library_files(library: str) -> list[str]
+def audio_files_recursive(root: str, ttl: float = SSD_INDEX_TTL) -> list[str]
 def make_entry(source: str, root: str, name: str) -> dict
 def library_ogg_names(library: str) -> list[str]    # базовые имена .ogg без расширения
 def resolve_in(root: str, rel, exts=AUDIO_EXTS) -> str | None   # path-traversal-safe
 def library_path(library: str, rel) -> str | None
+def resolve_across(roots, rel) -> tuple[str, str] | None
+def resolve_track(library_root: str, archive_root: str, rel) -> tuple[str, str] | None
 def cover_path_for(audio_path: str) -> str
 def cover_exists(library: str, audio_name: str) -> bool
 def cover_url(file: str, library: str, prefix: str) -> str | None
@@ -144,7 +148,7 @@ def clean_display(name: str) -> str
   выбросить токены-шум (годы `19xx/20xx`, `hd/hq/4k/ft/re/rec/mv`, слова `клип/премьера/official/live/…`)
   → непустой фолбэк.
 - `search_query` — чистый поисковый запрос-сид: буквы/цифры/пробелы, регистр сохранён, шум не срезается.
-- `library_match_one` — один файл: exact → substring по `.ogg` (как в фетчере).
+- `library_match_one` — один файл: exact → substring (для длинных запросов) → обратное вхождение.
 - `match_library` — список совпадений (token-match; шире).
 - `clean_display` — **только показ**: снимает YouTube-шум; файлы/теги не трогает.
 
@@ -175,8 +179,8 @@ def genres_payload() -> list[dict]
 STUB, RECO = ...
 RECO_API_URL: str            # движок подбора reco-api на 127.0.0.1:8090
 RECO_API_TOKEN: str | None
+RECO_TIMEOUT: float          # сколько ждать ответ движка (первый запрос греет CLAP)
 
-def parse_size(query: str, default_count: int) -> tuple[int, float, str]
 def get_handler(name: str | None)
 def handle(
     query: str, *,
@@ -186,6 +190,7 @@ def handle(
     sid: str = "public",
     handler: str = STUB,
     rng=None,
+    max_count: int | None = None,
 ) -> dict   # {"accepted": bool, "message": str, "tracks": list[dict]}
 ```
 
@@ -193,9 +198,11 @@ def handle(
   `rng` — для тестов).
 - `"reco"`: разбирает запрос через `query_parser.parse_intent`, затем POST `{query, top, minutes}`
   + фильтры (`year_lo/hi`, `bpm_lo/hi`, `target_bpm`, `tol`, `exclude_genre/artist`) на reco-api;
-  при недоступности движка/пустом ответе честно возвращает `accepted=False`/`tracks=[]`
-  (текущий плейлист не подменяется).
-- Пункты имеют `source` (`internal`/`disk`), `file`, `artist`, `title`, `cover`, `duration`.
+  `max_count` ограничивает сверху число треков из текста запроса.
+  Движок недоступен → `accepted=False`, `message="Движок подбора недоступен"`, `tracks=[]`.
+  Движок ответил пусто → `accepted=True`, `message="По запросу ничего не найдено"`, `tracks=[]`.
+  В обоих случаях webapp не подменяет текущий плейлист (см. `POST /api/browser/playlist/order`).
+- Пункты имеют `id`, `source` (`internal`/`disk`), `file`, `artist`, `title`, `cover`, `duration`.
 
 ---
 
@@ -244,16 +251,23 @@ def parse_intent(
   потеряны смысловые слова, иначе берётся чистый запрос правил.
 - Запуск рантайма: юнит `query-llm.service` (`deploy/llm/install-llm.sh`), смоук `smoke-llm.sh`.
 
+---
+
+## browser/config.py
+
 Секция `browser` YAML + конфиг сервера на сессию. Наследует `music_server` из общего `Config`,
-подменяя `remote_dir` (и мена файлов) каналом браузера.
+подменяя `remote_dir` (и имена файлов) каналом браузера.
 
 ```python
 @dataclass
-class BrowserConfig: ...     # port, remote_dir, list_target, cooldown_seconds, pending_seconds,
-                             # server_refill_at, wave_stall_seconds, fallback_enabled/station,
-                             # multiuser, channels_root, session_ttl_seconds, playlist_path,
-                             # archive_dir, playlist_handler, default_playlist_size,
-                             # export_temp_dir, export_format, export_mp3_quality, ffmpeg_path, ...
+class BrowserConfig: ...     # host, port, admin_token, remote_dir/request_name/playlist_name/
+                             # known_name/push_known, list_target, cooldown_seconds, pending_seconds,
+                             # server_refill_at, wave_stall_seconds, local_wave*,
+                             # order_takeover_seconds, fallback_to_library, fallback_enabled/station,
+                             # poll_interval, multiuser, channels_root, session_ttl_seconds,
+                             # playlist_path, archive_dir, playlist_handler, default_playlist_size,
+                             # max_playlist_size, export_temp_dir, export_format,
+                             # export_mp3_quality, ffmpeg_path, ...
 
 def load(path=None) -> tuple[Config, BrowserConfig, server_cfg]
 def server_holder(server_cfg)                 # обёртка для MusicServer (cfg.music_server)
@@ -272,7 +286,6 @@ def session_server_cfg(server_cfg, bcfg, sid) # multiuser/<sid> → remote_dir=<
 
 ```python
 def safe_sid(sid) -> str                     # [A-Za-z0-9_-]{1,64}; пусто → "public"
-def is_audio(name: str) -> bool
 def touch(cfg, sid="public") -> None         # создать файл / обновить mtime (активность)
 def list_sessions(cfg) -> list[str]
 def is_empty(cfg, sid="public") -> bool
@@ -286,6 +299,10 @@ def set_queue(cfg, names, sid="public") -> None
 
 def get_seed(cfg, sid="public") -> str
 def set_seed(cfg, seed, sid="public") -> None
+
+def set_pending_order(cfg, text, sid="public") -> None
+def get_pending_order(cfg, sid="public") -> str
+def clear_pending_order(cfg, sid="public") -> None
 
 def set_download_health(cfg, sid="public", *, last_server_ok_ts=None, last_fallback_ts=None) -> None
 def get_download_health(cfg, sid="public") -> tuple[float | None, float | None]
@@ -328,17 +345,24 @@ def replace_tracks(data_dir, legacy_path, sid, tracks) -> list[dict]
 ```python
 def read_tags(path: str) -> tuple[str, str]
 def clean_title(text: str) -> str
+def resolve(
+    name_or_path: str, *,
+    tag_artist: str = "",
+    tag_title: str = "",
+    db_artist: str = "",
+    db_title: str = "",
+) -> tuple[str, str]
 def resolve_file(path: str) -> tuple[str, str]
-def resolve(...) -> tuple[str, str]
 ```
 
 ---
 
 ## browser/fetcher.py
 
-Наполнение браузерной очереди из своего канала сервера. Тонкая обёртка над `WaveFetcher`;
-очередь/курсор — в `browser.state`, канал — `<channels_root>/<sid>` (или `browser.remote_dir`).
-Файлы качаются в **общую** `library/`.
+Наполнение браузерной очереди из своего канала сервера. `BrowserFetcher` — менеджер:
+держит по одному `_BrowserWaveFetcher` (подкласс `WaveFetcher`) на сессию; очередь/курсор — в
+`browser.state`, канал — `<channels_root>/<sid>` (или `browser.remote_dir`). Файлы качаются в
+**общую** `library/`.
 
 ```python
 class BrowserFetcher:
@@ -366,17 +390,19 @@ Flask-приложение 8082 (`create_app(cfg, bcfg, server_cfg, server_facto
 
 Маршруты:
 - `GET /`, `GET /api/browser/radio`, `GET /api/browser/queue`, `GET /api/browser/library`;
-- `GET /api/browser/stream/<file>` (Range), `GET /api/browser/cover/<file>`;
-- `GET /api/browser/track/<source>/<file>` (Range; `source`=internal|disk),
-  `GET /api/browser/trackcover/<source>/<file>` (без состояния);
+- `GET /api/browser/stream/<path:rel>` (Range), `GET /api/browser/cover/<path:rel>`;
+- `GET /api/browser/track/<source>/<path:rel>` (Range; `source`=internal|disk),
+  `GET /api/browser/trackcover/<source>/<path:rel>` (без состояния);
 - `GET /api/browser/playlist`; `POST /api/browser/playlist/remove`,
-  `POST /api/browser/playlist/order {query}`;
-- `POST /api/browser/export-zip` — подборка одним ZIP. Поле `format`: `mp3`
-  (дефолт; веб-UI его не шлёт) — не-mp3 треки перекодируются в MP3
-  (ffmpeg/libmp3lame, `-id3v2_version 3`, V0, парная `.jpg` как `attached_pic`),
-  mp3 копируются как есть; `original` — исходные файлы. Нет ffmpeg/сбой транскода →
-  трек пропускается (счётчик в `X-Skipped-Tracks`), запрос не срывается. `507` —
-  мало места (pre-flight), `500` — прочая ошибка сборки;
+  `POST /api/browser/playlist/order {query, count?}` — пустой ответ/сбой движка не стирает
+  текущий плейлист;
+- `POST /api/browser/export-zip` — подборка одним ZIP. Принимает только JSON и только
+  same-origin (`403` — чужой Origin). Поле `format`: `mp3` (дефолт; веб-UI его не шлёт) —
+  не-mp3 треки перекодируются в MP3 (ffmpeg/libmp3lame, `-id3v2_version 3`, V0, парная `.jpg`
+  как `attached_pic`), mp3 копируются как есть; `original` — исходные файлы. Нет ffmpeg/сбой
+  транскода → трек пропускается (счётчик в `X-Skipped-Tracks`), запрос не срывается. `507` —
+  мало места (pre-flight), `400` — нет валидных файлов, `500` — прочая ошибка сборки. В ZIP
+  кладётся UTF-8 `.m3u8`. Файлово-ffmpeg-механика — в `browser/export.py`;
 - `POST /api/browser/play|advance|remove|order`, `POST /api/browser/library/delete`.
 
 `_song_view(name)` отдаёт `cover: true/false` (клиент строит URL сам); `_asset_ver` — cache-busting

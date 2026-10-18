@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import hashlib
 import logging
 import os
@@ -37,6 +38,68 @@ log = logging.getLogger(__name__)
 _GC_INTERVAL = 3600.0
 #: Пустые сессии (нет очереди/волны/pending) удаляем раньше общего TTL.
 _EMPTY_TTL = 3600.0
+#: Через сколько секунд без удара heartbeat считать фетчер зависшим (0 = выключить).
+DEFAULT_WATCHDOG_SECONDS = 300.0
+
+
+class Watchdog:
+    """Монотонный watchdog фетчер-потока («heartbeat»).
+
+    Фетчер (см. :meth:`BrowserFetcher.run_forever`) зовёт :meth:`beat` в начале
+    каждого такта. Если удар запаздывает дольше ``timeout`` секунд, значит цикл
+    завис (напр. SFTP-вызов без прогресса) — :func:`check_watchdog` принудительно
+    завершает процесс, чтобы systemd перезапустил сервис (``Restart=on-failure``).
+    ``timeout <= 0`` отключает watchdog.
+
+    ``clock`` инъектируется (по умолчанию :func:`time.monotonic`) — для тестов.
+    """
+
+    def __init__(self, timeout: float, clock=time.monotonic):
+        self._timeout = float(timeout)
+        self._clock = clock
+        self._last = clock()
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
+
+    @property
+    def enabled(self) -> bool:
+        return self._timeout > 0
+
+    def beat(self) -> None:
+        """Отметить «живость» цикла (монотонная метка времени)."""
+        self._last = self._clock()
+
+    def elapsed(self) -> float:
+        """Сколько секунд прошло с последнего удара."""
+        return self._clock() - self._last
+
+    def stale(self) -> bool:
+        """Истёк ли лимит тишины (watchdog выключен → всегда ``False``)."""
+        return self.enabled and self.elapsed() >= self._timeout
+
+
+def check_watchdog(watchdog: Watchdog, exit_func=os._exit) -> bool:
+    """При зависании фетчера дампнуть стек и аварийно выйти.
+
+    Возвращает ``True``, если watchdog сработал (процесс завершается аварийно).
+    ``exit_func`` инъектируется — тесты подменяют :func:`os._exit`, чтобы не
+    убить pytest.
+    """
+    if not watchdog.stale():
+        return False
+    log.error(
+        "watchdog: heartbeat протух (%.0fs без удара, лимит %.0fs) — выход для рестарта",
+        watchdog.elapsed(),
+        watchdog.timeout,
+    )
+    try:
+        faulthandler.dump_traceback()
+    except Exception:  # noqa: BLE001 — дамп не должен мешать аварийному выходу
+        pass
+    exit_func(1)
+    return True
 
 
 def merged_audio_names(library: str, archive: str) -> list[str]:
@@ -660,10 +723,19 @@ class BrowserFetcher:
         return f
 
     # --- цикл -------------------------------------------------------------
-    def run_forever(self) -> None:
+    def run_forever(self, heartbeat=None) -> None:
+        """Бесконечно крутить :meth:`tick` с паузой ``poll_interval``.
+
+        ``heartbeat`` (если задан) вызывается в НАЧАЛЕ каждой итерации — по нему
+        watchdog понимает, что цикл жив. Зовём ДО ``tick``: даже если сам такт
+        зависнет в сетевом вызове, удар уже отправлен, а следующий не придёт —
+        watchdog сработает по таймауту.
+        """
         self._stop = False
         interval = max(2, int(self._b.poll_interval or 10))
         while not self._stop:
+            if heartbeat is not None:
+                heartbeat()
             try:
                 self.tick()
             except Exception:
@@ -679,20 +751,23 @@ class BrowserFetcher:
     def tick(self) -> None:
         if not self._b.multiuser:
             self._fetcher("public").tick()
-            return
-        for sid in state.list_sessions(self._cfg):
-            if sid == "public":
-                # Легаси-канал `pi-browser` в мультиюзере не обслуживаем: иначе
-                # фетчер вечно гоняет волны для канала без слушателя.
-                continue
-            if state.is_empty(self._cfg, sid):
-                # Пустой огрызок (зашли и не заказывали / остался от устройства):
-                # не открываем зря SFTP. Реальная сессия станет непустой после заказа.
-                continue
-            try:
-                self._fetcher(sid).tick()
-            except Exception:
-                log.exception("browser fetch tick failed for sid %s", sid)
+        else:
+            for sid in state.list_sessions(self._cfg):
+                if sid == "public":
+                    # Легаси-канал `pi-browser` в мультиюзере не обслуживаем: иначе
+                    # фетчер вечно гоняет волны для канала без слушателя.
+                    continue
+                if state.is_empty(self._cfg, sid):
+                    # Пустой огрызок (зашли и не заказывали / остался от устройства):
+                    # не открываем зря SFTP. Реальная сессия станет непустой после заказа.
+                    continue
+                try:
+                    self._fetcher(sid).tick()
+                except Exception:
+                    log.exception("browser fetch tick failed for sid %s", sid)
+        # GC сессий — НЕЗАВИСИМО от режима. В single-user ``tick`` раньше выходил
+        # ДО этого вызова, поэтому ``browser_sessions/`` никогда не чистились
+        # (утечка sid-хранилищ). Теперь уборка идёт на каждом такте во всех режимах.
         self._maybe_gc()
 
     def _maybe_gc(self) -> None:

@@ -48,7 +48,7 @@
   `v0.2-working`, `v0.3-working`, `v0.x-pre-8081-deprecation`, `v0.x-step-1.0`).
 
 ## Как продолжить (для нового агента)
-1. Прочитай `<notes-file>` (правила/доступ) → [OPERATIONS.md](../operations/OPERATIONS.md) (деплой).
+1. Прочитай [INDEX.md](../INDEX.md) (карта доков) → [OPERATIONS.md](../operations/OPERATIONS.md) (деплой).
 2. Сверься с [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) (где что живёт) и
    [SERVER_CONTRACT.md](../operations/SERVER_CONTRACT.md) (внешний сервер).
 3. Меняй код, гоняй `.venv\Scripts\python.exe -m pytest tests -q` ([TESTING.md](../operations/TESTING.md)).

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  {% if admin_token %}<meta name="admin-token" content="{{ admin_token }}">{% endif %}
   <title>Домашнее Радио — Браузер</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v={{ asset_css }}">
   <script src="{{ url_for('static', filename='browser.js') }}?v={{ asset_js }}" defer></script>

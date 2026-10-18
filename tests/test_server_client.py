@@ -118,6 +118,14 @@ class FakeSSH:
         self.transport = FakeTransport(self.sftp.channel)
         self.closed = False
         self.policy = None
+        self.system_host_keys_loaded = 0
+        self.host_keys_files: list[str] = []
+
+    def load_system_host_keys(self) -> None:
+        self.system_host_keys_loaded += 1
+
+    def load_host_keys(self, filename: str) -> None:
+        self.host_keys_files.append(filename)
 
     def set_missing_host_key_policy(self, policy) -> None:
         self.policy = policy
@@ -140,7 +148,7 @@ def fake_ssh(monkeypatch) -> FakeSSH:
     ssh = FakeSSH()
     fake_paramiko = types.SimpleNamespace(
         SSHClient=lambda: ssh,
-        AutoAddPolicy=lambda: "auto-add-policy",
+        RejectPolicy=lambda: "reject-policy",
         SSHException=FakeSSHException,
         SFTPClient=lambda chan: ssh.sftp,
     )
@@ -167,6 +175,35 @@ def test_connect_uses_key_and_sets_timeout(tmp_path, fake_ssh):
     # контекстный менеджер аккуратно всё закрыл
     assert fake_ssh.sftp.closed is True
     assert fake_ssh.closed is True
+
+
+def test_connect_sets_reject_policy_and_loads_system_host_keys(tmp_path, fake_ssh):
+    """Строгая проверка host key: RejectPolicy + системные known_hosts."""
+    cfg = _cfg(tmp_path)
+    with MusicServer(cfg):
+        pass
+    assert fake_ssh.policy == "reject-policy"
+    assert fake_ssh.system_host_keys_loaded == 1
+
+
+def test_connect_loads_extra_known_hosts_when_file_exists(tmp_path, fake_ssh):
+    cfg = _cfg(tmp_path)
+    known = tmp_path / "known_hosts"
+    known.write_text("music.example.com ssh-ed25519 AAAA\n", encoding="utf-8")
+    cfg.music_server.known_hosts = str(known)
+    with MusicServer(cfg):
+        pass
+    assert fake_ssh.host_keys_files == [str(known)]
+
+
+def test_connect_skips_missing_extra_known_hosts(tmp_path, fake_ssh):
+    """Отсутствующий файл не должен ронять коннект (RejectPolicy остаётся)."""
+    cfg = _cfg(tmp_path)
+    cfg.music_server.known_hosts = str(tmp_path / "missing_known_hosts")
+    with MusicServer(cfg):
+        pass
+    assert fake_ssh.host_keys_files == []
+    assert fake_ssh.policy == "reject-policy"
 
 
 def test_put_request_writes_text(tmp_path, fake_ssh):
@@ -261,7 +298,7 @@ def test_password_used_only_as_fallback(tmp_path, monkeypatch):
     ssh.connect = connect  # type: ignore[assignment]
     fake_paramiko = types.SimpleNamespace(
         SSHClient=lambda: ssh,
-        AutoAddPolicy=lambda: "auto-add-policy",
+        RejectPolicy=lambda: "reject-policy",
         SSHException=FakeSSHException,
         SFTPClient=lambda chan: ssh.sftp,
     )
@@ -290,7 +327,7 @@ def test_connect_without_credentials_raises(tmp_path, monkeypatch):
         "paramiko",
         types.SimpleNamespace(
             SSHClient=lambda: ssh,
-            AutoAddPolicy=lambda: "auto-add-policy",
+            RejectPolicy=lambda: "reject-policy",
             SSHException=FakeSSHException,
         ),
     )

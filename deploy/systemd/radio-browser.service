@@ -2,10 +2,18 @@
 Description=Radio browser channel (HTTP player on port 8082, own queue/channel)
 
 [Service]
-Type=simple
+# Type=notify: процесс шлёт sd_notify READY=1 после старта потоков, а поток
+# фетчера бьёт WATCHDOG=1 каждый такт (~poll_interval).
+Type=notify
+# Тишина дольше лимита => systemd шлёт SIGABRT => Restart=on-failure перезапускает.
+# Значение согласовано с in-process watchdog (RADIO_WATCHDOG_SECONDS ниже): оба
+# сработают на зависшем фетчере; кто первый — не важно, итог один — рестарт.
+WatchdogSec=300
 WorkingDirectory=/home/pi/radio/src
 Environment=PYTHONPATH=/home/pi/radio/src
 Environment=PYTHONUNBUFFERED=1
+# In-process watchdog (faulthandler dump + os._exit(1)); 0 отключает сторонy Python.
+Environment=RADIO_WATCHDOG_SECONDS=300
 # Разбор запроса — только правилами (без локальной LLM): правила самодостаточны,
 # экономит ~2 ГБ RAM и снимает swap-давление на Pi5. Рантайм query-llm.service не нужен.
 Environment=QUERY_PARSER=rules

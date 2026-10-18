@@ -115,15 +115,30 @@ def main() -> int:
     ap.add_argument("--out", default=OUT)
     ap.add_argument("--host", default=os.environ.get("RPI_IP", "192.168.1.180"))
     ap.add_argument("--user", default=os.environ.get("RPI_USER", "pi"))
+    ap.add_argument(
+        "--known-hosts",
+        default=os.path.expanduser("~/.ssh/known_hosts"),
+        help="дополнительный known_hosts (по умолчанию ~/.ssh/known_hosts)",
+    )
     args = ap.parse_args()
 
     password = os.environ.get("RPI_PASS")
     if not password:
         return print("RPI_PASS не задан (env)") or 2
 
+    known_hosts = os.path.expanduser(args.known_hosts) if args.known_hosts else ""
     ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    ssh.connect(args.host, username=args.user, password=password, timeout=25)
+    ssh.load_system_host_keys()
+    if known_hosts and os.path.isfile(known_hosts):
+        ssh.load_host_keys(known_hosts)
+    # Строгая проверка host key: незнакомый сервер = отказ (TOFU вручную).
+    ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+    try:
+        ssh.connect(args.host, username=args.user, password=password, timeout=25)
+    except paramiko.SSHException as exc:
+        print(f"SSH: не удалось подключиться к {args.host}: {exc}")
+        print(f"  host key не принят? добавьте его: ssh-keyscan {args.host} >> {known_hosts}")
+        return 1
     try:
         sftp = ssh.open_sftp()
         payload, stats = build(sftp, args.disk, args.internal, args.seed)

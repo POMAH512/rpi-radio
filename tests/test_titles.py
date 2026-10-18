@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from radio.titles import clean_display, library_match_one, match_library, normalize_title
+from radio.titles import (
+    clean_display,
+    library_match_one,
+    match_library,
+    normalize_title,
+    search_query,
+)
 
 
 # --- normalize_title -----------------------------------------------------
@@ -49,8 +55,76 @@ def test_normalize_bracket_year_matches_clean_title():
     assert normalize_title("Би-2 – Лайки (2016)") == normalize_title("БИ-2 - Лайки")
 
 
-def test_normalize_strips_square_bracket_show():
-    assert normalize_title("X — Y [Big Love Show 2020]") == "x y"
+def test_normalize_keeps_meaningful_square_bracket():
+    """Консервативные скобки: значимую группу сохраняем (год внутри срезаем).
+
+    Регресс «слишком агрессивной» чистки: ``[Big Love Show 2020]`` — это событие,
+    а не шум, поэтому его нельзя выбрасывать целиком (иначе разные треки
+    схлопывались в один ключ/обнулялись).
+    """
+    assert normalize_title("X — Y [Big Love Show 2020]") == "x y big love show"
+
+
+def test_normalize_drops_pure_date_square_bracket():
+    assert normalize_title("X — Y [2020]") == "x y"
+
+
+def test_normalize_noise_only_brackets_not_empty():
+    """Название из одних скобок/эмодзи-шума НЕ обнуляется (непустой фолбэк)."""
+    assert normalize_title("(Official Video) 🎬🎵") == "official video"
+    assert normalize_title("(Official Video) 🎬🎵") != ""
+    assert normalize_title("@channel") == "channel"       # пусто до @ -> фолбэк
+    assert normalize_title("@channel") != ""
+
+
+def test_normalize_keeps_meaningful_group_inner_text():
+    """Значимую скобку снимаем, текст внутри сохраняем."""
+    assert normalize_title("Artist - Song (Acoustic Version)") == (
+        "artist song acoustic version"
+    )
+
+
+def test_normalize_distinct_titles_do_not_collapse():
+    """Два разных трека не должны схлопываться в один ключ."""
+    a = normalize_title("Band - Song (Part 1)")
+    b = normalize_title("Band - Song (Part 2)")
+    assert a != b
+    assert a == "band song part 1"
+    assert b == "band song part 2"
+
+
+def test_noise_only_title_remains_resolvable():
+    """«Мусорное» название не обнуляется и резолвится в реальный файл."""
+    assert normalize_title("(Official Video) 🎬") != ""
+    assert library_match_one(
+        "(Official Video)", ["(Official Video).ogg"]
+    ) == "(Official Video).ogg"
+
+
+# --- search_query: чистый поисковый запрос (сид) --------------------------
+
+def test_search_query_keeps_letters_digits_and_case():
+    assert search_query("Кристина Орбакайте — Пьяная Вишня (official video 2018 год)") == (
+        "Кристина Орбакайте Пьяная Вишня"
+    )
+    assert search_query("Artist - Track 2020") == "Artist Track 2020"
+
+
+def test_search_query_drops_emoji_symbols_brackets():
+    assert search_query("Artist — Track 🎵🔥 [Official Video] (2018)") == "Artist Track"
+    assert search_query("Song_name") == "Song name"       # ``_`` -> пробел
+
+
+def test_search_query_cuts_tail_after_bullet_and_at():
+    assert search_query("Artist - Track • skit. feat. X @channel") == "Artist Track"
+    assert search_query("Artist - Track @channel") == "Artist Track"
+
+
+def test_search_query_never_empty_for_noisy_input():
+    assert search_query("(Official Video)") == "Official Video"   # фолбэк, регистр сохранён
+    assert search_query("(Official Video)") != ""
+    assert search_query("") == ""
+    assert search_query("   ") == ""
 
 
 # --- match_library -------------------------------------------------------

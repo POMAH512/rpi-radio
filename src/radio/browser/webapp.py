@@ -218,16 +218,25 @@ def _transcode_to_mp3(
 def _handler_wave_titles(tracks, pool, queue, any_format, size) -> list[str]:
     """Спроецировать треки обработчика на показные стемы локальной волны.
 
-    Порядок движка = порядок волны. Оставляем только РЕЗОЛВИМЫЕ стемы: норма
-    должна входить в ``pool_norms`` (построен ровно как фильтр
-    ``fetcher.select_local_wave_titles`` — ``any_format`` или ``.ogg``) и не
-    стоять в очереди; дедуп по нормализованному названию; стоп на ``size``.
+    Порядок движка = порядок волны. Оставляем только РЕЗОЛВИМЫЕ стемы — по
+    РЕАЛЬНОЙ логике сопоставления, а не строгим равенством норма-множеству:
+    стем резолвим, если он точно совпадает по нормализованному имени с аудио-именем
+    пула (browser-override ``_library_match`` при ``local_wave_any_format``:
+    SSD+SD, все ``AUDIO_EXTS``) ИЛИ ``titles.library_match_one`` даёт попадание
+    (ogg-only: exact → substring → обратное вхождение). Плюс: не стоять в очереди;
+    дедуп по нормализованному названию; стоп на ``size``. Возвращаются RAW стемы.
     """
-    pool_norms = {
-        titles.normalize_title(library_util.basename_no_ext(c))
-        for c in pool
-        if any_format or str(c).lower().endswith(fetcher_mod.AUDIO_EXT)
-    }
+    # Точное совпадение нормализованного имени по всем аудио-именам пула
+    # (эквивалент browser-override ``_library_match`` при ``any_format``).
+    exact_all = (
+        {
+            titles.normalize_title(library_util.basename_no_ext(c))
+            for c in pool
+            if any_format or str(c).lower().endswith(fetcher_mod.AUDIO_EXT)
+        }
+        if any_format
+        else set()
+    )
     q_norms = {
         titles.normalize_title(library_util.basename_no_ext(x)) for x in queue
     }
@@ -241,7 +250,9 @@ def _handler_wave_titles(tracks, pool, queue, any_format, size) -> list[str]:
         norm = titles.normalize_title(stem)
         if not norm or norm in seen or norm in q_norms:
             continue
-        if norm not in pool_norms:
+        # Резолвимость: точное all-format совпадение (browser-override) ИЛИ
+        # ogg-путь ``library_match_one`` (exact/substring/reverse).
+        if norm not in exact_all and titles.library_match_one(stem, pool) is None:
             logger.debug("takeover handler: нерезолвимый стем %r", stem)
             continue
         seen.add(norm)

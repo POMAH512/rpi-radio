@@ -132,14 +132,18 @@ class WaveFetcher:
 
 ```python
 def normalize_title(title: str) -> str
+def search_query(title: str) -> str
 def match_library(query: str, names: list[str]) -> list[str]
 def library_match_one(query: str, names: list[str]) -> str | None
 def clean_display(name: str) -> str
 ```
 
-- `normalize_title`: lower → выбросить целиком скобочные группы `(...)`/`[...]`/`{...}` → обрезать
-  хвост после `•`/`@` → пунктуация → пробел → выбросить токены-шум (годы `19xx/20xx`, `hd/hq/4k/…`,
-  слова `клип/премьера/official/live/…`).
+- `normalize_title`: lower → **консервативно** снять скобочные группы `(...)`/`[...]`/`{...}`
+  (группа выбрасывается целиком, только если содержимое — целиком шум/дата/длительность, иначе
+  текст внутри сохраняется) → обрезать хвост после `•`/`@` → оставить только буквы+цифры+пробелы →
+  выбросить токены-шум (годы `19xx/20xx`, `hd/hq/4k/ft/re/rec/mv`, слова `клип/премьера/official/live/…`)
+  → непустой фолбэк.
+- `search_query` — чистый поисковый запрос-сид: буквы/цифры/пробелы, регистр сохранён, шум не срезается.
 - `library_match_one` — один файл: exact → substring по `.ogg` (как в фетчере).
 - `match_library` — список совпадений (token-match; шире).
 - `clean_display` — **только показ**: снимает YouTube-шум; файлы/теги не трогает.

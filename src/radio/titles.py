@@ -1,9 +1,18 @@
 """Сопоставление названий треков с текстом заказа.
 
 Нормализация :func:`normalize_title` намеренно совпадает с патчем внешнего
-``pi.py`` (дедуп заказов): важно, чтобы «наши» и «серверные» сравнения давали
-одинаковый ключ. Формула: ``lower()`` → выбросить длительности ``(3:45)``/
-``[3:45]`` → ``[^\\w\\s]+`` в пробел (``re.UNICODE``) → схлопнуть пробелы → strip.
+``youtubot`` (дедуп заказов): важно, чтобы «наши» и «серверные» сравнения давали
+одинаковый ключ. Формула: ``lower()`` → КОНСЕРВАТИВНО снять скобки (группа
+выбрасывается лишь если она ЦЕЛИКОМ шум/дата/длительность, иначе текст внутри
+сохраняется без скобок) → обрезать хвост после ``•``/``@`` → оставить только
+буквы, цифры и пробелы → выбросить токены-шум → схлопнуть пробелы → непустой
+фолбэк.
+
+⚠️ Нормализация должна меняться СИНХРОННО на Pi (этот файл) и на сервере
+``youtubot``; иначе ломается дедуп ``known.txt``/``is_known``.
+
+:func:`search_query` — отдельная функция для чистого поискового запроса (сид
+автопродления): те же шаги, но регистр СОХРАНЯЕТСЯ и токены-шум НЕ срезаются.
 """
 
 from __future__ import annotations
@@ -32,8 +41,9 @@ _NOISE_STEMS = (
     "premiere", "quality", "official", "remaster", "video", "music", "audio",
     "lyric", "skit", "feat", "clip", "mood", "live",
 )
-#: Точечные «шумовые» токены.
-_NOISE_EXACT = frozenset({"hd", "hq", "4k", "ft", "re", "rec"})
+#: Точечные «шумовые» токены. ``mv`` добавлен для синхронизации с сервером
+#: (серверный ``_NOISE_EXACT`` уже содержит ``mv`` — устранён дрейф).
+_NOISE_EXACT = frozenset({"hd", "hq", "4k", "ft", "re", "rec", "mv"})
 #: Разделители «хвостов»: всё после них — кредиты/канал, не название.
 _TAIL_SEPS = ("•", "@")
 _RE_PIPE = re.compile(r"[|｜]")
@@ -102,6 +112,38 @@ def _is_date_group(text: str) -> bool:
     """Целиком ли скобка — это дата/месяц-год (напр. «24 мая 1992 года»)."""
     tokens = [t for t in _RE_TOKENS.split(text) if t]
     return bool(tokens) and all(_is_date_token(tok) for tok in tokens)
+
+
+def _letters_digits_spaces(text: str) -> str:
+    """Оставить только буквы, цифры и пробелы (``re.UNICODE``).
+
+    Всё прочее — эмодзи/«цветочки», символы, пунктуация и подчёркивание — уходит
+    в пробел; пробелы схлопываются, края обрезаются. Кириллица сохраняется
+    (``\\w`` при ``re.UNICODE``). ``_`` входит в ``\\w``, поэтому снимаем отдельно.
+    """
+    text = re.sub(r"[^\w\s]", " ", text)
+    text = text.replace("_", " ")
+    return _RE_SPACES.sub(" ", text).strip()
+
+
+def _strip_noise_brackets(text: str) -> str:
+    """КОНСЕРВАТИВНО снять скобки ``(…)``/``[…]``/``{…}``.
+
+    Группа выбрасывается ЦЕЛИКОМ, только если её содержимое — полностью шум
+    (:func:`_is_noise_group` — клип/premiere/official/год/…) или дата/длительность
+    (:func:`_is_date_group` — «24 мая 1992 года», ``3:45``). Если внутри есть
+    смысловой текст — сохраняем его, убирая лишь сами скобки (напр.
+    ``(Official Music Video)`` уходит, а ``(Live at Wembley)`` — остаётся как
+    ``Live at Wembley``). Так «мусорные» заголовки не обнуляются и не схлопывают
+    разные треки в один ключ.
+    """
+    def _repl(match: re.Match) -> str:
+        inner = match.group(1)
+        if _is_noise_group(inner) or _is_date_group(inner):
+            return " "
+        return f" {inner} "
+
+    return _RE_BRACKET.sub(_repl, text)
 
 
 def clean_display(name: str) -> str:
@@ -176,20 +218,50 @@ def _strip_noise_tokens(text: str) -> str:
 def normalize_title(title: str) -> str:
     """Нормализовать название для сравнения/дедупа (совпадает с патчем сервера).
 
-    Убирает длительности и **целые скобочные группы** (шум: «(Official Video)»,
-    «(премьера, высокое качество, 2025)», «[Big Love Show 2020]»), хвосты после
-    ``•``/``@``, годы ``19xx/20xx`` и слова-шум (клип/premiere/official/live/…),
-    приводит пунктуацию к пробелам и схлопывает пробелы. Пустая строка/``None``
-    дают ``""``.
+    Порядок: ``lower()`` → КОНСЕРВАТИВНО снять скобки (группа выбрасывается лишь
+    если она целиком шум/дата/длительность, иначе текст внутри сохраняется) →
+    обрезать хвост после ``•``/``@`` → оставить только буквы, цифры и пробелы →
+    выбросить токены-шум (клип/premiere/official/live/годы/…) → схлопнуть пробелы.
+
+    Гарантия: для НЕПУСТОГО входа результат НЕ пустой (иначе ``"" in n`` на
+    сервере счёл бы «известным» всё, а пункт волны не сматчился бы с файлом);
+    если после чистки пусто — фолбэк ``_letters_digits_spaces(original.lower())``.
+    Пустой/пробельный вход даёт ``""``.
     """
-    text = (title or "").lower()
-    text = _RE_BRACKET.sub(" ", text)
+    raw = title or ""
+    text = raw.lower()
+    text = _strip_noise_brackets(text)
     for sep in _TAIL_SEPS:
         if sep in text:
             text = text.split(sep, 1)[0]
-    text = _RE_NON_WORD.sub(" ", text)
+    text = _letters_digits_spaces(text)
     text = _strip_noise_tokens(text)
-    return _RE_SPACES.sub(" ", text).strip()
+    text = _RE_SPACES.sub(" ", text).strip()
+    if not text:
+        text = _letters_digits_spaces(raw.lower())
+    return text
+
+
+def search_query(title: str) -> str:
+    """Чистый поисковый запрос (сид автопродления) для отправки на сервер.
+
+    Консервативно снимает скобки (группа-шум/дата выкидывается, значимая —
+    остаётся без скобок), режет хвост после ``•``/``@`` и оставляет только буквы,
+    цифры и пробелы (эмодзи/«цветочки»/символы/пунктуация/``_`` → пробел).
+
+    В отличие от :func:`normalize_title` регистр СОХРАНЯЕТСЯ и токены-шум НЕ
+    срезаются: это текст для поиска на YouTube, а не ключ дедупа. Непустая
+    гарантия та же. Пустой/пробельный вход → ``""``.
+    """
+    raw = title or ""
+    text = _strip_noise_brackets(raw)
+    for sep in _TAIL_SEPS:
+        if sep in text:
+            text = text.split(sep, 1)[0]
+    text = _letters_digits_spaces(text)
+    if not text:
+        text = _letters_digits_spaces(raw)
+    return text
 
 
 def match_library(query: str, names: list[str]) -> list[str]:

@@ -698,8 +698,9 @@ def test_local_wave_seed_is_front(cfg, monkeypatch):
     assert wave_titles and wave_titles[0] != "Несуществующий"
 
 
-def test_local_wave_skips_empty_norm_stems(cfg, monkeypatch):
-    """Стемы с пустой нормализацией (@канал/эмодзи/•) в волну не берутся."""
+def test_noisy_stem_normalizes_nonempty_and_resolvable(cfg, monkeypatch):
+    """Стемы вида «@канал …»/эмодзи больше НЕ обнуляются (непустой фолбэк) и
+    резолвятся в свой файл — иначе пункт волны пропускался и очередь пустела."""
     import radio.wave_fetcher as wf
 
     t = [1_000_000.0]
@@ -711,9 +712,11 @@ def test_local_wave_skips_empty_norm_stems(cfg, monkeypatch):
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
     fe = f._fetcher("public")
 
+    assert titles_mod.normalize_title("@канал - трек") == "канал трек"   # не пусто
+    assert fe._resolve_title("@канал - трек", []) == ("library", "@канал - трек.ogg")
+
     assert fe._ensure_local_wave() is True
     wave_titles = state.wave(cfg)[1]
-    assert "@канал - трек" not in wave_titles
     assert all(titles_mod.normalize_title(x) for x in wave_titles)
 
 
@@ -1058,6 +1061,52 @@ def test_local_wave_next_tick_no_crawl(cfg, monkeypatch):
     assert len(q) == bcfg.list_target
     assert any(os.path.splitext(n)[1].lower() in (".mp3", ".flac") for n in q)
     assert state.wave(cfg)[2] == 3               # курсор прошёл 3 пункта
+
+
+def test_resolve_title_prefers_exact_real_server_name(cfg, monkeypatch):
+    """Манифест несёт РЕАЛЬНОЕ имя файла: пункт матчится точным именем раньше
+    нормализованных тиров (иначе «Song.ogg» мог приклеиться к «Song Live.ogg»,
+    у которого тот же нормализованный ключ «song»)."""
+    import radio.wave_fetcher as wf
+
+    t = [1_000_000.0]
+    monkeypatch.setattr(wf.time, "time", lambda: t[0])
+    server = FakeServer(files={}, manifest="")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    files = ["Song Live.ogg", "Song.ogg"]
+    # С расширением: норм-тир по расширению не совпал бы, точное имя — да.
+    assert fe._resolve_title("Song.ogg", files) == ("server", "Song.ogg")
+    # Без расширения: точное реальное имя выигрывает у норм-тира (он бы взял «Song Live»).
+    assert fe._resolve_title("Song", files) == ("server", "Song.ogg")
+    # Регистронезависимо.
+    assert fe._resolve_title("song.OGG", files) == ("server", "Song.ogg")
+
+
+def test_wave_item_real_name_resolves_no_fallback(cfg):
+    """Пункт волны с реальным (неочищенным) именем файла резолвится, попадает в
+    очередь — курсор не пропускает его, заглушка не включается."""
+    real = "Artist - Song (Official Video) 🎬.ogg"
+    server = FakeServer(files={real: b"x"}, manifest=real[:-4] + "\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f.tick()
+
+    assert state.get_queue(cfg) == [real]
+    assert state.wave(cfg)[2] == 1               # пункт пройден, не пропущен
+    client = _client(cfg, server)
+    data = client.get("/api/browser/queue").get_json()
+    assert data["fallback"] is None              # очередь непуста — заглушки нет
+
+
+def test_handler_wave_titles_uses_real_resolution(cfg):
+    """Резолвимость в takeover-обработчике — по РЕАЛЬНОЙ логике (точное all-format
+    ИЛИ ``library_match_one`` substring), а не строгим норма-множеством."""
+    (Path(cfg.paths.library) / "Dire Straits - Brothers In Arms.ogg").write_bytes(b"x")
+    pool = _pool_of(cfg, _bcfg())
+
+    out = webapp_mod._handler_wave_titles([{"file": "brothers"}], pool, [], True, 6)
+    assert out == ["brothers"]                   # substring-резолв (было бы [])
 
 
 def test_server_wave_matching_stays_ogg_only(cfg, monkeypatch):

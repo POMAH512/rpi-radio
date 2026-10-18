@@ -575,6 +575,11 @@ class _BrowserWaveFetcher(WaveFetcher):
             seed = os.path.splitext(queue[0])[0]
         else:
             seed = state.get_seed(self._cfg, self._sid)
+        # Сид отправляем как ЧИСТЫЙ поисковый запрос (буквы/цифры/пробелы, без
+        # эмодзи/символов/хвостов) — сервер ищет на YouTube именно по этому тексту.
+        # Пустой после чистки сид (один мусор) отправлять нельзя: ``put_request``
+        # бросает ValueError на пустой запрос.
+        seed_query = titles.search_query(seed) if seed else ""
 
         threshold = max(0, int(self._b.server_refill_at))
         remaining = len(state.remaining(self._cfg, self._sid))
@@ -607,9 +612,9 @@ class _BrowserWaveFetcher(WaveFetcher):
                             self._cfg, True, ttl=self._b.pending_seconds, sid=self._sid
                         )
                 return  # ещё небезопасно — ждём следующий такт
-            # Сид-путь: без сида заказывать нечего (проверяем ПОСЛЕ отложенного
-            # заказа — он приоритетнее сида).
-            if not seed:
+            # Сид-путь: без чистого сида заказывать нечего (проверяем ПОСЛЕ
+            # отложенного заказа — он приоритетнее сида).
+            if not seed_query:
                 return
             # Текущая волна ещё не исчерпана — не заменяем её зря. Но при
             # подтверждённом «голодании» (окно истекло, файлов нет) перевыставляем
@@ -621,14 +626,14 @@ class _BrowserWaveFetcher(WaveFetcher):
             # truncate) своим сидом — иначе восстановление невозможно.
             if srv.exists(self._b.request_name) and not stalled:
                 return
-            srv.put_request(seed)
+            srv.put_request(seed_query)
 
         self._last_request_at = now
         self._pending_until = now + float(self._b.pending_seconds)
         state.set_pending(self._cfg, True, ttl=self._b.pending_seconds, sid=self._sid)
         # Заказ перевыставлен — «голодание» отработано, таймер снимаем.
         self._starve_since = None
-        log.info("browser autoplay: отправлен запрос-сид %r (sid=%s)", seed, self._sid)
+        log.info("browser autoplay: отправлен запрос-сид %r (sid=%s)", seed_query, self._sid)
 
 
 class BrowserFetcher:

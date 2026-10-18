@@ -4,6 +4,9 @@ config.yaml
 *.env
 !.env.example
 
+# Локальный хендбук проекта (IP/хосты/секреты) — НИКОГДА не коммитится
+<notes-file>
+
 # Python / окружение разработки
 .venv/
 venv/

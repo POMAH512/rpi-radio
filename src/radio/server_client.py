@@ -15,7 +15,6 @@ from __future__ import annotations
 import logging
 import os
 import posixpath
-import time
 
 import paramiko
 
@@ -219,32 +218,6 @@ class MusicServer:
             return True
         except (IOError, OSError):
             return False
-
-    def wait_playlist(self, timeout: float | None = None) -> str | None:
-        """Дождаться появления ``playlist.txt`` и вернуть его содержимое.
-
-        ``None`` — если за ``timeout`` секунд файл так и не появился.
-        """
-        sftp = self._require_sftp()
-        remote = self._remote(self._cfg.playlist_name)
-        deadline = time.monotonic() + (self._cfg.request_timeout if timeout is None else timeout)
-        poll = max(0.2, float(self._cfg.poll_interval or 1))
-
-        while True:
-            try:
-                fh = sftp.open(remote, "rb")
-            except (IOError, OSError):
-                fh = None
-            if fh is not None:
-                try:
-                    data = fh.read()
-                finally:
-                    fh.close()
-                return data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
-
-            if time.monotonic() >= deadline:
-                return None
-            time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
 
     def list_files(self) -> list[str]:
         """Имена файлов в обменной папке (без путей)."""

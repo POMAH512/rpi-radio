@@ -20,6 +20,8 @@ from __future__ import annotations
 import os
 import re
 
+from .library_util import AUDIO_EXTS
+
 #: Длительности в круглых/квадратных скобках, напр. ``Song (3:45)``.
 _RE_DURATION_ROUND = re.compile(r"\(\d+:\d+\)")
 _RE_DURATION_SQUARE = re.compile(r"\[\d+:\d+\]")
@@ -29,9 +31,6 @@ _RE_SPACES = re.compile(r"\s+")
 
 #: Расширения, которые участвуют в сопоставлении.
 _OGG_EXT = ".ogg"
-
-#: Аудио-расширения, которые срезаем при показе названия.
-_AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
 
 #: «Шумовые» основы слов из YouTube-заголовков — сравниваем по началу слова,
 #: чтобы ловить словоформы («клип», «клипа», «премьера», «качестве»).
@@ -160,7 +159,7 @@ def clean_display(name: str) -> str:
     if not text:
         return ""
     stem, ext = os.path.splitext(text)
-    if ext.lower() in _AUDIO_EXTS:
+    if ext.lower() in AUDIO_EXTS:
         text = stem
 
     # Скобки: убираем содержимое и сами скобки. Исключение — ровно ``(Remix)``.

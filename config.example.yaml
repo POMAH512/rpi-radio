@@ -1,8 +1,6 @@
 # Example config for the browser-only radio (8082).
 # 8081 / BT / MPD / schedule / weather / TTS / announcements / autoplay / webapp
 # sections were removed and their code moved out to a separate Raspberry Pi 3 project.
-# music_pipeline/scripts/radio_cfg_patch.py still anchors on the
-# `browser.session_ttl_seconds` line (value 604800) — do not remove that line.
 #
 # Пример конфигурации радио. Скопировать в config.yaml и заполнить секреты.
 # Секреты можно задавать через env (перекрывают YAML):
@@ -23,12 +21,6 @@ music_server:
   known_name: known.txt        # список треков библиотеки (сервер пропускает их при заказе)
   push_known: true             # выкладывать known.txt на сервер (дедуп, меньше yt-dlp)
   poll_interval: 30          # сек между проверками папки сервера
-  request_timeout: 180       # сек ожидания playlist.txt после request.txt
-
-library:
-  cap: 500
-  keep_favorites: true       # избранное (MPD sticker) не удаляем при переполнении
-  order_match_limit: 5       # максимум библиотечных совпадений сразу в очередь при заказе
 
 # Браузерный канал (отдельный юнит radio-browser.service, порт 8082).
 # Звук выводит браузер клиента; у канала СВОЯ очередь, свой курсор волны и свой

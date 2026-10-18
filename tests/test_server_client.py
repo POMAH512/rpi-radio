@@ -196,19 +196,6 @@ def test_exists(tmp_path, fake_ssh):
         assert srv.exists("missing.ogg") is False
 
 
-def test_wait_playlist_returns_content(tmp_path, fake_ssh):
-    cfg = _cfg(tmp_path)
-    fake_ssh.sftp.files["playlist.txt"] = "a.ogg\nb.jpg\n".encode("utf-8")
-    with MusicServer(cfg) as srv:
-        assert srv.wait_playlist(timeout=0) == "a.ogg\nb.jpg\n"
-
-
-def test_wait_playlist_timeout_returns_none(tmp_path, fake_ssh):
-    cfg = _cfg(tmp_path)
-    with MusicServer(cfg) as srv:
-        assert srv.wait_playlist(timeout=0) is None
-
-
 def test_list_files(tmp_path, fake_ssh):
     cfg = _cfg(tmp_path)
     fake_ssh.sftp.files.update({"x.ogg": b"1", "y.jpg": b"2"})

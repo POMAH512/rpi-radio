@@ -30,14 +30,13 @@ import time
 
 from .. import wave_store
 from ..config import Config
+from ..library_util import AUDIO_EXTS, is_audio
 
 log = logging.getLogger(__name__)
 
 _NAME = "browser_state.json"
 _SESSIONS_DIR = "browser_sessions"
 _LOCK = threading.Lock()
-
-AUDIO_EXTS = (".ogg", ".mp3", ".flac", ".m4a", ".aac", ".opus", ".wav")
 
 
 def safe_sid(sid) -> str:
@@ -79,10 +78,6 @@ def _save(cfg: Config, data: dict, sid: str = "public") -> None:
         os.replace(tmp, path)
     except OSError:
         log.debug("browser state: не удалось сохранить", exc_info=True)
-
-
-def is_audio(name: str) -> bool:
-    return bool(name) and name.lower().endswith(AUDIO_EXTS)
 
 
 # --- сессии ---------------------------------------------------------------

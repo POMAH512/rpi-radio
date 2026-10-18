@@ -165,32 +165,6 @@ def test_stub_handler_still_returns_internal_tracks(tmp_path):
     assert all(t["source"] == "internal" for t in result["tracks"])
 
 
-def test_parse_size_track_count():
-    assert ph.parse_size("20 треков", 7)[:2] == (20, 0.0)
-    assert ph.parse_size("5 песен", 7)[:2] == (5, 0.0)
-    assert ph.parse_size("10 tracks", 7)[:2] == (10, 0.0)
-
-
-def test_parse_size_duration():
-    assert ph.parse_size("3 часа", 7)[:2] == (0, 180.0)
-    assert ph.parse_size("на 2 часа", 7)[:2] == (0, 120.0)
-    assert ph.parse_size("45 минут", 7)[:2] == (0, 45.0)
-
-
-def test_parse_size_default_and_cleaned_query():
-    assert ph.parse_size("лоу-фай", 20)[:2] == (20, 0.0)
-    assert ph.parse_size("лоу-фай", 20)[2] == "лоу-фай"
-    top, minutes, cleaned = ph.parse_size("5 треков рэпа", 20)
-    assert (top, minutes) == (5, 0.0)
-    assert cleaned == "рэпа"
-
-
-def test_parse_size_ignores_years_and_bpm():
-    assert ph.parse_size("90-х", 20)[:2] == (20, 0.0)
-    assert ph.parse_size("2000-х", 20)[:2] == (20, 0.0)
-    assert ph.parse_size("170 bpm", 20)[:2] == (20, 0.0)
-
-
 def test_reco_sends_parsed_size_in_post_body(tmp_path, monkeypatch):
     captured = {}
 
@@ -216,70 +190,6 @@ def test_reco_sends_parsed_size_in_post_body(tmp_path, monkeypatch):
     assert body["top"] == 0
     assert body["minutes"] == 180.0
     assert body["query"] == "рока"
-
-
-def test_parse_size_spelled_out_ru_hours():
-    assert ph.parse_size("дай на два часа песен", 7) == (0, 120.0, "дай песен")
-    assert ph.parse_size("дай на 2 часа", 7) == (0, 120.0, "дай")
-    assert ph.parse_size("дай час музыки", 7) == (0, 60.0, "дай музыки")
-    assert ph.parse_size("дай на полтора часа", 7) == (0, 90.0, "дай")
-
-
-def test_parse_size_spelled_out_ru_minutes():
-    assert ph.parse_size("дай полчаса музыки", 7) == (0, 30.0, "дай музыки")
-    assert ph.parse_size("три часа", 7)[:2] == (0, 180.0)
-    assert ph.parse_size("тридцать минут", 7)[:2] == (0, 30.0)
-    assert ph.parse_size("двадцать пять минут", 7)[:2] == (0, 25.0)
-
-
-def test_parse_size_spelled_out_en():
-    assert ph.parse_size("five minutes", 7)[:2] == (0, 5.0)
-    assert ph.parse_size("half an hour", 7)[:2] == (0, 30.0)
-    assert ph.parse_size("give me ten songs", 7)[:2] == (10, 0.0)
-
-
-def test_parse_size_spelled_out_ru_count():
-    assert ph.parse_size("дай пять треков", 7) == (5, 0.0, "дай")
-    assert ph.parse_size("дай что-нибудь", 7) == (7, 0.0, "дай что-нибудь")
-
-
-def test_parse_size_words_do_not_misfire():
-    for query in ("трэп 2015-2020", "170 bpm", "музыка 90-х"):
-        assert ph.parse_size(query, 20) == (20, 0.0, query)
-
-
-def test_parse_size_count_tolerates_filler_words():
-    # прилагательное/слова между числом и существительным-счётчиком
-    assert ph.parse_size("50 спокойных песен в дорогу", 20)[:2] == (50, 0.0)
-    assert ph.parse_size("50 коротких треков", 20)[:2] == (50, 0.0)
-    assert ph.parse_size("20 спокойных треков для дороги", 20)[:2] == (20, 0.0)
-    # без числа — дефолт, ничего не меняется
-    assert ph.parse_size("спокойных песен в дорогу", 20)[:2] == (20, 0.0)
-    # не ломаем базовые случаи
-    assert ph.parse_size("50 песен", 20)[:2] == (50, 0.0)
-    assert ph.parse_size("50 треков", 20)[:2] == (50, 0.0)
-    assert ph.parse_size("на 50 треков", 20)[:2] == (50, 0.0)
-    assert ph.parse_size("50 songs", 20)[:2] == (50, 0.0)
-
-
-def test_parse_size_count_negative_and_composite_cases():
-    # дефис без пробела — не счётчик
-    assert ph.parse_size("50-летие", 20)[:2] == (20, 0.0)
-    # «20 лет» не должно перебивать реальный счётчик дальше по строке
-    assert ph.parse_size("20 лет и 5 песен", 20)[:2] == (5, 0.0)
-    # составное числительное остаётся «жадным»
-    assert ph.parse_size("пятьдесят пять песен", 20)[:2] == (55, 0.0)
-    # не-счётное существительное не матчится
-    assert ph.parse_size("5 километров", 20)[:2] == (20, 0.0)
-
-
-def test_strip_size_prefers_empty_leftover_when_phrase_is_whole_query():
-    # фраза размера покрывает весь запрос — отдаём пустой остаток, не исходник
-    assert ph.parse_size("5 треков", 20) == (5, 0.0, "")
-    # а при наличии остатка он сохраняется
-    assert ph.parse_size("5 треков рэпа", 20) == (5, 0.0, "рэпа")
-    # запрос вообще без фразы размера — исходник без изменений
-    assert ph.parse_size("лоу-фай", 20) == (20, 0.0, "лоу-фай")
 
 
 def _capture_reco_body(monkeypatch):

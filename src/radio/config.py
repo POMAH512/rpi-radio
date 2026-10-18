@@ -34,16 +34,12 @@ class MusicServerConfig:
     known_name: str = "known.txt"      # список имеющихся треков (дедуп на сервере)
     push_known: bool = True            # выкладывать known.txt на сервер
     poll_interval: int = 30
-    request_timeout: int = 180
     password: str = ""  # только для первичной установки ключа; обычно пусто
 
 
 @dataclass
 class LibraryConfig:
-    cap: int = 500
-    keep_favorites: bool = True
-    #: Сколько библиотечных совпадений максимум сразу ставить в очередь при заказе.
-    order_match_limit: int = 5
+    pass
 
 
 @dataclass

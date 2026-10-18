@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpi-radio"
+# Version fallback: repo git tags (v0.2-working, v0.3-working, v0.x-pre-8081-deprecation,
+# v0.x-pre-llm-parser, v0.x-step-1.0, v1.0-browser-only) are not PEP 440 compliant,
+# so we use the documented fallback.
+version = "0.1.0"
+description = "Self-hosted home internet radio: browser-based player served from a Raspberry Pi 5."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+# Keep in sync with requirements.txt (runtime source of truth on the Pi).
+dependencies = [
+    "PyYAML>=6.0",
+    "paramiko>=3.4",
+    "Flask>=3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-mock>=3.12",
+    "ruff>=0.6",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# Sane, modern rule set. The `ignore` list below accepts the *existing* code style
+# without reformatting src/ or tests/ (no source edits are in scope for this change).
+select = ["E", "F", "I", "B", "UP"]
+ignore = [
+    "E501",   # long lines already present in comments/strings; line-length stays at 100
+    "I001",   # import grouping/order is deliberate in existing modules
+    "UP012",  # explicit .encode("utf-8") kept
+    "UP015",  # explicit "r" open mode kept
+    "UP022",  # subprocess stdout/stderr=PIPE form kept
+    "UP024",  # IOError alias kept in exception tuples
+    "UP035",  # collections.abc migration deferred
+    "UP037",  # quoted forward-ref annotations are intentional here
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Pre-existing unused re-export kept as-is; src/ is out of scope for this change.
+"src/radio/browser/state.py" = ["F401"]
+
+[tool.pytest.ini_options]
+pythonpath = "src"
+testpaths = ["tests"]
+addopts = "-q"

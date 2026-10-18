@@ -11,7 +11,7 @@ Bluetooth и MPD — плеером служит браузер клиента. 
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
 Работает на Raspberry Pi (user `pi`). Подробности по устройству и граблям — в
-[`<notes-file>`](<notes-file>), карта доков — в [`docs/INDEX.md`](docs/INDEX.md).
+[`docs/`](docs/), карта доков — в [`docs/INDEX.md`](docs/INDEX.md).
 
 ## Как это устроено
 
@@ -61,8 +61,8 @@ cd /home/pi/radio
 Дев-окружение и тесты (Windows):
 
 ```powershell
-cd D:\AI\rpi_audio\radio
-.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 235 passed
+cd D:\python\Ai\rpi-radio
+.venv\Scripts\python.exe -m pytest tests -q      # ожидаемо: 332 passed
 ```
 
 Деплой кода: залить `src/` через `..\tools\rpi_put_dir.py`, затем
@@ -91,7 +91,6 @@ tests/       pytest (unit)
 
 ## Документация
 
-- [`<notes-file>`](<notes-file>) — хэндбук агента (правила, доступ, инварианты, деплой).
 - [`docs/INDEX.md`](docs/INDEX.md) — карта всех доков.
 - [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md) ·
   [`docs/operations/OPERATIONS.md`](docs/operations/OPERATIONS.md) ·

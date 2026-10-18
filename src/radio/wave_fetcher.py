@@ -35,15 +35,6 @@ def is_error_manifest(text: str) -> bool:
     return "НЕ НАЙДЕНО" in head or "🚫" in head
 
 
-def _strip_audio_ext(name: str) -> str:
-    """Снять аудио-расширение (регистронезависимо), если оно есть в конце имени."""
-    low = name.lower()
-    for ext in library_util.AUDIO_EXTS:
-        if low.endswith(ext):
-            return name[: -len(ext)]
-    return name
-
-
 class WaveFetcher:
     """Базовый фетчер: держит очередь в размере ``_list_target()`` по манифесту волны."""
 
@@ -376,7 +367,7 @@ class WaveFetcher:
         → серверный файл по вхождению.
         """
         # 0) Точный матч по РЕАЛЬНОМУ имени файла (без чистки/нормализации).
-        stem = _strip_audio_ext((title or "").strip())
+        stem = library_util.basename_no_ext((title or "").strip())
         if stem:
             low = stem.lower()
             for name in server_files:

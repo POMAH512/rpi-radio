@@ -1,4 +1,5 @@
-# Dev-only test dependencies
+# Dev-only test/lint dependencies
 -r requirements.txt
 pytest>=8.0
 pytest-mock>=3.12
+ruff>=0.6

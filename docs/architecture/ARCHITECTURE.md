@@ -34,7 +34,10 @@ src/radio/
     playlists.py       персональные JSON-плейлисты Библиотеки (public + <sid>)
     metadata.py        artist/title (имя " - " → теги/БД; ffprobe с мягкой деградацией)
     fetcher.py         BrowserFetcher (менеджер сессий) → _BrowserWaveFetcher
-    webapp.py          Flask 8082: /api/browser/*
+    fetcher_policies.py  политики фетчера: AutoplayPolicy + LocalWavePolicy/fallback
+    context.py         WebContext: разделяемые помощники Flask-приложения (song_view, sid, ...)
+    webapp.py          Flask 8082: create_app + токен-гейт + регистрация блюпринтов
+    routes/            блюпринты: files.py, library.py, queue.py, order.py (URL-правила)
     app.py             точка входа юнита radio-browser.service
   static/…             browser.js, library_player.js, app.css, cover.jpg
   templates/…          browser.html
@@ -154,7 +157,7 @@ System (root): `radio-music-copy.timer` — ночное копирование 
   `order_takeover_seconds` задаёт, через сколько висящего `request.txt` серверный заказ
   перезаписывается пользовательским.
 - **«Мой плейлист» при занятости = тот же движок, что у вкладки «Библиотека».** Local takeover
-  (`webapp._order_takeover`) вызывает `playlist_handler.handle()` с **теми же kwargs**, что
+  (`routes.order._order_takeover`) вызывает `playlist_handler.handle()` с **теми же kwargs**, что
   `POST /api/browser/playlist/order`, и проецирует результат в ≤`local_wave_size` реально
   разрешаемых стемов (`_handler_wave_titles`). Неблокирующий `_HANDLER_WAVE_LOCK` не даёт
   наложить второй тяжёлый вызов движка (до 180 c); при недоступности движка — tier-2 фолбэк
@@ -192,7 +195,7 @@ System (root): `radio-music-copy.timer` — ночное копирование 
 
 ## HTTP API (сводка)
 
-**8082** `browser/webapp.py`:
+**8082** `browser/webapp.py` (+ блюпринты `browser/routes/*`):
 - `GET /` (UI), `GET /api/browser/radio` (каталог: `url` + `fallback`),
   `GET /api/browser/queue` (`{items, pending, fallback, download}`),
   `GET /api/browser/library` (+ `POST /api/browser/library/delete`),
@@ -211,10 +214,12 @@ System (root): `radio-music-copy.timer` — ночное копирование 
 
 ## Где что менять
 
-- логика волны/добора — `wave_fetcher.py` (+ хуки в `browser/fetcher.py`);
+- логика волны/добора — `wave_fetcher.py` (+ хуки/политики `browser/fetcher.py`,
+  `browser/fetcher_policies.py`);
 - состояние волны — `wave_store.py`; очередь — `browser/state.py`;
 - названия/показ — `titles.py`; метаданные (artist/title) — `browser/metadata.py`;
 - плейлисты Библиотеки — `browser/playlists.py` + `playlist_handler.py`;
+- HTTP-роуты — `browser/routes/*` (общие помощники — `browser/context.py`);
 - UI — `browser/webapp.py` + `templates/browser.html` + `static/browser.js` +
   `static/library_player.js`; стили общие `static/app.css`.
 

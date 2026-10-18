@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from radio.browser import state
 from radio.browser import webapp as webapp_mod
+from radio.browser.routes import library as library_routes
 from radio.browser.config import BrowserConfig
 from radio.browser import fetcher as fetcher_mod
 from radio.browser.fetcher import BrowserFetcher
@@ -3065,14 +3066,14 @@ def test_export_zip_spools_into_export_temp_dir_and_cleans_up(cfg, tmp_path, mon
     # Ловим настоящий Response: тестовый клиент оборачивает его и теряет
     # call_on_close, поэтому проверяем очистку на нём напрямую.
     captured = {}
-    real_send = webapp_mod.send_file
+    real_send = library_routes.send_file
 
     def _capture(*args, **kwargs):
         response = real_send(*args, **kwargs)
         captured["response"] = response
         return response
 
-    monkeypatch.setattr(webapp_mod, "send_file", _capture)
+    monkeypatch.setattr(library_routes, "send_file", _capture)
 
     payload = _zip_payload("Подборка", [
         {"file": "a.ogg", "artist": "A", "title": "B", "ext": ".ogg"},

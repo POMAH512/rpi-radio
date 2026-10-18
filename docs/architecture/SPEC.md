@@ -362,7 +362,10 @@ def resolve_file(path: str) -> tuple[str, str]
 Наполнение браузерной очереди из своего канала сервера. `BrowserFetcher` — менеджер:
 держит по одному `_BrowserWaveFetcher` (подкласс `WaveFetcher`) на сессию; очередь/курсор — в
 `browser.state`, канал — `<channels_root>/<sid>` (или `browser.remote_dir`). Файлы качаются в
-**общую** `library/`.
+**общую** `library/`. Политики фетчера вынесены в `browser/fetcher_policies.py` и смешиваются в
+`_BrowserWaveFetcher` (`LocalWavePolicy, AutoplayPolicy, WaveFetcher`); состояние остаётся в
+экземпляре. Оттуда же реэкспортируются `merged_audio_names`/`select_local_wave_titles`
+(контракт тестов/роутов).
 
 ```python
 class BrowserFetcher:
@@ -370,6 +373,15 @@ class BrowserFetcher:
     def tick(self) -> None          # обойти активные сессии (или public в однопользователе)
     def run_forever(self) -> None
     def stop(self) -> None
+```
+
+`browser/fetcher_policies.py`:
+
+```python
+def merged_audio_names(library: str, archive: str) -> list[str]
+def select_local_wave_titles(pool, query, queue, size, any_format, seed_stem="") -> list[str]
+class AutoplayPolicy:      # _maybe_request / _request_stale (самопродление)
+class LocalWavePolicy:     # _fallback_fill / _ensure_local_wave / _fill_from_library (диск-волна)
 ```
 
 - **Самопродление**: когда на сервере не осталось незабранных `.ogg` и пройден текущий манифест
@@ -386,7 +398,26 @@ class BrowserFetcher:
 ## browser/webapp.py
 
 Flask-приложение 8082 (`create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask`).
+Собирает приложение, ставит глобальный токен-гейт мутирующих роутов (`X-Admin-Token`,
+`@app.before_request`) и регистрирует блюпринты; URL-правила и поведение не меняются.
 Плейлисты и stateful-запросы читают `X-Client-Id` (пусто → `public`).
+
+### browser/context.py
+
+Разделяемое состояние/помощники приложения: класс `WebContext` (`song_view`, `resolve_track`,
+`root_for`, `library_files`/`library_path`, `playlist_item`/`load_playlist`, `server`, `sid`/
+`sid_ro`, `fallback_view`, `asset_ver`, `origin_ok`, `json_body`) + модульные `_radio_payload`,
+`_handler_wave_titles`, `_HANDLER_WAVE_LOCK`, `_RADIO_DIR`. Экземпляр создаётся в `create_app`
+и передаётся в фабрики блюпринтов. `_handler_wave_titles`/`_HANDLER_WAVE_LOCK` реэкспортируются
+из `webapp` (контракт тестов).
+
+### browser/routes/*
+
+Роуты — фабрики блюпринтов (`create_*_bp(ctx)`):
+- `routes/files.py` — `GET /`, `/api/browser/radio`, `/stream|cover|track|trackcover`;
+- `routes/library.py` — `/api/browser/library`, `/library/delete`, `/export-zip`;
+- `routes/queue.py` — `/api/browser/queue`, `/play|advance|remove`;
+- `routes/order.py` — `/api/browser/order`, `/playlist`, `/playlist/remove`, `/playlist/order`.
 
 Маршруты:
 - `GET /`, `GET /api/browser/radio`, `GET /api/browser/queue`, `GET /api/browser/library`;

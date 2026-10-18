@@ -85,8 +85,8 @@ journalctl --user -u radio-browser.service -f   # логи 8082
 
 ### Samba‑шара «Music» + ночное копирование
 Установка/обновление (нужен root, ~под `admin`):
-`sudo bash /home/pi/radio/deploy/bin/install-music-share.sh` (идемпотентно). Детали — в
-[<notes-file>](../../<notes-file>) §«Шара Music».
+`sudo bash /home/pi/radio/deploy/bin/install-music-share.sh` (идемпотентно). Конфиг шары —
+`deploy/samba/music-share.conf`; таймер и юнит копирования — `deploy/systemd/radio-music-copy.{service,timer}`.
 
 ## Внешний доступ и админ (кратко)
 
@@ -95,6 +95,23 @@ journalctl --user -u radio-browser.service -f   # логи 8082
 - На Pi заведён локальный админ `admin` (sudo+docker); `pi` демоушен (без `sudo`/`docker`), но
   остаётся пользователем радио‑стека (user‑units). Привилегированные операции
   (apt, install‑music‑share, music‑copy) — под `admin`.
+
+## Секреты и доступы (НЕ в git)
+
+Реальные значения — только на Pi/VPS и в локальных заметках; в репозиторий не попадают.
+Инвентаризация и порядок ротации — в локальной папке `..\_secrets\INVENTORY.md` (вне git).
+
+| Что | Где должно лежать | Как получить/сменить | Потребитель |
+|---|---|---|---|
+| Данные сервера музыки (`music_server.host/user/key`, опц. `password`) | `/home/pi/radio/config.yaml` | серверные данные; пароль — env `RADIO_SERVER_PASSWORD` | `radio.server_client` (SFTP) |
+| SSH-ключ к серверу музыки | `/home/pi/.ssh/id_ed25519_music` | `ssh-keygen -t ed25519`; публичную часть добавить в `authorized_keys` сервера (метка `pi-music-fetch`) | `server_client` |
+| Ключ туннеля наружу | `/home/pi/.ssh/radiotun` | выдаёт владелец релея | `radio-tunnel.service` |
+| Basic-auth релея (внешний 8082) | конфиг релея (вне репо) | задаёт владелец релея | релей (Caddy) |
+| `RPI_IP` / `RPI_USER` / `RPI_PASS` | env / локальные заметки | данные вашего Pi (дефолт хелперов — `192.168.1.180`) | `tools/rpi_*.py` |
+| `RECO_API_TOKEN` (опц.) | env на Pi | задаёт движок reco-api | `playlist_handler._reco` |
+
+- Локальный хендбук `<notes-file>` (IP/хосты/секреты) **никогда не коммитится** и держится в `.gitignore`.
+- Перед коммитом/пушем: `D:\AI\.opencode\scripts\secret_scan.ps1` (вне репо) → 0 находок.
 
 ## Диагностика (частые проверки)
 

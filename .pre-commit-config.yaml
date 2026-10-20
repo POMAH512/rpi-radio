@@ -1,0 +1,11 @@
+# Local secret scan before committing. Requires gitleaks in PATH:
+#   winget install gitleaks   (or a binary from https://github.com/gitleaks/gitleaks/releases)
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (full history)
+        entry: gitleaks git --no-banner --redact .
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]

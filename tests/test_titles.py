@@ -101,6 +101,76 @@ def test_noise_only_title_remains_resolvable():
     ) == "(Official Video).ogg"
 
 
+# --- normalize_title: паритет с сервером youtubot и aiy-radio -------------
+# Ключ ``normalize_title`` общий с сервером (``youtubot/library.py``) и клиентом
+# RPi3 (``aiy-radio/yt_fetcher.py``). Любое расхождение = «сервер не узнаёт трек
+# и качает его повторно». Кейсы — те же «золотые пары», что в обоих проектах
+# (замер 24.10.2026: 21 трек из 341 сервер не узнавал).
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        # Шумные скобки удаляются целиком.
+        ("Kino - Gruppa Krovi (Official Video)", "kino gruppa krovi"),
+        ("Песня [Live 2019]", "песня"),
+        # Значимая скобка СОХРАНЯЕТСЯ — иначе дедуп разъезжается с сервером.
+        ("Песня (Remix)", "песня remix"),
+        (
+            "Tiësto - In My Memory (DJ Vegas Remix) ｜ Mohib Beats",
+            "tiësto in my memory dj vegas remix mohib beats",
+        ),
+        (
+            "SEVILLE (ARTIK & ASTI) - БРИЛЛИАНТ (Official Visualizer 2026)",
+            "seville artik asti бриллиант visualizer",
+        ),
+        (
+            "Armin Van Buuren - Fine Without You (Amelie Tens Remix) - "
+            "Armin Van Buuren Meets Amelie Tens",
+            "armin van buuren fine without you amelie tens remix "
+            "armin van buuren meets amelie tens",
+        ),
+        # Скобка в середине: обе части названия остаются.
+        ("A (B) C", "a b c"),
+        # Подчёркивание — разделитель слов (сервер делает так же).
+        ("Clean_Name", "clean name"),
+        # Хвост после •/@ обрезается.
+        ("Artik & Asti - Грустный дэнс • Official", "artik asti грустный дэнс"),
+        # Числа и длительности в скобках — шум.
+        ("Song (3:45)", "song"),
+        # Год вне скобок — шум.
+        ("HammAli & Navai - Ноты (2018)", "hammali navai ноты"),
+        # Непустой результат даже из чистого шума: пустой ключ ломает дедуп.
+        ("Official Video", "official video"),
+        ("", ""),
+    ],
+)
+def test_normalize_title_matches_server_canon(title, expected):
+    """Канон совпадает с сервером и aiy-radio посимвольно."""
+    assert normalize_title(title) == expected
+
+
+def test_normalize_title_never_empty_for_non_empty_input():
+    """Вход с буквами/цифрами не должен давать пустой ключ."""
+    for title in ("HD", "4K", "Official Video (Premiere 2025)"):
+        assert normalize_title(title) != ""
+
+
+def test_normalize_title_emoji_only_is_empty_like_server():
+    """Только эмодзи → пустой ключ (так же на сервере); клиент такие не пишет."""
+    assert normalize_title("🔥") == ""
+
+
+def test_normalize_title_date_group_follows_canon():
+    """Дата в скобках: канон НЕ знает месяцев и сохраняет значимые токены.
+
+    Раньше здесь была «умная» дата-логика (месяцы), которой нет на сервере:
+    ключи расходились, и сервер не узнавал трек.
+    """
+    assert normalize_title("Песня (24 мая 1992 года)") == "песня 24 мая"
+    assert normalize_title("Песня (3:45)") == "песня"
+
+
 # --- search_query: чистый поисковый запрос (сид) --------------------------
 
 def test_search_query_keeps_letters_digits_and_case():

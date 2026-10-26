@@ -1,15 +1,17 @@
 """Сопоставление названий треков с текстом заказа.
 
-Нормализация :func:`normalize_title` намеренно совпадает с патчем внешнего
-``youtubot`` (дедуп заказов): важно, чтобы «наши» и «серверные» сравнения давали
-одинаковый ключ. Формула: ``lower()`` → КОНСЕРВАТИВНО снять скобки (группа
-выбрасывается лишь если она ЦЕЛИКОМ шум/дата/длительность, иначе текст внутри
-сохраняется без скобок) → обрезать хвост после ``•``/``@`` → оставить только
-буквы, цифры и пробелы → выбросить токены-шум → схлопнуть пробелы → непустой
-фолбэк.
+Нормализация :func:`normalize_title` — **канон сервера** ``youtubot``
+(``src/youtubot/library.py``) и клиента RPi3 (``aiy-radio/src/radio/yt_fetcher.py``):
+все три реализации обязаны давать одинаковый ключ посимвольно, иначе разъезжается
+дедуп ``known.txt``/``is_known`` (сервер качает уже имеющееся или не узнаёт трек).
+Формула: ``lower()`` → скобки ``(…)``/``[…]``/``{…}`` снимаются, а группа
+выбрасывается ЦЕЛИКОМ только если все её токены шумные (шумовые слова/годы/числа/
+длительности), иначе внутренний текст сохраняется без скобок → обрезать хвост
+после ``•``/``@`` → оставить только буквы, цифры и пробелы → выбросить
+токены-шум → схлопнуть пробелы → непустой фолбэк.
 
-⚠️ Нормализация должна меняться СИНХРОННО на Pi (этот файл) и на сервере
-``youtubot``; иначе ломается дедуп ``known.txt``/``is_known``.
+⚠️ Менять нормализацию — только СИНХРОННО в трёх местах (этот файл, aiy-radio,
+youtubot) и с тестом-паритетом: иначе дедуп молча расходится.
 
 :func:`search_query` — отдельная функция для чистого поискового запроса (сид
 автопродления): те же шаги, но регистр СОХРАНЯЕТСЯ и токены-шум НЕ срезаются.
@@ -28,6 +30,11 @@ _RE_DURATION_SQUARE = re.compile(r"\[\d+:\d+\]")
 #: Вся пунктуация/символы (кроме букв, цифр и пробелов) → пробел.
 _RE_NON_WORD = re.compile(r"[^\w\s]+", re.UNICODE)
 _RE_SPACES = re.compile(r"\s+")
+#: Скобочная группа: как в каноне сервера (внутри допускаются другие открывающие).
+_RE_BRACKET_CANON = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
+#: Год и просто число; ``\d+:\d+`` — длительность. В каноне это шум ВНУТРИ скобок.
+_RE_NUMBER = re.compile(r"\d+")
+_RE_DURATION = re.compile(r"\d+:\d+")
 
 #: Расширения, которые участвуют в сопоставлении.
 _OGG_EXT = ".ogg"
@@ -206,39 +213,74 @@ def _strip_noise_tokens(text: str) -> str:
     for tok in text.split():
         if _RE_YEAR.fullmatch(tok):
             continue
-        if tok in _NOISE_EXACT or tok in _YEAR_WORDS:
-            continue
-        if any(tok.startswith(stem) for stem in _NOISE_STEMS):
+        if _matches_noise_word(tok):
             continue
         out.append(tok)
     return " ".join(out)
 
 
-def normalize_title(title: str) -> str:
-    """Нормализовать название для сравнения/дедупа (совпадает с патчем сервера).
+# --- канон нормализации (посимвольно как youtubot и aiy-radio) ------------
 
-    Порядок: ``lower()`` → КОНСЕРВАТИВНО снять скобки (группа выбрасывается лишь
-    если она целиком шум/дата/длительность, иначе текст внутри сохраняется) →
-    обрезать хвост после ``•``/``@`` → оставить только буквы, цифры и пробелы →
-    выбросить токены-шум (клип/premiere/official/live/годы/…) → схлопнуть пробелы.
+
+def _matches_noise_word(token: str) -> bool:
+    """Токен — шумовое слово из списков канона (точное/основа/слово-год)."""
+    return (
+        token in _NOISE_EXACT
+        or token in _YEAR_WORDS
+        or any(token.startswith(stem) for stem in _NOISE_STEMS)
+    )
+
+
+def _is_canon_noise_token(token: str) -> bool:
+    """Шумен ли токен ВНУТРИ скобки по канону: слово-шум / год / число / длительность."""
+    return (
+        _RE_YEAR.fullmatch(token) is not None
+        or _RE_NUMBER.fullmatch(token) is not None
+        or _RE_DURATION.fullmatch(token) is not None
+        or _matches_noise_word(token)
+    )
+
+
+def _is_canon_noise_only_group(content: str) -> bool:
+    """True, только если КАЖДЫЙ токен группы шумный (тогда группа дропается)."""
+    return all(_is_canon_noise_token(tok) for tok in content.split())
+
+
+def normalize_title(title: str) -> str:
+    """Нормализовать название для сравнения/дедупа — КАНОН сервера youtubot.
+
+    Должна совпадать с ``youtubot/src/youtubot/library.py:normalize_title`` и
+    ``aiy-radio/src/radio/yt_fetcher.py:normalize_title`` **посимвольно**: по
+    этому ключу сервер понимает ``known.txt`` (что у нас уже есть) и матчит
+    пункты манифеста. Расхождение хотя бы в одном правиле разъезжает дедуп.
+
+    Порядок: ``lower()`` → скобки ``(…)``/``[…]``/``{…}`` снимаются, а группа
+    выбрасывается ЦЕЛИКОМ только если все её токены шумные (шумовые слова/годы/
+    числа/длительности), иначе внутренний текст сохраняется → обрезка хвоста
+    после ``•``/``@`` → только буквы+цифры+пробелы → выкидывание шумовых токенов.
 
     Гарантия: для НЕПУСТОГО входа результат НЕ пустой (иначе ``"" in n`` на
-    сервере счёл бы «известным» всё, а пункт волны не сматчился бы с файлом);
-    если после чистки пусто — фолбэк ``_letters_digits_spaces(original.lower())``.
-    Пустой/пробельный вход даёт ``""``.
+    сервере счёл бы «известным» всё); если после чистки пусто — фолбэк
+    ``_letters_digits_spaces(original)``. Пустой/пробельный вход даёт ``""``
+    (как на сервере).
     """
-    raw = title or ""
-    text = raw.lower()
-    text = _strip_noise_brackets(text)
+    original = (title or "").lower()
+    if not original:
+        return ""
+
+    def _replace_bracket(match: re.Match) -> str:
+        inner = match.group(0)[1:-1]
+        return " " if _is_canon_noise_only_group(inner) else inner
+
+    text = _RE_BRACKET_CANON.sub(_replace_bracket, original)
     for sep in _TAIL_SEPS:
         if sep in text:
             text = text.split(sep, 1)[0]
     text = _letters_digits_spaces(text)
-    text = _strip_noise_tokens(text)
-    text = _RE_SPACES.sub(" ", text).strip()
-    if not text:
-        text = _letters_digits_spaces(raw.lower())
-    return text
+    result = _RE_SPACES.sub(" ", _strip_noise_tokens(text)).strip()
+    if result:
+        return result
+    return _letters_digits_spaces(original).strip()
 
 
 def search_query(title: str) -> str:

@@ -50,6 +50,10 @@ class WaveFetcher:
         self._stop = False
         #: хэш последнего выложенного ``known.txt`` (для дедупа записи)
         self._known_sig: str | None = None
+        #: подпись последнего ПУСТОГО манифеста: о пустой волне предупреждаем
+        #: один раз на содержимое (хранилище пустой манифест игнорирует, поэтому
+        #: «новая волна» по нему не видна).
+        self._last_empty_sig: str | None = None
 
     # --- хуки подклассов (что различается между каналами) -----------------
     def _server(self):
@@ -108,8 +112,57 @@ class WaveFetcher:
     def _after_download(self, name: str) -> None:
         """Хук после скачивания файла (напр. ``mpd.update``). По умолчанию — нет."""
 
-    def _after_tick(self) -> None:
-        """Хук после такта (напр. cap/автозаказ). По умолчанию — нет."""
+    def _after_tick(self, srv: "MusicServer | None" = None) -> None:
+        """Хук после такта (напр. cap/автозаказ). По умолчанию — нет.
+
+        ``srv`` — открытая сессия ЭТОГО такта: подкласс переиспользует её вместо
+        нового SSH-подключения (замер 26.10.2026: два канала на каждый такт).
+        """
+
+    def _waited_seconds(self) -> float | None:
+        """Сколько ждём текущую волну (сек) или ``None``, если неизвестно."""
+        return None
+
+    def _log_wave_arrival(
+        self,
+        titles: list[str],
+        available: list[str],
+        waited: float | None,
+    ) -> None:
+        """INFO о новой волне: размер, откуда пункты и сколько ждали.
+
+        Без этой строки не видно ни размера манифеста, ни времени ожидания — а
+        именно они нужны, когда заказы идут чаще обычного (пустые манифесты,
+        застрявший сервер).
+        """
+        try:
+            note = f" за {waited:.0f} с" if waited is not None else ""
+            if not titles:
+                log.warning(
+                    "%s: волна пустая%s — манифест без пунктов", self.label, note
+                )
+                return
+            server_files = [n for n in available if n.lower().endswith(AUDIO_EXT)]
+            disk = 0
+            server = 0
+            for title in titles:
+                resolved = self._resolve_title(title, server_files)
+                if resolved is None:
+                    continue
+                if resolved[0] == "library":
+                    disk += 1
+                else:
+                    server += 1
+            log.info(
+                "%s: волна%s: пунктов %d, с диска %d, с сервера %d",
+                self.label,
+                note,
+                len(titles),
+                disk,
+                server,
+            )
+        except Exception:  # noqa: BLE001 — метрика не должна ломать такт
+            log.debug("%s: не удалось описать волну", self.label, exc_info=True)
 
     def _fallback_fill(self, srv: MusicServer, need: int, available=None) -> int:
         """Хук: добрать ``need`` треков из локальной Библиотеки, когда волну
@@ -161,6 +214,7 @@ class WaveFetcher:
         added = False
         new_wave = False
         request_gone = False
+        waited: float | None = None
         with self._server() as srv:
             self._ensure_remote_dir(srv)
             self._sync_known(srv)
@@ -170,10 +224,24 @@ class WaveFetcher:
             added = self._replenish(srv, available)
             # Запрос сервер уже скушал (нет request.txt) — значит волна сформирована.
             request_gone = bool(titles_list) and not srv.exists(self._request_name())
-        if added or new_wave or request_gone:
-            # Волна пришла или в список добавился трек — загрузка окончена.
-            self._set_pending(False)
-        self._after_tick()
+            # Время ожидания считаем ДО снятия pending: ``_set_pending(False)``
+            # сбрасывает часы запроса.
+            waited = self._waited_seconds()
+            if added or new_wave or request_gone:
+                # Волна пришла или в список добавился трек — загрузка окончена.
+                self._set_pending(False)
+            if new_wave:
+                self._log_wave_arrival(titles_list, available, waited)
+                self._last_empty_sig = None
+            elif not titles_list and sig != self._last_empty_sig:
+                # Пустой манифест хранилище игнорирует (волну не стирает), поэтому
+                # «новым» он виден только по сырому sig — предупреждаем один раз.
+                self._last_empty_sig = sig
+                self._log_wave_arrival(titles_list, available, waited)
+            elif titles_list:
+                self._last_empty_sig = None
+            # Автозаказ — в ТОЙ ЖЕ сессии такта: второй SSH на такт не нужен.
+            self._after_tick(srv)
 
     # --- пополнение списка ------------------------------------------------
     def _replenish(self, srv: MusicServer, available: list[str]) -> bool:

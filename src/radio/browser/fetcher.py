@@ -49,6 +49,18 @@ _EMPTY_TTL = 3600.0
 #: Через сколько секунд без удара heartbeat считать фетчер зависшим (0 = выключить).
 DEFAULT_WATCHDOG_SECONDS = 300.0
 
+#: Пороги (сек) ожидания волны и множители периода опроса.
+#:
+#: Пока сессия ждёт волну (``pending``), опрашивать сервер каждые
+#: ``poll_interval`` незачем: первый опрос — сразу, дальше период растёт с
+#: временем ожидания (30 → 45 → 60 с при базе 30). Растёт по ВРЕМЕНИ, а не по
+#: числу тактов: флаг ``pending`` гаснет, как только сервер съел ``request.txt``,
+#: и счётчик тактов на этом сбрасывался (замер 26.10.2026 на RPi3).
+PENDING_BACKOFF_AFTER = (15.0, 30.0, 50.0, 80.0, 120.0)
+PENDING_BACKOFF_STEPS = (1.0, 1.5, 2.0, 3.0, 4.5, 6.0)
+#: Потолок периода опроса в ожидании волны, сек.
+IDLE_POLL_INTERVAL = 60.0
+
 
 class Watchdog:
     """Монотонный watchdog фетчер-потока («heartbeat»).
@@ -145,6 +157,9 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         self._request_present: bool = False
         #: Когда request.txt появился и висит непрерывно (для таймаута takeover).
         self._request_seen_since: float | None = None
+        #: Момент (time.time()), с которого сессия ждёт волну: от него считается
+        #: backoff опроса сервера (``next_interval``).
+        self._pending_since: float | None = None
 
     # --- сервер -----------------------------------------------------------
     def _server(self) -> MusicServer:
@@ -188,6 +203,34 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
 
     def _poll_interval(self) -> int:
         return int(self._b.poll_interval or 10)
+
+    def next_interval(self, base: int) -> int:
+        """Период опроса ЭТОЙ сессии: растёт, пока волна в пути.
+
+        Пока ``pending`` поднят, сервер обычно отвечает за секунды-десятки
+        секунд; спешить каждые ``poll_interval`` незачем. Первый опрос — сразу
+        ``base``, затем множитель по времени ожидания
+        (:data:`PENDING_BACKOFF_AFTER` → :data:`PENDING_BACKOFF_STEPS`), потолок —
+        :data:`IDLE_POLL_INTERVAL`.
+
+        Считаем по ВРЕМЕНИ, а не по числу тактов: ``_set_pending(False)`` гасит
+        флаг, как только сервер съел ``request.txt``, и счётчик тактов сбрасывался.
+        """
+        try:
+            pending = self._is_pending()
+        except Exception:  # noqa: BLE001 — состояние может быть недоступно
+            return base
+        if not pending:
+            self._pending_since = None
+            return base
+        now = time.time()
+        if self._pending_since is None:
+            self._pending_since = now
+            return base
+        waited = max(0.0, now - self._pending_since)
+        index = sum(1 for edge in PENDING_BACKOFF_AFTER if waited >= edge)
+        grown = base * PENDING_BACKOFF_STEPS[index]
+        return int(min(grown, max(base, IDLE_POLL_INTERVAL)))
 
     def _request_name(self) -> str:
         return self._b.request_name
@@ -272,8 +315,9 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             self._pending_until = 0.0
             self._last_request_at = 0.0
 
-    def _after_tick(self) -> None:
-        self._maybe_request()
+    def _after_tick(self, srv=None) -> None:
+        """Автозаказ в ТОЙ ЖЕ сессии такта (второй SSH не открываем)."""
+        self._maybe_request(srv=srv)
 
     def _after_download(self, name: str) -> None:
         """Серверный файл реально скачан → сервер/YouTube отработал."""
@@ -358,7 +402,6 @@ class BrowserFetcher:
         watchdog сработает по таймауту.
         """
         self._stop = False
-        interval = max(2, int(self._b.poll_interval or 10))
         while not self._stop:
             if heartbeat is not None:
                 heartbeat()
@@ -366,10 +409,25 @@ class BrowserFetcher:
                 self.tick()
             except Exception:
                 log.exception("browser fetch tick failed")
+            interval = self._next_interval()
             for _ in range(interval):
                 if self._stop:
                     break
                 time.sleep(1)
+
+    def _next_interval(self) -> int:
+        """Пауза до следующего такта: минимум по сессиям (backoff в ожидании).
+
+        Одна сессия, ждущая волну, не должна тормозить остальные: берём
+        минимальный период среди активных фетчеров.
+        """
+        base = max(2, int(self._b.poll_interval or 10))
+        try:
+            intervals = [f.next_interval(base) for f in list(self._fetchers.values())]
+        except Exception:  # noqa: BLE001 — backoff не должен ломать цикл
+            log.debug("browser fetch: не удалось посчитать интервал", exc_info=True)
+            return base
+        return max(2, min(intervals, default=base))
 
     def stop(self) -> None:
         self._stop = True

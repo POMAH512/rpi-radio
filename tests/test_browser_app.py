@@ -5,7 +5,9 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import logging
 import os
+import re
 import time
 import zipfile
 from pathlib import Path
@@ -3609,3 +3611,102 @@ def test_playlist_order_does_not_touch_state_or_files(cfg, tmp_path):
     assert not (Path(cfg.paths.data) / "browser_sessions").exists()
     # физический файл на месте
     assert (Path(cfg.paths.library) / "X - Song.ogg").exists()
+
+# --- волна: одна сессия на такт, лог прихода, backoff ----------------------
+
+class CountingServer(FakeServer):
+    """FakeServer, считающий открытия сессии (``__enter__``)."""
+
+    def __init__(self, files=None, manifest=""):
+        super().__init__(files=files, manifest=manifest)
+        self.opened = 0
+
+    def __enter__(self):
+        self.opened += 1
+        return self
+
+
+def test_tick_uses_one_server_session(cfg):
+    """Такт открывает РОВНО одну сессию: автозаказ идёт в ней же."""
+    (Path(cfg.paths.library) / "Seed.ogg").write_bytes(b"x")
+    assert state.add_local(cfg, "Seed.ogg") is True
+    server = CountingServer(files={}, manifest="")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+
+    assert server.opened == 1
+    assert len(server.requests) == 1          # заказ ушёл в сессии такта
+
+
+def test_wave_arrival_log_reports_breakdown(cfg, caplog):
+    """INFO о волне: пунктов/с диска/с сервера и время ожидания."""
+    (Path(cfg.paths.library) / "A.ogg").write_bytes(b"x")
+    server = FakeServer(files={"B.ogg": b"x"}, manifest="A\nB\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    state.set_pending(cfg, True, ttl=300)
+    f._fetcher("public")._last_request_at = time.time() - 19
+
+    with caplog.at_level(logging.INFO, logger="radio.wave_fetcher"):
+        f.tick()
+
+    lines = [r.getMessage() for r in caplog.records if "волна" in r.getMessage()]
+    assert lines, caplog.text
+    assert "пунктов 2" in lines[0]
+    assert "с диска 1" in lines[0]
+    assert "с сервера 1" in lines[0]
+    # Время ожидания — с допуском: сам такт занимает доли секунды.
+    match = re.search(r"за (\d+) с", lines[0])
+    assert match, lines[0]
+    assert 19 <= int(match.group(1)) <= 21
+
+
+def test_wave_empty_warns_once_per_manifest(cfg, caplog):
+    """Пустой манифест: одно предупреждение на содержимое, не каждые 30 с."""
+    server = FakeServer(files={}, manifest="")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    with caplog.at_level(logging.WARNING, logger="radio.wave_fetcher"):
+        f.tick()
+        f.tick()
+
+    warnings = [r for r in caplog.records if "волна пустая" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+def test_next_interval_backs_off_while_pending(cfg):
+    """Период опроса растёт со ВРЕМЕНЕМ ожидания волны и упирается в потолок."""
+    server = FakeServer()
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    assert fe.next_interval(30) == 30                   # не ждём — база
+    state.set_pending(cfg, True, ttl=300)
+    assert fe.next_interval(30) == 30                   # первый опрос сразу
+    fe._pending_since = time.time() - 20
+    assert fe.next_interval(30) == 45                   # 20 с >= 15 -> x1.5
+    fe._pending_since = time.time() - 40
+    assert fe.next_interval(30) == 60                   # 40 с >= 30 -> x2, кап 60
+    state.set_pending(cfg, False)
+    assert fe.next_interval(30) == 30                   # волна пришла — снова база
+    assert fe._pending_since is None
+
+
+def test_next_interval_takes_min_across_sessions(cfg):
+    """Одна ждущая сессия не тормозит остальные: берём минимальный период."""
+    bcfg = dataclasses.replace(_bcfg(), poll_interval=30)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: FakeServer())
+    public = f._fetcher("public")
+    other = f._fetcher("bob")
+
+    state.set_pending(cfg, True, ttl=300, sid="public")
+    public._pending_since = time.time() - 90
+    other._pending_since = None
+    assert f._next_interval() == 30                     # bob не ждёт -> база
+
+    state.set_pending(cfg, True, ttl=300, sid="bob")
+    other._pending_since = time.time() - 90
+    assert f._next_interval() == 60                     # ждут все -> backoff
+
+    state.set_pending(cfg, False, sid="bob")
+    assert f._next_interval() == 30

@@ -21,6 +21,7 @@ import logging
 import os
 import random
 import time
+from contextlib import nullcontext
 
 from .. import library_util, titles
 from ..wave_fetcher import AUDIO_EXT
@@ -160,7 +161,18 @@ class AutoplayPolicy:
             >= max(1.0, float(self._b.order_takeover_seconds))
         )
 
-    def _maybe_request(self) -> None:
+    def _waited_seconds(self) -> float | None:
+        """Сколько ждём текущую волну: от последнего выставленного ``request.txt``."""
+        if not self._last_request_at:
+            return None
+        return max(0.0, time.time() - self._last_request_at)
+
+    def _maybe_request(self, srv=None) -> None:
+        """Отправить запрос-сид/отложенный заказ, если канал исчерпан.
+
+        ``srv`` — уже открытая сессия такта (её даёт ``WaveFetcher.tick``).
+        Тогда второй SSH не открывается; без неё заводим свою сессию и закрываем.
+        """
         now = time.time()
         if now < self._pending_until:
             return
@@ -192,8 +204,10 @@ class AutoplayPolicy:
 
         threshold = max(0, int(self._b.server_refill_at))
         remaining = len(state.remaining(self._cfg, self._sid))
-        with self._server() as srv:
-            files = srv.list_files()
+        # Сессия такта уже открыта (``WaveFetcher.tick`` передал её) — свою не заводим.
+        server_ctx = nullcontext(srv) if srv is not None else self._server()
+        with server_ctx as server:
+            files = server.list_files()
             untaken = sum(1 for n in files if n.lower().endswith(AUDIO_EXT))
             # НЕ заказываем новую волну, пока на сервере остались незабранные .ogg:
             # сервер при новой пачке СТИРАЕТ старые файлы, и последний трек текущей
@@ -207,8 +221,8 @@ class AutoplayPolicy:
             # залежавшийся/сервер чурнит (put_request перезаписывает файл).
             order = state.get_pending_order(self._cfg, self._sid)
             if order:
-                if not srv.exists(self._b.request_name) or self._request_stale(now):
-                    srv.put_request(order)
+                if not server.exists(self._b.request_name) or self._request_stale(now):
+                    server.put_request(order)
                     state.clear_pending_order(self._cfg, self._sid)
                     self._sig_changes = 0
                     self._request_seen_since = now
@@ -233,9 +247,9 @@ class AutoplayPolicy:
             # Залежавшийся ``request.txt`` в норме означает «сервер занят». При
             # «голодании» считаем его чужым/stale и перезаписываем (put_request
             # truncate) своим сидом — иначе восстановление невозможно.
-            if srv.exists(self._b.request_name) and not stalled:
+            if server.exists(self._b.request_name) and not stalled:
                 return
-            srv.put_request(seed_query)
+            server.put_request(seed_query)
 
         self._last_request_at = now
         self._pending_until = now + float(self._b.pending_seconds)

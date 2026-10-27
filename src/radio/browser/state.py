@@ -15,8 +15,14 @@
       "pending": false,               # «Загружаю волну…»
       "until": 0.0,                   # TTL pending
       "stall_since": null,            # упёрлись в недоступный пункт
-      "seed": "Last Track"            # последний трек (заказ волны при пустой очереди)
+      "seed": "Last Track",           # последний трек (заказ волны при пустой очереди)
+      "last_seen": 1712345678.9       # активность ПОЛЬЗОВАТЕЛЯ (epoch, см. touch)
     }
+
+``last_seen`` — единственный признак «пользователь здесь»: его обновляет только
+:func:`touch` (HTTP-контекст/действия пользователя). Служебные записи фетчера
+(pending/волна/очередь/сид) поле НЕ трогают, иначе окно активности никогда не
+истекало бы и спящая сессия вечно держала SFTP.
 """
 
 from __future__ import annotations
@@ -81,25 +87,62 @@ def _save(cfg: Config, data: dict, sid: str = "public") -> None:
 
 
 # --- сессии ---------------------------------------------------------------
-def touch(cfg: Config, sid: str = "public") -> None:
-    """Убедиться, что файл сессии существует, и обновить его mtime.
+def _as_timestamp(value) -> float | None:
+    """Привести значение к epoch-времени (``None`` — нет/мусор/отрицательное)."""
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        return None
+    # NaN/бесконечность/0 — не валидная отметка активности.
+    if not ts > 0 or ts == float("inf"):
+        return None
+    return ts
 
-    Нет файла — создаём пустой ``{}``; есть — делаем ``os.utime`` (отметка
-    активности, по которой работает :func:`gc`).
+
+def touch(cfg: Config, sid: str = "public") -> None:
+    """Отметить активность ПОЛЬЗОВАТЕЛЯ (``last_seen`` = сейчас).
+
+    Единственный писатель ``last_seen``. Нет файла — создаём его сразу с
+    ``last_seen`` (момент появления пользователя); есть — переписываем поле
+    атомарно (mtime тоже обновляется, по нему работает :func:`gc`).
+
+    Служебные записи фетчера (``set_pending``/``set_wave``/``set_queue``/
+    ``set_seed``/``set_stall``/``set_download_health``) сюда НЕ ходят, поэтому
+    окно ``browser.session_active_seconds`` реально истекает.
     """
-    path = _path(cfg, sid)
+    now = time.time()
     with _LOCK:
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            if os.path.exists(path):
-                os.utime(path, None)
-            else:
-                tmp = path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump({}, fh)
-                os.replace(tmp, path)
+            data = _load(cfg, sid)
+            data["last_seen"] = now
+            _save(cfg, data, sid)
         except OSError:
             log.debug("browser state: не удалось обновить сессию %s", sid, exc_info=True)
+
+
+def last_seen(cfg: Config, sid: str = "public") -> float | None:
+    """Момент последней пользовательской активности (``None`` — файла нет).
+
+    Для старых файлов без поля — одноразовая миграция ``last_seen = mtime``
+    (НЕ «сейчас»: иначе давно спящая сессия проснулась бы от самого чтения).
+    Значение сохраняется в файл, чтобы дальше не зависеть от mtime (его меняют
+    и служебные записи).
+    """
+    data = _load(cfg, sid)
+    ts = _as_timestamp(data.get("last_seen"))
+    if ts is not None:
+        return ts
+    mtime = session_mtime(cfg, sid)
+    if mtime is None:
+        return None
+    with _LOCK:
+        data = _load(cfg, sid)
+        ts = _as_timestamp(data.get("last_seen"))
+        if ts is None:
+            data["last_seen"] = float(mtime)
+            _save(cfg, data, sid)
+            ts = float(mtime)
+    return ts
 
 
 def list_sessions(cfg: Config) -> list[str]:
@@ -120,7 +163,9 @@ def session_mtime(cfg: Config, sid: str = "public") -> float | None:
     """mtime файла сессии (``None`` — файла нет/не читается).
 
     ``public`` живёт в легаси ``data/browser_state.json``, остальные — в
-    ``data/browser_sessions/<sid>.json``.
+    ``data/browser_sessions/<sid>.json``. Это время ЛЮБОЙ записи файла
+    (включая служебные записи фетчера) — для окна активности используйте
+    :func:`last_seen`/:func:`is_active`.
     """
     try:
         return os.path.getmtime(_path(cfg, sid))
@@ -129,12 +174,16 @@ def session_mtime(cfg: Config, sid: str = "public") -> float | None:
 
 
 def is_active(cfg: Config, sid: str = "public", max_age: float = 900.0) -> bool:
-    """Трогали ли сессию за последние ``max_age`` секунд.
+    """Была ли ПОЛЬЗОВАТЕЛЬСКАЯ активность за последние ``max_age`` секунд.
 
-    Признак активности — mtime файла сессии (его обновляет :func:`touch` на
-    любом HTTP-запросе с этим ``sid``). Файла нет — считаем сессию активной
-    (неизвестность не должна глушить первый такт/новую установку). ``max_age
-    <= 0`` отключает окно (всегда активно).
+    Признак — ``last_seen`` (обновляет только :func:`touch` на HTTP-действии
+    пользователя), а НЕ mtime: служебные записи фетчера меняют mtime каждые
+    ~10-20 с, и по нему сессия никогда не «засыпала» (замер 27.10.2026: один
+    залипший sid держал ~190-200 SFTP/ч).
+
+    Файла нет — считаем сессию активной (неизвестность не должна глушить первый
+    такт/новую установку). Старый файл без ``last_seen`` мигрирует от mtime.
+    ``max_age <= 0`` отключает окно (всегда активно).
     """
     try:
         max_age = float(max_age)
@@ -142,10 +191,10 @@ def is_active(cfg: Config, sid: str = "public", max_age: float = 900.0) -> bool:
         return True
     if max_age <= 0:
         return True
-    mtime = session_mtime(cfg, sid)
-    if mtime is None:
+    seen = last_seen(cfg, sid)
+    if seen is None:
         return True
-    return (time.time() - mtime) <= max_age
+    return (time.time() - seen) <= max_age
 
 
 def _is_empty_data(data: dict) -> bool:

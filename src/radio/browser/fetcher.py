@@ -167,9 +167,10 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         self._pending_drop_ticks: int = 0
         #: Запрос, к которому относится счётчик (сбрасываем при новом заказе).
         self._pending_drop_order: str = ""
-        #: Снимок состояния в начале такта — детект прогресса (волна/доставка).
-        self._wave_sig_before_tick: str = ""
-        self._order_at_tick_start: str = ""
+        #: Снимок прогресса на прошлом СЕТЕВОМ такте: ``(sig, len(queue),
+        #: last_seen, pending)``. Сравниваем с текущим, чтобы отличить реальный
+        #: прогресс от служебных записей state (они снимок не меняют).
+        self._stuck_snapshot: tuple | None = None
         #: Последнее состояние волны/очереди для INFO-лога (не спамим в простое).
         self._last_wave_log: tuple | None = None
         #: Длина очереди в начале такта — «сколько треков пришло» за такт.
@@ -185,11 +186,16 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
 
     # --- активность сессии ------------------------------------------------
     def is_active(self) -> bool:
-        """Трогали ли сессию за ``browser.session_active_seconds`` (mtime).
+        """Была ли ПОЛЬЗОВАТЕЛЬСКАЯ активность за ``browser.session_active_seconds``.
 
-        ``state.touch`` вызывается на любом HTTP-запросе с этим ``sid``, так что
-        вернувшийся пользователь будит сессию. Спящая сессия не ходит в сеть и
-        ничего не пишет в state (иначе mtime обновился бы и она «проснулась»).
+        Признак — ``state.last_seen``, который обновляет только ``state.touch``
+        (HTTP-действия пользователя: заказ, advance, правка очереди). Служебные
+        записи фетчера его НЕ трогают: иначе окно активности не истекало бы
+        (замер 27.10.2026: sid с записью каждые ~19 с держал ~190-200 SFTP/ч).
+        Вернувшийся пользователь будит сессию через ``touch``.
+
+        Спящая сессия не ходит в сеть и ничего не пишет в state (запись сама по
+        себе не должна продлевать активность).
         """
         try:
             return state.is_active(
@@ -233,13 +239,14 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     def tick(self) -> None:
         """Такт сессии: в сеть — только если сессия активна и сеть нужна.
 
-        Спящая сессия (файл старше ``session_active_seconds``) не открывает
-        SFTP и не пишет state — ноль ``connect()``/``list_files()``. Активная,
-        но насыщенная сессия тоже не ходит в сеть (см. ``network_needed``).
+        Спящая сессия (``last_seen`` старше ``session_active_seconds``) не
+        открывает SFTP и не пишет state — ноль ``connect()``/``list_files()``.
+        Активная, но насыщенная сессия тоже не ходит в сеть (см.
+        ``network_needed``).
         """
         if not self.is_active():
             log.debug(
-                "%s: сессия спит (sid=%s, mtime старше %.0f с) — без SFTP",
+                "%s: сессия спит (sid=%s, last_seen старше %.0f с) — без SFTP",
                 self.label,
                 self._sid,
                 float(self._b.session_active_seconds),
@@ -253,30 +260,42 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             )
             return
         self._capture_tick_start()
-        super().tick()
+        try:
+            super().tick()
+        finally:
+            # Счётчик залипания ведём и при сбое такта (сеть/SFTP): «сетевой
+            # такт без прогресса» — это ровно наш случай. Хук сам ловит ошибки.
+            self._track_stuck_pending()
         # Манифест прочитан в этой сессии: дальше при насыщенной очереди сеть
         # можно не трогать (см. ``network_needed``).
         self._manifest_seen = True
-        self._track_stuck_pending()
 
     def _capture_tick_start(self) -> None:
-        """Запомнить состояние до такта (для детекта прогресса и счётчика лога)."""
+        """Запомнить очередь до такта (для «пришло N» в INFO-логе)."""
         try:
             self._queue_len_before_tick = len(self._queue_files())
-            self._wave_sig_before_tick = state.wave(self._cfg, self._sid)[0]
-            self._order_at_tick_start = state.get_pending_order(self._cfg, self._sid)
         except Exception:  # noqa: BLE001 — снимок не должен мешать такту
             self._queue_len_before_tick = 0
-            self._wave_sig_before_tick = ""
-            self._order_at_tick_start = ""
+
+    def _reset_pending_drop(self) -> None:
+        """Забыть счётчик залипания (снятие/ручной сброс/пустой заказ)."""
+        self._pending_drop_ticks = 0
+        self._pending_drop_order = ""
+        self._stuck_snapshot = None
 
     def _track_stuck_pending(self) -> None:
-        """Снять залипший ``pending``, если ``pending_order`` не приносит волну.
+        """Снять залипший ``pending_order``, который не приносит прогресса.
 
-        Счётчик растёт на тактах без прогресса (новая волна/доставка/снятие
-        ``pending`` его обнуляют; новый текст заказа — тоже). После
-        ``browser.pending_drop_ticks`` подряд снимаем ``pending``, чистим
-        ``pending_order`` и пишем WARNING с sid и запросом. ``0`` — выключено.
+        Счётчик живёт в ПАМЯТИ фетчера (per-sid) и сознательно не зависит от
+        записей state: ``_save`` из ``set_pending``/``set_wave``/``set_stall``/
+        ``set_seed``/``set_queue`` его НЕ сбрасывает (иначе счётчик обнулялся в
+        том же такте и заказ висел вечно — дефект 27.10.2026).
+
+        На каждом СЕТЕВОМ такте: если ``pending_order`` непустой и прогресса нет
+        (sig волны не сменился, очередь не выросла, пользователь не трогал
+        сессию, ``pending`` не снимался) — ``+1``. При
+        ``browser.pending_drop_ticks`` подряд снимаем ``pending``, чистим заказ
+        и пишем WARNING с sid/текстом. ``0`` — выключено.
         """
         try:
             limit = int(self._b.pending_drop_ticks)
@@ -285,39 +304,47 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         if limit <= 0:
             return
         try:
-            pending = self._is_pending()
-            order = self._order_at_tick_start or ""
-            if not pending:
-                self._pending_drop_ticks = 0
-                self._pending_drop_order = ""
+            order = state.get_pending_order(self._cfg, self._sid)
+            if not order:
+                self._reset_pending_drop()
                 return
-            if order and order != self._pending_drop_order:
-                # Новый заказ: старый счётчик к нему не применяем.
+            sig = state.wave(self._cfg, self._sid)[0]
+            queue_len = len(self._queue_files())
+            seen = state.last_seen(self._cfg, self._sid)
+            pending = self._is_pending()
+            snapshot = (sig, queue_len, seen, pending)
+            if order != self._pending_drop_order:
+                had_order = bool(self._pending_drop_order)
                 self._pending_drop_order = order
                 self._pending_drop_ticks = 0
-            elif not self._pending_drop_order:
-                # Обычный pending без отложенного заказа — не наш случай.
-                return
-            sig_now = state.wave(self._cfg, self._sid)[0]
-            queue_now = len(self._queue_files())
-            progressed = (
-                sig_now != self._wave_sig_before_tick
-                or queue_now > self._queue_len_before_tick
-            )
-            if progressed:
-                self._pending_drop_ticks = 0
-                return
+                self._stuck_snapshot = snapshot
+                if had_order:
+                    # Новый заказ пользователя: отсчёт с нуля, этот такт не
+                    # штрафуем (заказ поставлен только что).
+                    return
+                # Первый раз видим заказ — текущий такт уже идёт в счёт.
+            else:
+                prev = self._stuck_snapshot
+                progressed = prev is not None and (
+                    sig != prev[0]              # пришла/сменилась волна
+                    or queue_len > prev[1]      # в очередь добавились треки
+                    or seen != prev[2]          # пользователь трогал сессию
+                    or (prev[3] and not pending)  # pending сняли вручную/волной
+                )
+                self._stuck_snapshot = snapshot
+                if progressed:
+                    self._pending_drop_ticks = 0
+                    return
             self._pending_drop_ticks += 1
             if self._pending_drop_ticks < limit:
                 return
             query = self._pending_drop_order
             self._set_pending(False)
             state.clear_pending_order(self._cfg, self._sid)
-            self._pending_drop_ticks = 0
-            self._pending_drop_order = ""
+            self._reset_pending_drop()
             log.warning(
-                "%s[sid=%s]: pending висит %d тактов без волны — снимаю "
-                "(запрос=%r)",
+                "%s[sid=%s]: pending висит %d тактов без прогресса — снимаю "
+                "pending_order (запрос=%r)",
                 self.label,
                 self._sid,
                 limit,

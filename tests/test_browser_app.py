@@ -4036,3 +4036,195 @@ def test_public_sleeping_without_pending_never_connects(cfg):
 
     assert server.opened == 0
     assert server.listed == 0
+
+
+# --- last_seen: активность только от пользователя, не от записей фетчера ----
+
+def _age_last_seen(cfg, seconds, sid="public") -> None:
+    """Сделать пользовательскую активность «старой» (last_seen в прошлом)."""
+    path = _session_file(cfg, sid)
+    assert path.exists(), path
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["last_seen"] = time.time() - seconds
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _disable_autoplay(fe) -> None:
+    """Изолировать счётчик залипания от самопродления (не шлём заказ в тесте)."""
+    fe._after_tick = lambda srv=None: None
+
+
+def test_touch_sets_last_seen_on_new_session(cfg):
+    """Новая сессия (HTTP-touch) получает last_seen ≈ сейчас."""
+    assert state.last_seen(cfg, "public") is None
+    state.touch(cfg, "public")
+    seen = state.last_seen(cfg, "public")
+    assert seen is not None
+    assert abs(seen - time.time()) < 5
+
+
+def test_session_without_last_seen_migrates_from_mtime(cfg):
+    """Старый файл без last_seen: миграция от mtime, а НЕ «сейчас»."""
+    path = Path(cfg.paths.data) / "browser_state.json"
+    path.write_text(json.dumps({"queue": ["A.ogg"]}), encoding="utf-8")
+    old = time.time() - 10_000
+    os.utime(path, (old, old))
+
+    assert state.is_active(cfg, "public", max_age=900) is False
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert abs(float(data["last_seen"]) - old) < 1.0      # именно mtime, не now
+    assert os.path.getmtime(path) > old                  # миграция записала файл
+    assert state.last_seen(cfg, "public") == data["last_seen"]
+
+
+def test_service_state_writes_do_not_wake_sleeping_session(cfg):
+    """Служебные записи фетчера меняют mtime, но спящую сессию не будят (0 SFTP)."""
+    bcfg = _bcfg()
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg"])              # 2 < list_target
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    state.touch(cfg, "public")
+    _age_last_seen(cfg, bcfg.session_active_seconds + 60)
+    seen_before = state.last_seen(cfg, "public")
+    mtime_before = os.path.getmtime(_session_file(cfg))
+
+    server = CountingServer(files={}, manifest=manifest)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    fe._manifest_seen = True
+
+    # Служебные записи (как это делает фетчер) — mtime свежий, last_seen старый.
+    state.set_seed(cfg, "Noise")
+    state.set_stall(cfg, time.time())
+    assert os.path.getmtime(_session_file(cfg)) >= mtime_before
+
+    f.tick()
+
+    assert server.opened == 0
+    assert server.listed == 0
+    assert state.last_seen(cfg, "public") == seen_before
+
+
+def test_touch_after_last_seen_expiry_wakes_and_uses_sftp(cfg):
+    """После state.touch сессия снова активна и добирает очередь через SFTP."""
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg"])
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    state.touch(cfg, "public")
+    _age_last_seen(cfg, _bcfg().session_active_seconds + 60)
+
+    server = CountingServer(files={}, manifest=manifest)
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f._fetcher("public")._manifest_seen = True
+
+    f.tick()
+    assert server.opened == 0                            # last_seen протух
+
+    state.touch(cfg, "public")                           # пользователь вернулся
+    f.tick()
+    assert server.opened == 1
+
+
+# --- залипший pending_order: счётчик в памяти, не боится записей state ------
+
+def _stuck_order_fetcher(cfg, limit=3):
+    """Сессия с полной очередью и висящим pending_order (pending=False)."""
+    bcfg = dataclasses.replace(
+        _bcfg(), pending_drop_ticks=limit, order_takeover_seconds=9999
+    )
+    state.set_queue(cfg, ["A.ogg", "B.ogg", "C.ogg"])    # полная очередь
+    state.set_pending(cfg, False)                        # «Загружаю…» НЕ висит
+    state.set_pending_order(cfg, "заточка пол это лава")
+    # Пустой манифест + незабранный файл: сервер занят, заказ отправить нельзя,
+    # но очередь полна — прогресса нет.
+    server = CountingServer(files={"left.ogg": b"x"}, manifest="")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    fe._manifest_seen = True
+    _disable_autoplay(fe)
+    return f, fe, server
+
+
+def test_stuck_pending_order_dropped_with_pending_false(cfg, caplog):
+    """pending_order снимается ровно за N СЕТЕВЫХ тактов даже при pending=False."""
+    f, fe, server = _stuck_order_fetcher(cfg, limit=3)
+
+    with caplog.at_level(logging.WARNING, logger="radio.browser.fetcher"):
+        f.tick()
+        state.set_seed(cfg, "service write")             # запись state не сбрасывает
+        f.tick()
+        assert fe._pending_drop_ticks == 2
+        state.set_stall(cfg, time.time())                # ещё одна служебная запись
+        f.tick()
+
+    assert state.is_pending(cfg) is False
+    assert state.get_pending_order(cfg) == ""
+    assert fe._pending_drop_ticks == 0
+    warnings = [
+        r.getMessage() for r in caplog.records if "pending висит" in r.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "public" in warnings[0]
+    assert "заточка пол это лава" in warnings[0]
+
+    # Очередь полна, заказа/pending нет — сеть больше не нужна.
+    assert fe.network_needed() is False
+    opened, listed = server.opened, server.listed
+    f.tick()
+    assert server.opened == opened
+    assert server.listed == listed
+
+
+def test_wave_arrival_resets_stuck_order_counter(cfg):
+    """Новая волна (новый sig) обнуляет счётчик и НЕ снимает заказ."""
+    f, fe, _server = _stuck_order_fetcher(cfg, limit=5)
+    f.tick()
+    f.tick()
+    assert fe._pending_drop_ticks == 2
+
+    _server.manifest = "T1\nT2\n"
+    _server.files["T1.ogg"] = b"x"
+    f.tick()
+
+    assert fe._pending_drop_ticks == 0
+    assert state.get_pending_order(cfg) == "заточка пол это лава"
+
+
+def test_new_order_resets_stuck_order_counter(cfg):
+    """Новый заказ пользователя начинает отсчёт заново (снятия нет)."""
+    f, fe, _server = _stuck_order_fetcher(cfg, limit=5)
+    f.tick()
+    f.tick()
+    assert fe._pending_drop_ticks == 2
+
+    state.set_pending_order(cfg, "новый заказ")
+    f.tick()
+
+    assert fe._pending_drop_ticks == 0
+    assert state.get_pending_order(cfg) == "новый заказ"
+
+
+def test_queue_growth_resets_stuck_order_counter(cfg):
+    """Рост очереди (реальная доставка) обнуляет счётчик и не снимает заказ."""
+    bcfg = dataclasses.replace(
+        _bcfg(), pending_drop_ticks=5, order_takeover_seconds=9999
+    )
+    state.set_queue(cfg, ["A.ogg", "B.ogg"])             # 2 < list_target
+    state.set_pending(cfg, False)
+    state.set_pending_order(cfg, "заказ")
+    server = CountingServer(files={}, manifest="")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    fe._manifest_seen = True
+    _disable_autoplay(fe)
+
+    f.tick()
+    f.tick()
+    assert fe._pending_drop_ticks == 2
+
+    server.files["left.ogg"] = b"x"                      # сервер отдал трек
+    f.tick()
+
+    assert len(state.get_queue(cfg)) == 3
+    assert fe._pending_drop_ticks == 0
+    assert state.get_pending_order(cfg) == "заказ"

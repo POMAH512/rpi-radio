@@ -269,6 +269,16 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         # Манифест прочитан в этой сессии: дальше при насыщенной очереди сеть
         # можно не трогать (см. ``network_needed``).
         self._manifest_seen = True
+        # Сервер ответил в этом такте (листинг/манифест прошли) — «здоровье»
+        # обновляем сразу, а не только при скачивании трека: иначе после одного
+        # локального фолбэка флаг ``down`` висел часами, хотя SFTP работал
+        # (замер 27.10.2026: ``download.state=down`` при живом канале).
+        try:
+            state.set_download_health(
+                self._cfg, self._sid, last_server_ok_ts=time.time()
+            )
+        except Exception:  # noqa: BLE001 — здоровье не должно ронять такт
+            log.debug("%s: download_health не обновился", self.label, exc_info=True)
 
     def _capture_tick_start(self) -> None:
         """Запомнить очередь до такта (для «пришло N» в INFO-логе)."""

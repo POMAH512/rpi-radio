@@ -3876,3 +3876,163 @@ def test_wave_state_logged_on_arrival_not_idle(cfg, caplog):
     with caplog.at_level(logging.INFO, logger="radio.browser.fetcher"):
         f.tick()
     assert not [r for r in caplog.records if "wave:" in r.getMessage()]
+
+
+# --- окно активности сессии и сброс залипшего pending ----------------------
+
+def _session_file(cfg, sid="public") -> Path:
+    if sid == "public":
+        return Path(cfg.paths.data) / "browser_state.json"
+    return _session_dir(cfg, sid)
+
+
+def _age_session(cfg, seconds, sid="public") -> None:
+    """Сделать файл сессии «старым» (mtime в прошлом)."""
+    path = _session_file(cfg, sid)
+    assert path.exists(), path
+    ts = time.time() - seconds
+    os.utime(path, (ts, ts))
+
+
+def _server_wave_sig(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_sleeping_session_tick_has_no_sftp(cfg):
+    """Старый mtime -> спящий такт без connect() даже при queue < list_target."""
+    bcfg = _bcfg()
+    bcfg = dataclasses.replace(bcfg, pending_drop_ticks=3)
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg"])              # 2 < list_target
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    _age_session(cfg, bcfg.session_active_seconds + 60)
+
+    server = CountingServer(files={}, manifest=manifest)
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    fe._manifest_seen = True                              # причина — только недобор
+
+    f.tick()
+
+    assert server.opened == 0
+    assert server.listed == 0
+    assert fe.network_needed() is False
+    assert f._next_interval() == int(fetcher_mod.IDLE_POLL_INTERVAL)
+
+
+def test_active_session_with_partial_queue_uses_sftp(cfg):
+    """Свежий mtime + queue < list_target -> SFTP открывается (добор)."""
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg"])
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    state.touch(cfg, "public")                            # свежая активность
+
+    server = CountingServer(files={}, manifest=manifest)
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f._fetcher("public")._manifest_seen = True
+
+    f.tick()
+
+    assert server.opened == 1
+    assert server.listed == 1
+
+
+def test_touch_wakes_sleeping_session(cfg):
+    """state.touch (любой HTTP-запрос) будит спящую сессию."""
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg"])
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    _age_session(cfg, _bcfg().session_active_seconds + 60)
+
+    server = CountingServer(files={}, manifest=manifest)
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f._fetcher("public")._manifest_seen = True
+
+    f.tick()
+    assert server.opened == 0
+
+    state.touch(cfg, "public")
+    f.tick()
+    assert server.opened == 1
+
+
+def test_stuck_pending_and_order_are_dropped(cfg, caplog):
+    """pending_order ждёт волну N тактов -> pending снят, заказ пуст, WARNING."""
+    bcfg = dataclasses.replace(
+        _bcfg(), pending_drop_ticks=3, order_takeover_seconds=9999
+    )
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg", "C.ogg"])
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    state.set_pending(cfg, True, ttl=300)
+    state.set_pending_order(cfg, "Nirvana - Smells Like Teen Spirit")
+
+    server = CountingServer(files={}, manifest=manifest)
+    server._put.add("request.txt")                        # сервер «занят», волны нет
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    fe._manifest_seen = True
+
+    with caplog.at_level(logging.WARNING, logger="radio.browser.fetcher"):
+        for _ in range(bcfg.pending_drop_ticks):
+            f.tick()
+
+    assert state.is_pending(cfg) is False
+    assert state.get_pending_order(cfg) == ""
+    warnings = [
+        r.getMessage() for r in caplog.records if "pending висит" in r.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "public" in warnings[0]
+    assert "Nirvana" in warnings[0]
+
+
+def test_wave_arrival_resets_pending_drop_counter(cfg):
+    """Приход волны обнуляет счётчик «pending без волны» (pending не снимаем)."""
+    bcfg = dataclasses.replace(
+        _bcfg(), pending_drop_ticks=5, order_takeover_seconds=9999
+    )
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg", "C.ogg"])
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    state.set_pending(cfg, True, ttl=300)
+    state.set_pending_order(cfg, "Order")
+
+    server = CountingServer(files={}, manifest=manifest)
+    server._put.add("request.txt")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    fe._manifest_seen = True
+
+    f.tick()
+    f.tick()
+    assert fe._pending_drop_ticks == 2                   # ждём, ещё не снимаем
+
+    # Волна пришла (новый манифест + файлы), request.txt ещё висит.
+    server.manifest = "A\nB\n"
+    server.files.update({"A.ogg": b"x", "B.ogg": b"y"})
+    f.tick()
+
+    assert fe._pending_drop_ticks == 0                   # прогресс сбросил счётчик
+    assert state.is_pending(cfg) is False                # волна пришла — pending снят
+
+
+def test_public_sleeping_without_pending_never_connects(cfg):
+    """public: старый mtime + pending снят -> 0 коннектов даже при недоборе."""
+    manifest = "T1\nT2\nT3\n"
+    state.set_queue(cfg, ["A.ogg", "B.ogg"])
+    state.set_wave(cfg, _server_wave_sig(manifest), ["T1", "T2", "T3"])
+    state.set_pending(cfg, False)
+    _age_session(cfg, _bcfg().session_active_seconds + 60)
+
+    server = CountingServer(files={}, manifest=manifest)
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    f._fetcher("public")._manifest_seen = True
+
+    for _ in range(5):
+        f.tick()
+
+    assert server.opened == 0
+    assert server.listed == 0

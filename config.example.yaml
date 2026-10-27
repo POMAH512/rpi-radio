@@ -40,6 +40,8 @@ browser:
   server_refill_at: 1         # порог непройденных пунктов волны (незабранных .ogg быть не должно)
   cooldown_seconds: 180
   pending_seconds: 300
+  session_active_seconds: 900  # файл сессии старше -> спящий такт без SFTP (HTTP-touch будит)
+  pending_drop_ticks: 6       # столько тактов pending_order без волны -> снять pending (0 = выкл.)
   wave_stall_seconds: 120
   local_wave: true            # сервер забанил (чурн манифеста без .ogg) -> синтетическая волна из Библиотеки
   local_wave_size: 6          # пунктов в локальной волне (контракт сервера: 1 сид + 5 = 6)

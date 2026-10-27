@@ -163,6 +163,13 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         #: Читался ли серверный манифест хотя бы раз в этой сессии. ``False`` —
         #: первый такт всегда идёт в сеть (иначе не узнать, есть ли волна).
         self._manifest_seen: bool = False
+        #: Счётчик тактов «pending_order ждёт волну» (для снятия залипшего pending).
+        self._pending_drop_ticks: int = 0
+        #: Запрос, к которому относится счётчик (сбрасываем при новом заказе).
+        self._pending_drop_order: str = ""
+        #: Снимок состояния в начале такта — детект прогресса (волна/доставка).
+        self._wave_sig_before_tick: str = ""
+        self._order_at_tick_start: str = ""
         #: Последнее состояние волны/очереди для INFO-лога (не спамим в простое).
         self._last_wave_log: tuple | None = None
         #: Длина очереди в начале такта — «сколько треков пришло» за такт.
@@ -176,6 +183,21 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         from .config import server_holder
         return MusicServer(server_holder(scfg))
 
+    # --- активность сессии ------------------------------------------------
+    def is_active(self) -> bool:
+        """Трогали ли сессию за ``browser.session_active_seconds`` (mtime).
+
+        ``state.touch`` вызывается на любом HTTP-запросе с этим ``sid``, так что
+        вернувшийся пользователь будит сессию. Спящая сессия не ходит в сеть и
+        ничего не пишет в state (иначе mtime обновился бы и она «проснулась»).
+        """
+        try:
+            return state.is_active(
+                self._cfg, self._sid, float(self._b.session_active_seconds)
+            )
+        except Exception:  # noqa: BLE001 — неизвестность не должна глушить сессию
+            return True
+
     # --- гейт «сеть не нужна» --------------------------------------------
     def network_needed(self) -> bool:
         """Нужен ли этой сессии SFTP на этом такте.
@@ -185,7 +207,8 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         * ``pending`` — ждём волну/ответ сервера;
         * в канале висит ``request.txt`` (``_request_present`` из прошлого
           листинга — без нового соединения);
-        * очередь меньше ``list_target`` — нужен добор;
+        * сессия АКТИВНА и очередь меньше ``list_target`` — нужен добор
+          (у спящей неполная очередь сама по себе сеть не будит);
         * есть отложенный пользовательский заказ (``pending_order``);
         * серверный манифест ещё ни разу не читался в этой сессии.
 
@@ -197,7 +220,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
                 return True
             if self._request_present:
                 return True
-            if len(self._queue_files()) < self._list_target():
+            if self.is_active() and len(self._queue_files()) < self._list_target():
                 return True
             if state.get_pending_order(self._cfg, self._sid):
                 return True
@@ -208,12 +231,20 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             return True
 
     def tick(self) -> None:
-        """Такт сессии: в сеть — только если :meth:`network_needed`.
+        """Такт сессии: в сеть — только если сессия активна и сеть нужна.
 
-        В простое (очередь полна, волна не в пути, заказов нет) SFTP не
-        открываем вообще — работает только локальное состояние. Это и есть
-        основной источник экономии подключений к серверу музыки.
+        Спящая сессия (файл старше ``session_active_seconds``) не открывает
+        SFTP и не пишет state — ноль ``connect()``/``list_files()``. Активная,
+        но насыщенная сессия тоже не ходит в сеть (см. ``network_needed``).
         """
+        if not self.is_active():
+            log.debug(
+                "%s: сессия спит (sid=%s, mtime старше %.0f с) — без SFTP",
+                self.label,
+                self._sid,
+                float(self._b.session_active_seconds),
+            )
+            return
         if not self.network_needed():
             log.debug(
                 "%s: сеть не нужна (sid=%s) — локальный такт",
@@ -221,14 +252,79 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
                 self._sid,
             )
             return
-        try:
-            self._queue_len_before_tick = len(self._queue_files())
-        except Exception:  # noqa: BLE001 — счётчик лога не должен мешать такту
-            self._queue_len_before_tick = 0
+        self._capture_tick_start()
         super().tick()
         # Манифест прочитан в этой сессии: дальше при насыщенной очереди сеть
         # можно не трогать (см. ``network_needed``).
         self._manifest_seen = True
+        self._track_stuck_pending()
+
+    def _capture_tick_start(self) -> None:
+        """Запомнить состояние до такта (для детекта прогресса и счётчика лога)."""
+        try:
+            self._queue_len_before_tick = len(self._queue_files())
+            self._wave_sig_before_tick = state.wave(self._cfg, self._sid)[0]
+            self._order_at_tick_start = state.get_pending_order(self._cfg, self._sid)
+        except Exception:  # noqa: BLE001 — снимок не должен мешать такту
+            self._queue_len_before_tick = 0
+            self._wave_sig_before_tick = ""
+            self._order_at_tick_start = ""
+
+    def _track_stuck_pending(self) -> None:
+        """Снять залипший ``pending``, если ``pending_order`` не приносит волну.
+
+        Счётчик растёт на тактах без прогресса (новая волна/доставка/снятие
+        ``pending`` его обнуляют; новый текст заказа — тоже). После
+        ``browser.pending_drop_ticks`` подряд снимаем ``pending``, чистим
+        ``pending_order`` и пишем WARNING с sid и запросом. ``0`` — выключено.
+        """
+        try:
+            limit = int(self._b.pending_drop_ticks)
+        except (TypeError, ValueError):
+            limit = 0
+        if limit <= 0:
+            return
+        try:
+            pending = self._is_pending()
+            order = self._order_at_tick_start or ""
+            if not pending:
+                self._pending_drop_ticks = 0
+                self._pending_drop_order = ""
+                return
+            if order and order != self._pending_drop_order:
+                # Новый заказ: старый счётчик к нему не применяем.
+                self._pending_drop_order = order
+                self._pending_drop_ticks = 0
+            elif not self._pending_drop_order:
+                # Обычный pending без отложенного заказа — не наш случай.
+                return
+            sig_now = state.wave(self._cfg, self._sid)[0]
+            queue_now = len(self._queue_files())
+            progressed = (
+                sig_now != self._wave_sig_before_tick
+                or queue_now > self._queue_len_before_tick
+            )
+            if progressed:
+                self._pending_drop_ticks = 0
+                return
+            self._pending_drop_ticks += 1
+            if self._pending_drop_ticks < limit:
+                return
+            query = self._pending_drop_order
+            self._set_pending(False)
+            state.clear_pending_order(self._cfg, self._sid)
+            self._pending_drop_ticks = 0
+            self._pending_drop_order = ""
+            log.warning(
+                "%s[sid=%s]: pending висит %d тактов без волны — снимаю "
+                "(запрос=%r)",
+                self.label,
+                self._sid,
+                limit,
+                query,
+            )
+        except Exception:  # noqa: BLE001 — сброс не должен ломать такт
+            log.debug("%s: не удалось отследить pending", self.label, exc_info=True)
 
     # --- хуки: очередь/волна в browser.state (на сессию) ------------------
     def _ensure_remote_dir(self, srv: MusicServer) -> None:
@@ -281,8 +377,13 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         флаг, как только сервер съел ``request.txt``, и счётчик тактов сбрасывался.
 
         Если сеть сессии не нужна (очередь полна, волны/заказа нет), период —
-        :data:`IDLE_POLL_INTERVAL` (60 с), иначе ``base``.
+        :data:`IDLE_POLL_INTERVAL` (60 с), иначе ``base``. Спящая сессия тоже
+        опрашивается редко: пока её не тронут, SFTP не нужен.
         """
+        if not self.is_active():
+            # Сессия спит: такт всё равно ничего не сделает — не будим цикл.
+            self._pending_since = None
+            return int(max(base, IDLE_POLL_INTERVAL))
         try:
             pending = self._is_pending()
         except Exception:  # noqa: BLE001 — состояние может быть недоступно

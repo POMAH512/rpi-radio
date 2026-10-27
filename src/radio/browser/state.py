@@ -116,6 +116,38 @@ def list_sessions(cfg: Config) -> list[str]:
     return out
 
 
+def session_mtime(cfg: Config, sid: str = "public") -> float | None:
+    """mtime файла сессии (``None`` — файла нет/не читается).
+
+    ``public`` живёт в легаси ``data/browser_state.json``, остальные — в
+    ``data/browser_sessions/<sid>.json``.
+    """
+    try:
+        return os.path.getmtime(_path(cfg, sid))
+    except OSError:
+        return None
+
+
+def is_active(cfg: Config, sid: str = "public", max_age: float = 900.0) -> bool:
+    """Трогали ли сессию за последние ``max_age`` секунд.
+
+    Признак активности — mtime файла сессии (его обновляет :func:`touch` на
+    любом HTTP-запросе с этим ``sid``). Файла нет — считаем сессию активной
+    (неизвестность не должна глушить первый такт/новую установку). ``max_age
+    <= 0`` отключает окно (всегда активно).
+    """
+    try:
+        max_age = float(max_age)
+    except (TypeError, ValueError):
+        return True
+    if max_age <= 0:
+        return True
+    mtime = session_mtime(cfg, sid)
+    if mtime is None:
+        return True
+    return (time.time() - mtime) <= max_age
+
+
 def _is_empty_data(data: dict) -> bool:
     """Сессия без очереди, волны и pending — фактически пустой огрызок."""
     if not data:

@@ -164,7 +164,17 @@ class WebContext:
         }
 
     def library_files(self) -> list[str]:
-        return library_util.library_files(self.cfg.paths.library)
+        """Аудио Библиотеки из ОБОИХ корней (SSD-first), как ``resolve_track``.
+
+        Раньше отдавалась только SD-папка. Теперь «Библиотека»/очередь видят и
+        SSD-архив (вложенные подпапки — по «голому» basename, его резолвит
+        ``resolve_track``); дубли схлопывает ``merged_audio_names`` (SSD
+        приоритетнее). Контракт элементов не меняется: это имена, а
+        ``song_view`` сам проставляет ``source`` ``disk``/``internal``.
+        """
+        return fetcher_mod.merged_audio_names(
+            self.cfg.paths.library, self.bcfg.archive_dir
+        )
 
     def library_path(self, rel) -> str | None:
         return library_util.library_path(self.cfg.paths.library, rel)

@@ -207,7 +207,10 @@ class AutoplayPolicy:
         # Сессия такта уже открыта (``WaveFetcher.tick`` передал её) — свою не заводим.
         server_ctx = nullcontext(srv) if srv is not None else self._server()
         with server_ctx as server:
-            files = server.list_files()
+            # Переиспользуем листинг такта (ОДИН ``list_files`` на такт); вне
+            # такта (прямой вызов) берём свежий снимок.
+            cached = getattr(self, "_tick_listing", None)
+            files = cached if cached is not None else server.list_files()
             untaken = sum(1 for n in files if n.lower().endswith(AUDIO_EXT))
             # НЕ заказываем новую волну, пока на сервере остались незабранные .ogg:
             # сервер при новой пачке СТИРАЕТ старые файлы, и последний трек текущей

@@ -160,6 +160,13 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         #: Момент (time.time()), с которого сессия ждёт волну: от него считается
         #: backoff опроса сервера (``next_interval``).
         self._pending_since: float | None = None
+        #: Читался ли серверный манифест хотя бы раз в этой сессии. ``False`` —
+        #: первый такт всегда идёт в сеть (иначе не узнать, есть ли волна).
+        self._manifest_seen: bool = False
+        #: Последнее состояние волны/очереди для INFO-лога (не спамим в простое).
+        self._last_wave_log: tuple | None = None
+        #: Длина очереди в начале такта — «сколько треков пришло» за такт.
+        self._queue_len_before_tick: int = 0
 
     # --- сервер -----------------------------------------------------------
     def _server(self) -> MusicServer:
@@ -168,6 +175,60 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             return self._server_factory(scfg)
         from .config import server_holder
         return MusicServer(server_holder(scfg))
+
+    # --- гейт «сеть не нужна» --------------------------------------------
+    def network_needed(self) -> bool:
+        """Нужен ли этой сессии SFTP на этом такте.
+
+        Сеть нужна, если хотя бы одно:
+
+        * ``pending`` — ждём волну/ответ сервера;
+        * в канале висит ``request.txt`` (``_request_present`` из прошлого
+          листинга — без нового соединения);
+        * очередь меньше ``list_target`` — нужен добор;
+        * есть отложенный пользовательский заказ (``pending_order``);
+        * серверный манифест ещё ни разу не читался в этой сессии.
+
+        Иначе сессия «насыщена»: достаточно локальной логики, соединение не
+        открываем (ноль ``connect()`` в простое).
+        """
+        try:
+            if self._is_pending():
+                return True
+            if self._request_present:
+                return True
+            if len(self._queue_files()) < self._list_target():
+                return True
+            if state.get_pending_order(self._cfg, self._sid):
+                return True
+            return not self._manifest_seen
+        except Exception:  # noqa: BLE001 — состояние может быть недоступно
+            # Неизвестность трактуем как «сеть нужна» (лучше лишний опрос, чем
+            # залипшая очередь).
+            return True
+
+    def tick(self) -> None:
+        """Такт сессии: в сеть — только если :meth:`network_needed`.
+
+        В простое (очередь полна, волна не в пути, заказов нет) SFTP не
+        открываем вообще — работает только локальное состояние. Это и есть
+        основной источник экономии подключений к серверу музыки.
+        """
+        if not self.network_needed():
+            log.debug(
+                "%s: сеть не нужна (sid=%s) — локальный такт",
+                self.label,
+                self._sid,
+            )
+            return
+        try:
+            self._queue_len_before_tick = len(self._queue_files())
+        except Exception:  # noqa: BLE001 — счётчик лога не должен мешать такту
+            self._queue_len_before_tick = 0
+        super().tick()
+        # Манифест прочитан в этой сессии: дальше при насыщенной очереди сеть
+        # можно не трогать (см. ``network_needed``).
+        self._manifest_seen = True
 
     # --- хуки: очередь/волна в browser.state (на сессию) ------------------
     def _ensure_remote_dir(self, srv: MusicServer) -> None:
@@ -178,7 +239,10 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             # fail-closed: ошибка листинга = «чурн» -> локальную волну НЕ вытесняем.
             # Поля счётчика НЕ трогаем (сохраняем прошлое свидетельство).
             self._tick_files = []
+            self._tick_listing = None
             return
+        # Листинг такта — один на такт (его же переиспользует ``tick``/автозаказ).
+        self._tick_listing = raw
         # Свежий снимок серверных .ogg: используется чурн-гвардом в ``_set_wave``.
         self._tick_files = [n for n in raw if n.lower().endswith(AUDIO_EXT)]
         # Свежий заказ (веб-форма/Telegram/наш re-issue) = request.txt absent->present:
@@ -215,6 +279,9 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
 
         Считаем по ВРЕМЕНИ, а не по числу тактов: ``_set_pending(False)`` гасит
         флаг, как только сервер съел ``request.txt``, и счётчик тактов сбрасывался.
+
+        Если сеть сессии не нужна (очередь полна, волны/заказа нет), период —
+        :data:`IDLE_POLL_INTERVAL` (60 с), иначе ``base``.
         """
         try:
             pending = self._is_pending()
@@ -222,7 +289,11 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             return base
         if not pending:
             self._pending_since = None
-            return base
+            try:
+                needed = self.network_needed()
+            except Exception:  # noqa: BLE001 — гейт не должен ломать цикл
+                return base
+            return base if needed else int(max(base, IDLE_POLL_INTERVAL))
         now = time.time()
         if self._pending_since is None:
             self._pending_since = now
@@ -317,11 +388,66 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
 
     def _after_tick(self, srv=None) -> None:
         """Автозаказ в ТОЙ ЖЕ сессии такта (второй SSH не открываем)."""
+        self._log_wave_state()
         self._maybe_request(srv=srv)
+
+    def _log_wave_state(self) -> None:
+        """INFO о приходе/доставке волны (один раз на изменение состояния).
+
+        Нужен для повторного замера: видно, сколько пунктов в очереди, сколько
+        ещё ожидается, был ли ``request.txt``, поднят ли ``pending`` и сколько
+        треков реально пришло с прошлого лога. В простое тактов нет вовсе, так
+        что строки не спамят.
+        """
+        try:
+            _sig, _titles, _cursor, _stall = state.wave(self._cfg, self._sid)
+            queue = state.get_queue(self._cfg, self._sid)
+            pending = self._is_pending()
+            expected = len(state.remaining(self._cfg, self._sid))
+            request = bool(self._request_present)
+            snapshot = (tuple(queue), _sig, pending, request)
+            if snapshot == self._last_wave_log:
+                return
+            arrived = max(0, len(queue) - self._queue_len_before_tick)
+            self._last_wave_log = snapshot
+            log.info(
+                "%s[sid=%s]: wave: пунктов %d, expected=%d, pending=%s, "
+                "request=%s, пришло %d",
+                self.label,
+                self._sid,
+                len(queue),
+                expected,
+                pending,
+                request,
+                arrived,
+            )
+        except Exception:  # noqa: BLE001 — лог не должен ломать такт
+            log.debug("%s: не удалось описать состояние волны", self.label, exc_info=True)
 
     def _after_download(self, name: str) -> None:
         """Серверный файл реально скачан → сервер/YouTube отработал."""
         state.set_download_health(self._cfg, self._sid, last_server_ok_ts=time.time())
+
+    def _library_names(self) -> list[str]:
+        """``known.txt``: объединённый пул SD-Библиотеки и SSD-архива.
+
+        База (``WaveFetcher``) отдаёт только SD — для 8081 это осознанный
+        инвариант. Браузерный канал видит ОБА корня (``merged_audio_names``:
+        SSD рекурсивно + SD, дедуп, SSD приоритетнее): сервер не должен качать
+        заново то, что уже лежит на SSD. Имена — как раньше: стем без
+        расширения; дубли схлопываются по ``normalize_title`` (тот же ключ, что
+        на сервере), пустые/шумовые записи отбрасываются.
+        """
+        out: list[str] = []
+        seen: set[str] = set()
+        for name in merged_audio_names(self._cfg.paths.library, self._b.archive_dir):
+            stem = library_util.basename_no_ext(name)
+            norm = titles.normalize_title(stem)
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            out.append(stem)
+        return sorted(out)
 
     def _library_match(self, title: str) -> str | None:
         """Резолв титула волны против Библиотеки.
@@ -402,6 +528,9 @@ class BrowserFetcher:
         watchdog сработает по таймауту.
         """
         self._stop = False
+        # Гигиена на старте: мусорные сессии (``sim-diag-*``, старые UUID) не
+        # должны переживать первый такт. Дальше — раз в ``_GC_INTERVAL``.
+        self._maybe_gc()
         while not self._stop:
             if heartbeat is not None:
                 heartbeat()
@@ -419,7 +548,9 @@ class BrowserFetcher:
         """Пауза до следующего такта: минимум по сессиям (backoff в ожидании).
 
         Одна сессия, ждущая волну, не должна тормозить остальные: берём
-        минимальный период среди активных фетчеров.
+        минимальный период среди активных фетчеров. Если сети не ждёт НИ ОДНА
+        сессия — спим :data:`IDLE_POLL_INTERVAL` (60 с); новая сессия появится
+        из HTTP-запроса и попадёт в следующий такт.
         """
         base = max(2, int(self._b.poll_interval or 10))
         try:
@@ -427,7 +558,9 @@ class BrowserFetcher:
         except Exception:  # noqa: BLE001 — backoff не должен ломать цикл
             log.debug("browser fetch: не удалось посчитать интервал", exc_info=True)
             return base
-        return max(2, min(intervals, default=base))
+        if not intervals:
+            return base
+        return max(2, min(intervals))
 
     def stop(self) -> None:
         self._stop = True
@@ -461,7 +594,24 @@ class BrowserFetcher:
         self._last_gc = now
         try:
             removed = state.gc(self._cfg, self._b.session_ttl_seconds, empty_ttl=_EMPTY_TTL)
-            if removed:
-                log.info("browser sessions gc: removed %d", removed)
         except Exception:  # noqa: BLE001 — уборка не должна ронять цикл
             log.debug("browser sessions gc failed", exc_info=True)
+            return
+        # Записи RAM-фетчеров удалённых сессий больше не нужны: иначе ``_fetchers``
+        # копит ``sim-diag-*``/старые UUID (и они участвуют в расчёте интервала).
+        try:
+            live = set(state.list_sessions(self._cfg))
+        except Exception:  # noqa: BLE001 — список сессий не критичен
+            live = set(self._fetchers)
+        if not self._b.multiuser:
+            # Легаси-канал обслуживается всегда, даже если файла состояния ещё нет.
+            live.add("public")
+        stale = [sid for sid in list(self._fetchers) if sid not in live]
+        for sid in stale:
+            self._fetchers.pop(sid, None)
+        if removed or stale:
+            log.info(
+                "browser sessions gc: removed %d, fetch state dropped %d",
+                removed,
+                len(stale),
+            )

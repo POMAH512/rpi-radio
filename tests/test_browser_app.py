@@ -3620,10 +3620,21 @@ class CountingServer(FakeServer):
     def __init__(self, files=None, manifest=""):
         super().__init__(files=files, manifest=manifest)
         self.opened = 0
+        self.listed = 0
+        self.text_puts: list[str] = []
 
     def __enter__(self):
         self.opened += 1
         return self
+
+    def list_files(self):
+        self.listed += 1
+        return super().list_files()
+
+    def put_text(self, name, text):
+        self.text_puts.append(name)
+        return super().put_text(name, text)
+
 
 
 def test_tick_uses_one_server_session(cfg):
@@ -3710,3 +3721,158 @@ def test_next_interval_takes_min_across_sessions(cfg):
 
     state.set_pending(cfg, False, sid="bob")
     assert f._next_interval() == 30
+
+
+# --- экономия подключений: гейт «сеть не нужна», один листинг/known на такт ---
+
+def _idle_fetcher(cfg):
+    """Фетчер с полной очередью и неисчерпанной волной (сеть не нужна)."""
+    state.set_queue(cfg, ["Q1.ogg", "Q2.ogg", "Q3.ogg"])
+    state.set_wave(cfg, "full", ["T1", "T2", "T3"])   # remaining 3 > refill_at
+    server = CountingServer(files={}, manifest="T1\nT2\nT3\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+    fe.tick()                                          # первый такт: манифест ещё не читали
+    return f, fe, server
+
+
+def test_idle_tick_does_not_open_sftp(cfg):
+    """Насыщенная сессия в простое не открывает SFTP вообще (ноль connect)."""
+    f, fe, server = _idle_fetcher(cfg)
+    assert fe.network_needed() is False
+    opened, listed = server.opened, server.listed
+    f.tick()
+    assert server.opened == opened                      # нового connect() нет
+    assert server.listed == listed                      # и list_files тоже
+    assert f._next_interval() == int(fetcher_mod.IDLE_POLL_INTERVAL)
+    assert fe.next_interval(10) == int(fetcher_mod.IDLE_POLL_INTERVAL)
+
+
+def test_network_needed_reasons(cfg):
+    """Гейт включает сеть на pending, request.txt, недобор и отложенный заказ."""
+    f, fe, server = _idle_fetcher(cfg)
+    assert fe.network_needed() is False
+
+    state.set_pending(cfg, True, ttl=100)
+    assert fe.network_needed() is True
+    state.set_pending(cfg, False)
+
+    fe._request_present = True                          # из прошлого листинга
+    assert fe.network_needed() is True
+    fe._request_present = False
+
+    state.set_pending_order(cfg, "рок")
+    assert fe.network_needed() is True
+    state.clear_pending_order(cfg)
+
+    state.remove_items(cfg, ["Q3.ogg"])                 # очередь < list_target
+    assert fe.network_needed() is True
+
+
+def test_tick_uses_one_list_and_one_known_push(cfg):
+    """Успешный такт: ровно один ``list_files`` и один push ``known.txt``."""
+    (Path(cfg.paths.library) / "A.ogg").write_bytes(b"x")
+    server = CountingServer(files={"A.ogg": b"x"}, manifest="A\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f.tick()
+
+    assert server.opened == 1
+    assert server.listed == 1
+    assert server.text_puts.count("known.txt") == 1
+    assert state.get_queue(cfg) == ["A.ogg"]
+
+
+def test_known_includes_merged_sd_ssd_pool(cfg, tmp_path):
+    """known.txt: SSD-треки тоже, дубли SD+SSD схлопнуты, мусор отфильтрован."""
+    (Path(cfg.paths.library) / "SD Only.ogg").write_bytes(b"x")
+    (Path(cfg.paths.library) / "Both.ogg").write_bytes(b"x")
+    (Path(cfg.paths.library) / "@@@.ogg").write_bytes(b"x")
+    arc = tmp_path / "archive"
+    (arc / "nested").mkdir(parents=True)
+    (arc / "SSD Only.ogg").write_bytes(b"x")
+    (arc / "Both.mp3").write_bytes(b"x")                # тот же стем иной формат
+    (arc / "nested" / "Deep SSD.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    server = FakeServer(files={}, manifest="")
+    f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
+    fe = f._fetcher("public")
+
+    names = fe._library_names()
+    assert "SD Only" in names
+    assert "SSD Only" in names
+    assert "Deep SSD" in names                          # вложенный SSD — по basename
+    assert names.count("Both") == 1                     # дедуп SD+SSD
+    assert "@@@" not in names                           # пустая нормализация
+
+    f.tick()                                           # known.txt уходит за такт
+    known = set((server.texts.get("known.txt") or "").splitlines())
+    assert {"SD Only", "SSD Only", "Deep SSD", "Both"} <= known
+    assert "@@@" not in known
+
+
+def test_library_files_merges_ssd_first(cfg, tmp_path):
+    """«Библиотека» видит оба корня: SSD-first, без дублей, source disk/internal."""
+    (Path(cfg.paths.library) / "ZZZ SD.ogg").write_bytes(b"x")
+    (Path(cfg.paths.library) / "Dup.ogg").write_bytes(b"x")
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "AAA SSD.ogg").write_bytes(b"x")
+    (arc / "Dup.ogg").write_bytes(b"x")
+    bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    items = client.get("/api/browser/library").get_json()["items"]
+    ids = [it["id"] for it in items]
+    assert ids == ["AAA SSD.ogg", "Dup.ogg", "ZZZ SD.ogg"]   # SSD-first, дубль один
+    sources = {it["id"]: it["source"] for it in items}
+    assert sources["AAA SSD.ogg"] == "disk"
+    assert sources["Dup.ogg"] == "disk"                      # SSD приоритетнее SD
+    assert sources["ZZZ SD.ogg"] == "internal"
+
+
+def test_gc_drops_fetchers_of_removed_sessions(cfg):
+    """GC удаляет RAM-записи сессий, которых больше нет в state.list_sessions."""
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: FakeServer())
+    f._fetcher("stale")
+    f._fetcher("live")
+    state.touch(cfg, "live")                            # живая сессия на диске
+
+    f._last_gc = 0.0                                    # форсируем GC
+    f._maybe_gc()
+
+    assert "stale" not in f._fetchers
+    assert "live" in f._fetchers
+
+
+def test_run_forever_gc_once_at_startup(cfg, monkeypatch):
+    """Гигиена сессий выполняется сразу при старте цикла (один раз)."""
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg))
+    calls: list[int] = []
+    monkeypatch.setattr(f, "_maybe_gc", lambda: calls.append(1))
+    monkeypatch.setattr(f, "tick", lambda: f.stop())
+
+    f.run_forever()
+
+    assert calls == [1]
+
+
+def test_wave_state_logged_on_arrival_not_idle(cfg, caplog):
+    """INFO о волне — на изменение (приход/доставка), не на каждом такте."""
+    (Path(cfg.paths.library) / "A.ogg").write_bytes(b"x")
+    server = CountingServer(files={"B.ogg": b"x"}, manifest="A\nB\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    with caplog.at_level(logging.INFO, logger="radio.browser.fetcher"):
+        f.tick()
+    lines = [r.getMessage() for r in caplog.records if "wave:" in r.getMessage()]
+    assert len(lines) == 1
+    assert "пунктов 2" in lines[0]
+    assert "пришло 2" in lines[0]
+    assert "pending=False" in lines[0]
+
+    # В простое такта нет вовсе — новых строк не появляется.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="radio.browser.fetcher"):
+        f.tick()
+    assert not [r for r in caplog.records if "wave:" in r.getMessage()]

@@ -48,6 +48,10 @@ class WaveFetcher:
     def __init__(self, cfg: Config):
         self._cfg = cfg
         self._stop = False
+        #: Свежий листинг канала за текущий такт: ОДИН ``list_files`` на такт
+        #: (заполняет ``_ensure_remote_dir``/``_server_listing``, сбрасывается в
+        #: конце такта). ``None`` = листинга ещё не было в этом такте.
+        self._tick_listing: list[str] | None = None
         #: хэш последнего выложенного ``known.txt`` (для дедупа записи)
         self._known_sig: str | None = None
         #: подпись последнего ПУСТОГО манифеста: о пустой волне предупреждаем
@@ -215,33 +219,54 @@ class WaveFetcher:
         new_wave = False
         request_gone = False
         waited: float | None = None
-        with self._server() as srv:
-            self._ensure_remote_dir(srv)
-            self._sync_known(srv)
-            available = [n for n in srv.list_files() if n.lower().endswith(AUDIO_EXT)]
-            sig, titles_list = self._read_manifest(srv)
-            new_wave = self._set_wave(sig, titles_list)
-            added = self._replenish(srv, available)
-            # Запрос сервер уже скушал (нет request.txt) — значит волна сформирована.
-            request_gone = bool(titles_list) and not srv.exists(self._request_name())
-            # Время ожидания считаем ДО снятия pending: ``_set_pending(False)``
-            # сбрасывает часы запроса.
-            waited = self._waited_seconds()
-            if added or new_wave or request_gone:
-                # Волна пришла или в список добавился трек — загрузка окончена.
-                self._set_pending(False)
-            if new_wave:
-                self._log_wave_arrival(titles_list, available, waited)
-                self._last_empty_sig = None
-            elif not titles_list and sig != self._last_empty_sig:
-                # Пустой манифест хранилище игнорирует (волну не стирает), поэтому
-                # «новым» он виден только по сырому sig — предупреждаем один раз.
-                self._last_empty_sig = sig
-                self._log_wave_arrival(titles_list, available, waited)
-            elif titles_list:
-                self._last_empty_sig = None
-            # Автозаказ — в ТОЙ ЖЕ сессии такта: второй SSH на такт не нужен.
-            self._after_tick(srv)
+        self._tick_listing = None
+        try:
+            with self._server() as srv:
+                self._ensure_remote_dir(srv)
+                # ОДИН листинг на такт: ``_ensure_remote_dir`` мог уже получить его
+                # (браузерный канал), иначе берём здесь; ``_maybe_request``
+                # переиспользует этот же снимок вместо третьего ``list_files``.
+                available = [
+                    n for n in self._server_listing(srv) if n.lower().endswith(AUDIO_EXT)
+                ]
+                sig, titles_list = self._read_manifest(srv)
+                new_wave = self._set_wave(sig, titles_list)
+                added = self._replenish(srv, available)
+                # Запрос сервер уже скушал (нет request.txt) — значит волна сформирована.
+                request_gone = bool(titles_list) and not srv.exists(self._request_name())
+                # Время ожидания считаем ДО снятия pending: ``_set_pending(False)``
+                # сбрасывает часы запроса.
+                waited = self._waited_seconds()
+                if added or new_wave or request_gone:
+                    # Волна пришла или в список добавился трек — загрузка окончена.
+                    self._set_pending(False)
+                if new_wave:
+                    self._log_wave_arrival(titles_list, available, waited)
+                    self._last_empty_sig = None
+                elif not titles_list and sig != self._last_empty_sig:
+                    # Пустой манифест хранилище игнорирует (волну не стирает), поэтому
+                    # «новым» он виден только по сырому sig — предупреждаем один раз.
+                    self._last_empty_sig = sig
+                    self._log_wave_arrival(titles_list, available, waited)
+                elif titles_list:
+                    self._last_empty_sig = None
+                # ``known.txt`` — ОДИН раз за такт, в конце (после скачивания):
+                # запись на каждый файл давала лишние SFTP-операции.
+                self._sync_known(srv)
+                # Автозаказ — в ТОЙ ЖЕ сессии такта: второй SSH на такт не нужен.
+                self._after_tick(srv)
+        finally:
+            self._tick_listing = None
+
+    def _server_listing(self, srv: MusicServer) -> list[str]:
+        """Файлы канала за такт (кэш такта): ровно один ``list_files``.
+
+        ``_ensure_remote_dir`` подкласса может положить снимок раньше (у браузера
+        он нужен для чурн-гварда); здесь — страховка/базовый путь.
+        """
+        if self._tick_listing is None:
+            self._tick_listing = srv.list_files()
+        return self._tick_listing
 
     # --- пополнение списка ------------------------------------------------
     def _replenish(self, srv: MusicServer, available: list[str]) -> bool:
@@ -507,19 +532,14 @@ class WaveFetcher:
         return True
 
     def _take_from_server(self, srv: MusicServer, name: str) -> bool:
-        """Скачать ``name``, забрать обложку, удалить на сервере, добавить в список."""
+        """Скачать ``name``, забрать обложку, удалить на сервере, добавить в список.
+
+        ``known.txt`` здесь НЕ выкладываем: за такт он пушится один раз в конце
+        (:meth:`tick`), если содержимое изменилось (см. ``_sync_known``).
+        """
         if not self._download_to_library(srv, name):
             return False
-        ok = self._add_local(name)
-        if ok:
-            # Сразу обновляем серверный ``known.txt``: следующий такт/волна не
-            # должна повторно качать уже имеющийся трек. Сбой выкладки не должен
-            # ломать добор — ``_sync_known`` сам глотает ошибки, плюс страховка.
-            try:
-                self._sync_known(srv)
-            except Exception:  # noqa: BLE001 — служебный файл не ломает забор
-                log.debug("%s: eager known.txt push failed", self.label, exc_info=True)
-        return ok
+        return self._add_local(name)
 
     def _maybe_cover(self, srv: MusicServer, audio_name: str) -> None:
         """Забрать парную ``.jpg``-обложку, если она есть (и не забрана)."""

@@ -177,6 +177,11 @@
         else if (this._source === "playlist" && window.RadioLibraryPlayer) window.RadioLibraryPlayer.onEnded();
       });
       this._audio.addEventListener("play", () => { state.now.state = "play"; renderNow(state.now); });
+      // Трек не декодируется (битый файл / формат не поддержан браузером):
+      // события "ended" в этом случае НЕ будет, и без обработчика плеер молча
+      // залипал на одном треке (случай 28.10.2026: .flac из YandexMusic).
+      this._audio.addEventListener("error", () => this._recoverAudioError());
+      this._audio.addEventListener("playing", () => { this._errors = 0; });
       this._audio.addEventListener("pause", () => { if (!this._audio.ended) { state.now.state = "pause"; renderNow(state.now); } });
       this._audio.addEventListener("loadedmetadata", () => syncProgress(true));
       this._audio.addEventListener("durationchange", () => syncProgress(true));
@@ -296,6 +301,26 @@
       this._history.length = 0;
       this._future.length = 0;
       state.now = { state: "stop", source: this._source, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false };
+    },
+
+    // Ошибка декодирования/загрузки трека: пропускаем его, но не больше трёх
+    // подряд (иначе битый плейлист крутится вечно). Для плейлиста — «следующий»
+    // внутри него, для очереди радио — следующий пункт.
+    _recoverAudioError() {
+      if (!this._audio || !this._audio.error) return;   // сброс src/abort — не ошибка
+      if (!this._audio.getAttribute("src")) return;
+      this._errors = (this._errors || 0) + 1;
+      if (this._errors > 3) {
+        this._errors = 0;
+        toast("Не удалось воспроизвести трек", "error");
+        return;
+      }
+      toast("Трек не воспроизводится — пропускаю", "error");
+      if (this._source === "playlist" && window.RadioLibraryPlayer) {
+        window.RadioLibraryPlayer.next();
+        return;
+      }
+      if (this._source === "song") this._goNext();
     },
 
     async control(action) {

@@ -66,10 +66,15 @@ def prune_missing(cfg: Config, bcfg, sid: str = "public") -> list[str]:
         if any(root and os.path.isfile(os.path.join(root, name)) for root in roots)
     ]
     if len(live) != len(names):
+        live_set = set(live)
+        dropped = [n for n in names if n not in live_set]
+        # Имена в логе — единственный след, если файл убрал кто-то снаружи
+        # (ночная выкладка на SSD, чистка дублей, ручное удаление по шаре).
         log.info(
-            "browser queue[sid=%s]: вычищено исчезнувших файлов: %d",
+            "browser queue[sid=%s]: вычищено исчезнувших файлов: %d (%s)",
             sid,
-            len(names) - len(live),
+            len(dropped),
+            "; ".join(dropped[:5]) + (" …" if len(dropped) > 5 else ""),
         )
         state.set_queue(cfg, live, sid=sid)
     return live

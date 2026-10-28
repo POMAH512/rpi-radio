@@ -1683,6 +1683,17 @@ def test_queue_view_drops_missing_files(cfg):
     assert state.get_queue(cfg, "alice") == ["here.ogg"]
 
 
+def test_prune_missing_logs_dropped_names(cfg, caplog):
+    """Имя вычищенного пункта попадает в лог (след, кто убрал файл)."""
+    (Path(cfg.paths.library) / "here.ogg").write_bytes(b"x")
+    state.set_queue(cfg, ["gone.ogg", "here.ogg"], sid="alice")
+    with caplog.at_level(logging.INFO, logger="radio.browser.fetcher"):
+        live = fetcher_mod.prune_missing(cfg, _bcfg(), "alice")
+    assert live == ["here.ogg"]
+    assert state.get_queue(cfg, "alice") == ["here.ogg"]
+    assert any("gone.ogg" in r.getMessage() for r in caplog.records)
+
+
 def test_index_has_audio_and_cache_bust(cfg):
     client = _client(cfg, FakeServer())
     html = client.get("/").get_data(as_text=True)

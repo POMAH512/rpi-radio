@@ -42,6 +42,39 @@ from .fetcher_policies import (  # noqa: F401 — реэкспорт для те
 
 log = logging.getLogger(__name__)
 
+
+def prune_missing(cfg: Config, bcfg, sid: str = "public") -> list[str]:
+    """Очередь сессии без «призраков» — только имена, у которых есть файл.
+
+    Файлы исчезают не только через наш ``/api/browser/library/delete``: шары
+    SSD и SD открыты на запись, и треки удаляют прямо там (это задумано — ночной
+    ``music_pipeline`` даже prune'ит reco.db именно по таким ручным удалениям).
+    Сохранённая очередь об этом не знает: удалённый трек остаётся «текущим»,
+    клиент получает пункт с ``source: null`` и кнопка play молча ничего не
+    делает (случай 28.10.2026: `BOOKER & STED.D - RUSSKY RAP (клип).ogg`).
+
+    Поэтому очередь сверяется с диском при каждом чтении: найденные призраки
+    сразу вычищаются из состояния. Возвращает живой список.
+    """
+    names = state.get_queue(cfg, sid)
+    if not names:
+        return names
+    roots = [cfg.paths.library, getattr(bcfg, "archive_dir", "") or ""]
+    live = [
+        name
+        for name in names
+        if any(root and os.path.isfile(os.path.join(root, name)) for root in roots)
+    ]
+    if len(live) != len(names):
+        log.info(
+            "browser queue[sid=%s]: вычищено исчезнувших файлов: %d",
+            sid,
+            len(names) - len(live),
+        )
+        state.set_queue(cfg, live, sid=sid)
+    return live
+
+
 #: Как часто (сек) в многопользовательском режиме чистим старые сессии.
 _GC_INTERVAL = 3600.0
 #: Пустые сессии (нет очереди/волны/pending) удаляем раньше общего TTL.
@@ -454,7 +487,10 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         return bool(self._b.push_known)
 
     def _queue_files(self) -> list[str]:
-        return state.get_queue(self._cfg, self._sid)
+        # Сверка с диском на каждом чтении: трек могли удалить прямо на шаре
+        # (см. ``prune_missing``). Призрак иначе занимает слот в очереди и как
+        # «текущий» ломает play.
+        return prune_missing(self._cfg, self._b, self._sid)
 
     def _add_local(self, name: str) -> bool:
         ok = state.add_local(self._cfg, name, self._sid)

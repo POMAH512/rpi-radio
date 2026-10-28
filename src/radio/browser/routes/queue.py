@@ -12,6 +12,7 @@ from flask import Blueprint, jsonify, request
 
 from ... import stations as stations_mod, titles
 from .. import state
+from ..fetcher import prune_missing
 
 
 def create_queue_bp(ctx) -> Blueprint:
@@ -21,23 +22,19 @@ def create_queue_bp(ctx) -> Blueprint:
     def api_queue():
         # Read-only: чужой sid не должен создавать файл сессии (см. _sid).
         sid = ctx.sid(touch=False)
-        queue = state.get_queue(ctx.cfg, sid)
+        # Очередь сверяем с диском: удалённый напрямую на шаре трек иначе
+        # остаётся «текущим», клиент получает ``source: null`` и play молчит
+        # (см. ``fetcher.prune_missing``).
+        queue = prune_missing(ctx.cfg, ctx.bcfg, sid)
         items = []
-        kept: list[str] = []
         for name in queue:
             view = ctx.song_view(name)
             if view.get("source") is None:
-                # Файла нет (удалён из Библиотеки/SSD, не докачался) — пункт
-                # неиграемый. Как «текущий» он ещё и ломал кнопку play: клиент
-                # получал ``source: null`` и молча ничего не делал (баг
-                # 28.10.2026). Не отдаём призрак и вычищаем его из очереди.
+                # Файл есть, но не резолвится (неподдерживаемый формат и т.п.) —
+                # неиграемый пункт не отдаём.
                 continue
-            view["removable"] = bool(kept)
+            view["removable"] = bool(items)
             items.append(view)
-            kept.append(name)
-        if len(kept) != len(queue):
-            state.set_queue(ctx.cfg, kept, sid=sid)
-            queue = kept
         # Хвост — только ЕЩЁ НЕ забранные пункты волны (от курсора), как на 8081.
         # Если показывать весь манифест, уже проигранные/забранные пункты всплывают
         # в хвосте заново — список выглядит полным, хотя очередь пуста.

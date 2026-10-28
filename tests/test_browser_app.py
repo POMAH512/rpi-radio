@@ -3754,6 +3754,7 @@ def test_next_interval_takes_min_across_sessions(cfg):
 
 def _idle_fetcher(cfg):
     """Фетчер с полной очередью и неисчерпанной волной (сеть не нужна)."""
+    _library_files(cfg, "Q1.ogg", "Q2.ogg", "Q3.ogg")
     state.set_queue(cfg, ["Q1.ogg", "Q2.ogg", "Q3.ogg"])
     state.set_wave(cfg, "full", ["T1", "T2", "T3"])   # remaining 3 > refill_at
     server = CountingServer(files={}, manifest="T1\nT2\nT3\n")
@@ -4159,6 +4160,7 @@ def _stuck_order_fetcher(cfg, limit=3):
     bcfg = dataclasses.replace(
         _bcfg(), pending_drop_ticks=limit, order_takeover_seconds=9999
     )
+    _library_files(cfg, "A.ogg", "B.ogg", "C.ogg")
     state.set_queue(cfg, ["A.ogg", "B.ogg", "C.ogg"])    # полная очередь
     state.set_pending(cfg, False)                        # «Загружаю…» НЕ висит
     state.set_pending_order(cfg, "заточка пол это лава")
@@ -4236,6 +4238,7 @@ def test_queue_growth_resets_stuck_order_counter(cfg):
     bcfg = dataclasses.replace(
         _bcfg(), pending_drop_ticks=5, order_takeover_seconds=9999
     )
+    _library_files(cfg, "A.ogg", "B.ogg")
     state.set_queue(cfg, ["A.ogg", "B.ogg"])             # 2 < list_target
     state.set_pending(cfg, False)
     state.set_pending_order(cfg, "заказ")

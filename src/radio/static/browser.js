@@ -204,8 +204,13 @@
       if (n.source === "playlist") { n.has_next = true; n.has_prev = true; return; }
       if (n.source === "song") {
         const idx = this._ordersLocal.findIndex((q) => q.id === this._currentId);
+        // «Назад» доступен только если есть КУДА возвращаться: трек из истории,
+        // который всё ещё лежит в буфере, либо предыдущий пункт очереди. Иначе
+        // (единственный трек в буфере) кнопка выключена — см. _goPrev.
+        const ids = new Set(this._ordersLocal.map((q) => q.id));
+        const hist = this._history.some((h) => ids.has(h.id));
         n.has_next = this._future.length > 0 || (idx >= 0 && idx < this._ordersLocal.length - 1);
-        n.has_prev = this._history.length > 0 || idx > 0;
+        n.has_prev = hist || idx > 0;
       } else { n.has_next = false; n.has_prev = false; }
     },
 
@@ -384,18 +389,30 @@
       if (idx >= 0 && idx < this._ordersLocal.length - 1) await this.advance();
     },
 
-    // «Назад»: возврат к предыдущему проигранному треку; если истории нет —
-    // начинаем текущий трек сначала (для живого потока не вызывается).
+    // «Назад»: только к треку, который РЕАЛЬНО есть в текущем буфере.
+    // Очередь радио расходуется вперёд (advance), а «история» могла ссылаться на
+    // трек, которого в буфере уже нет (его забрали/удалили снаружи) — возврат в
+    // него ломал play. Одиночный трек в буфере → «назад» ничего не делает и НЕ
+    // перематывает текущий в начало (для перемотки есть полоса прогресса).
     _goPrev() {
-      if (this._history.length) {
+      const ids = new Set(this._ordersLocal.map((q) => q.id));
+      while (this._history.length) {
         const item = this._history.pop();
+        if (!ids.has(item.id)) continue;
         if (this._currentId && this._currentId !== item.id) {
           this._future.push({ id: this._currentId, title: state.now.title, subtitle: state.now.subtitle, hasCover: this._hasCover });
         }
         this._playFile(item.id, item.title, item.subtitle, item.hasCover, true);
         return;
       }
-      if (this._audio) this._audio.currentTime = 0;
+      const idx = this._ordersLocal.findIndex((q) => q.id === this._currentId);
+      if (idx > 0) {
+        const item = this._ordersLocal[idx - 1];
+        if (this._currentId && this._currentId !== item.id) {
+          this._future.push({ id: this._currentId, title: state.now.title, subtitle: state.now.subtitle, hasCover: this._hasCover });
+        }
+        this._playFile(item.id, item.title, item.subtitle, item.cover, true);
+      }
     },
 
     // Autoplay-возобновление: приехали треки — играем фронт.

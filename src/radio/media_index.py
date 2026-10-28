@@ -19,6 +19,7 @@ SD → SSD, а пользователь может удалить файл ми�
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -165,15 +166,38 @@ def _source(root_name: Any) -> str:
     return _SOURCES.get(str(root_name or ""), "internal")
 
 
+#: Кэш разобранного индекса: путь -> (mtime, size, данные).
+#:
+#: Индекс на живой библиотеке — мегабайты JSON, а читается он на КАЖДЫЙ запрос
+#: трека/очереди. Без кэша это парсинг мегабайтов на каждое открытие аудио.
+#: ``load`` отдаёт разделяемый объект: его НЕЛЬЗЯ мутировать — для изменений есть
+#: :func:`_mutable`.
+_CACHE: dict[str, tuple[float, int, dict]] = {}
+
+
+def _mutable(cfg: Config) -> dict:
+    """Глубокая копия индекса для чтения-изменения-записи."""
+    return copy.deepcopy(load(cfg))
+
+
 def load(cfg: Config) -> dict:
-    """Прочитать индекс; на missing/битом файле вернуть пустой скелет."""
+    """Прочитать индекс (с кэшем по mtime/size); при ошибке — пустой скелет.
+
+    Возвращаемый словарь разделяемый и доступен только для чтения. Нужны
+    изменения — :func:`_mutable` и :func:`save`.
+    """
     path = index_path(cfg)
+    try:
+        st = os.stat(path)
+    except OSError:
+        log.debug("media_index: нет файла %s", path)
+        return _empty()
+    cached = _CACHE.get(path)
+    if cached is not None and cached[0] == st.st_mtime and cached[1] == st.st_size:
+        return cached[2]
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-    except FileNotFoundError:
-        log.debug("media_index: нет файла %s", path)
-        return _empty()
     except (OSError, ValueError) as exc:
         log.debug("media_index: не читается %s: %s", path, exc)
         return _empty()
@@ -185,6 +209,7 @@ def load(cfg: Config) -> dict:
     data.setdefault("schema", SCHEMA)
     data.setdefault("built_at", 0.0)
     data["entries"] = [e for e in data["entries"] if isinstance(e, dict)]
+    _CACHE[path] = (st.st_mtime, st.st_size, data)
     return data
 
 
@@ -202,6 +227,14 @@ def save(cfg: Config, data: dict) -> None:
             os.replace(tmp, path)
         except Exception as exc:  # noqa: BLE001 - индекс не должен ронять канал
             log.exception("media_index: не удалось сохранить индекс: %s", exc)
+            return
+        # Кэш сразу отражает записанное: иначе следующий lookup подхватит
+        # старую копию по mtime (в пределах одной секунды mtime мог не измениться).
+        try:
+            st = os.stat(path)
+            _CACHE[path] = (st.st_mtime, st.st_size, data)
+        except OSError:
+            _CACHE.pop(path, None)
 
 
 def _scan(root_name: str, root: str, *, recursive: bool) -> list[dict]:
@@ -274,12 +307,19 @@ def _candidates(entries: list[dict], keys: set[str]) -> list[dict]:
 
 
 def _drop_dead(cfg: Config, data: dict, dead: list[dict]) -> None:
-    """Убрать исчезнувшие записи из индекса и сохранить его."""
+    """Убрать исчезнувшие записи из индекса и сохранить его (без мутации входа).
+
+    ``data`` может быть разделяемым кэшем из :func:`load` — поэтому правим
+    копию, а не исходный словарь.
+    """
     if not dead:
         return
     dead_ids = {id(e) for e in dead}
-    data["entries"] = [e for e in data.get("entries", []) if id(e) not in dead_ids]
-    save(cfg, data)
+    pruned = dict(data)
+    pruned["entries"] = [
+        e for e in data.get("entries", []) if id(e) not in dead_ids
+    ]
+    save(cfg, pruned)
 
 
 def _resolve(
@@ -389,7 +429,7 @@ def add(cfg: Config, bcfg: Any, abs_path: str) -> None:
     if entry is None:
         return
     with _LOCK:
-        data = load(cfg)
+        data = _mutable(cfg)
         kept = [
             e
             for e in data["entries"]
@@ -407,7 +447,7 @@ def remove(cfg: Config, key: str) -> int:
     if not _norm_key(key):
         return 0
     with _LOCK:
-        data = load(cfg)
+        data = _mutable(cfg)
         kept = [e for e in data["entries"] if _entry_key(e) not in want]
         removed = len(data["entries"]) - len(kept)
         if removed:
@@ -419,7 +459,7 @@ def remove(cfg: Config, key: str) -> int:
 def prune(cfg: Config, bcfg: Any) -> list[str]:
     """Вычистить записи, чьих файлов больше нет; вернуть их ключи."""
     with _LOCK:
-        data = load(cfg)
+        data = _mutable(cfg)
         roots = _root_paths(cfg, bcfg)
         kept: list[dict] = []
         removed: list[str] = []

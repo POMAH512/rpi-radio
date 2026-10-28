@@ -24,7 +24,7 @@ def create_queue_bp(ctx) -> Blueprint:
         queue = state.get_queue(ctx.cfg, sid)
         items = []
         kept: list[str] = []
-        for idx, name in enumerate(queue):
+        for name in queue:
             view = ctx.song_view(name)
             if view.get("source") is None:
                 # Файла нет (удалён из Библиотеки/SSD, не докачался) — пункт

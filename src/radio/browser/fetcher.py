@@ -27,7 +27,7 @@ import logging
 import os
 import time
 
-from .. import library_util, titles
+from .. import library_util, media_index, titles
 from ..config import Config
 from ..server_client import MusicServer
 from ..wave_fetcher import AUDIO_EXT, WaveFetcher
@@ -43,45 +43,81 @@ from .fetcher_policies import (  # noqa: F401 — реэкспорт для те
 log = logging.getLogger(__name__)
 
 
-def prune_missing(cfg: Config, bcfg, sid: str = "public") -> list[str]:
-    """Очередь сессии без «призраков» — только имена, у которых есть файл.
+def _rel_key(cfg: Config, bcfg, abs_path: str) -> str:
+    """Ключ трека — posix-relpath внутри СВОЕГО корня (SSD приоритетнее)."""
+    for root in (getattr(bcfg, "archive_dir", "") or "", cfg.paths.library):
+        if not root:
+            continue
+        base = os.path.realpath(str(root))
+        full = os.path.realpath(str(abs_path))
+        if full.startswith(base + os.sep):
+            return os.path.relpath(full, base).replace(os.sep, "/")
+    return os.path.basename(str(abs_path))
 
-    Файлы исчезают не только через наш ``/api/browser/library/delete``: шары
-    SSD и SD открыты на запись, и треки удаляют прямо там (это задумано — ночной
-    ``music_pipeline`` даже prune'ит reco.db именно по таким ручным удалениям).
-    Сохранённая очередь об этом не знает: удалённый трек остаётся «текущим»,
-    клиент получает пункт с ``source: null`` и кнопка play молча ничего не
-    делает (случай 28.10.2026: `BOOKER & STED.D - RUSSKY RAP (клип).ogg`).
 
-    Поэтому очередь сверяется с диском при каждом чтении: найденные призраки
-    сразу вычищаются из состояния. Возвращает живой список.
+def reconcile_queue(cfg: Config, bcfg, sid: str = "public") -> list[str]:
+    """Очередь сессии: только живые треки, ключи канонизированы (relpath).
+
+    Единственная точка сверки состояния с диском. Делает три вещи:
+
+    * вычищает «призраков» — пункты, чьего файла больше нет (файлы исчезают
+      снаружи: ночная выкладка SD→SSD, чистка дублей, правки по шаре);
+    * переводит старые ключи (basename) в позиционные relpath'ы внутри корня —
+      это убирает неоднозначность «два файла с одним именем» и делает «где
+      лежит» данными каталога, а не догадкой;
+    * схлопывает дубли по ключу.
+
+    Каталог (``media_index``) сам лечит протухшие записи и пишет лог, поэтому
+    здесь достаточно INFO о том, что именно изменилось в очереди.
     """
     names = state.get_queue(cfg, sid)
     if not names:
         return names
-    roots = [cfg.paths.library, getattr(bcfg, "archive_dir", "") or ""]
-    live = [
-        name
-        for name in names
-        if any(root and os.path.isfile(os.path.join(root, name)) for root in roots)
-    ]
-    if len(live) != len(names):
-        live_set = set(live)
-        dropped = [n for n in names if n not in live_set]
-        # Имена в логе — единственный след, если файл убрал кто-то снаружи
-        # (ночная выкладка на SSD, чистка дублей, ручное удаление по шаре).
-        log.info(
-            "browser queue[sid=%s]: вычищено исчезнувших файлов: %d (%s)",
-            sid,
-            len(dropped),
-            "; ".join(dropped[:5]) + (" …" if len(dropped) > 5 else ""),
-        )
-        state.set_queue(cfg, live, sid=sid)
-    return live
+    out: list[str] = []
+    seen: set[str] = set()
+    dropped: list[str] = []
+    remapped: list[tuple[str, str]] = []
+    for name in names:
+        hit = media_index.lookup(cfg, bcfg, name)
+        if hit is None and "/" not in name:
+            # Легаси-ключ: голый basename мог указывать на вложенный SSD-трек.
+            hit = media_index.resolve_by_title(
+                cfg, bcfg, library_util.basename_no_ext(name)
+            )
+        if hit is None:
+            dropped.append(name)
+            continue
+        key = _rel_key(cfg, bcfg, hit[0])
+        if key != name:
+            remapped.append((name, key))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    if dropped or remapped:
+        state.set_queue(cfg, out, sid=sid)
+        if dropped:
+            # Имена в логе — единственный след, если файл убрал кто-то снаружи.
+            log.info(
+                "browser queue[sid=%s]: вычищено исчезнувших файлов: %d (%s)",
+                sid,
+                len(dropped),
+                "; ".join(dropped[:5]) + (" …" if len(dropped) > 5 else ""),
+            )
+        if remapped:
+            log.info(
+                "browser queue[sid=%s]: ключи переведены на relpath: %d (%s)",
+                sid,
+                len(remapped),
+                "; ".join(f"{old} -> {new}" for old, new in remapped[:3]),
+            )
+    return out
 
 
 #: Как часто (сек) в многопользовательском режиме чистим старые сессии.
 _GC_INTERVAL = 3600.0
+#: Как часто (сек) пересобираем каталог медиа (диск меняется снаружи).
+_INDEX_INTERVAL = 300.0
 #: Пустые сессии (нет очереди/волны/pending) удаляем раньше общего TTL.
 _EMPTY_TTL = 3600.0
 #: Через сколько секунд без удара heartbeat считать фетчер зависшим (0 = выключить).
@@ -495,11 +531,18 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         # Сверка с диском на каждом чтении: трек могли удалить прямо на шаре
         # (см. ``prune_missing``). Призрак иначе занимает слот в очереди и как
         # «текущий» ломает play.
-        return prune_missing(self._cfg, self._b, self._sid)
+        return reconcile_queue(self._cfg, self._b, self._sid)
 
     def _add_local(self, name: str) -> bool:
         ok = state.add_local(self._cfg, name, self._sid)
         if ok:
+            # Каталог — единая правда «что и где лежит»: пополняем сразу, не
+            # дожидаясь планового sync.
+            hit = library_util.resolve_track(
+                self._cfg.paths.library, self._b.archive_dir, name
+            )
+            if hit is not None:
+                media_index.add(self._cfg, self._b, hit[0])
             # Запоминаем трек-сид: если очередь позже проиграется «в ноль»,
             # автопродление сможет заказать новую волну (см. ``_maybe_request``).
             state.set_seed(
@@ -608,25 +651,17 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         state.set_download_health(self._cfg, self._sid, last_server_ok_ts=time.time())
 
     def _library_names(self) -> list[str]:
-        """``known.txt``: объединённый пул SD-Библиотеки и SSD-архива.
+        """``known.txt``: всё, что у нас ЕСТЬ (SD-стейджинг + SSD-архив).
 
-        База (``WaveFetcher``) отдаёт только SD — для 8081 это осознанный
-        инвариант. Браузерный канал видит ОБА корня (``merged_audio_names``:
-        SSD рекурсивно + SD, дедуп, SSD приоритетнее): сервер не должен качать
-        заново то, что уже лежит на SSD. Имена — как раньше: стем без
-        расширения; дубли схлопываются по ``normalize_title`` (тот же ключ, что
-        на сервере), пустые/шумовые записи отбрасываются.
+        Источник — каталог ``media_index``: единая правда «что и где лежит».
+        Отдаём stems (без расширения), дедуплицированные по
+        ``normalize_title`` — ровно тот вид, который ждёт серверный
+        ``known.txt``. Каталог синкается на старте и по расписанию; если он пуст
+        (первый запуск, сбой записи), пересобираем прямо здесь.
         """
-        out: list[str] = []
-        seen: set[str] = set()
-        for name in merged_audio_names(self._cfg.paths.library, self._b.archive_dir):
-            stem = library_util.basename_no_ext(name)
-            norm = titles.normalize_title(stem)
-            if not norm or norm in seen:
-                continue
-            seen.add(norm)
-            out.append(stem)
-        return sorted(out)
+        if not media_index.load(self._cfg).get("entries"):
+            media_index.sync(self._cfg, self._b)
+        return media_index.known_titles(self._cfg)
 
     def _library_match(self, title: str) -> str | None:
         """Резолв титула волны против Библиотеки.
@@ -689,6 +724,7 @@ class BrowserFetcher:
         self._stop = False
         self._fetchers: dict[str, _BrowserWaveFetcher] = {}
         self._last_gc = 0.0
+        self._last_index = 0.0
 
     def _fetcher(self, sid: str) -> _BrowserWaveFetcher:
         f = self._fetchers.get(sid)
@@ -707,6 +743,9 @@ class BrowserFetcher:
         watchdog сработает по таймауту.
         """
         self._stop = False
+        # Каталог медиа — на старте до первого такта: от него зависят known.txt,
+        # резолв треков и очередей.
+        self._sync_index(force=True)
         # Гигиена на старте: мусорные сессии (``sim-diag-*``, старые UUID) не
         # должны переживать первый такт. Дальше — раз в ``_GC_INTERVAL``.
         self._maybe_gc()
@@ -745,6 +784,7 @@ class BrowserFetcher:
         self._stop = True
 
     def tick(self) -> None:
+        self._sync_index()
         if not self._b.multiuser:
             self._fetcher("public").tick()
         else:
@@ -794,3 +834,28 @@ class BrowserFetcher:
                 removed,
                 len(stale),
             )
+
+    def _sync_index(self, force: bool = False) -> None:
+        """Плановая пересборка каталога медиа (``media_index``).
+
+        Каталог — единственная правда «что и где лежит»: ``known.txt`` на сервер,
+        резолв треков плеером, сверка очередей. Диск меняется снаружи (ночная
+        выкладка SD→SSD, чистка дублей, правки по шаре), поэтому полный sync идёт
+        регулярно, а не только на старте. Ошибка не должна ронять такт.
+        """
+        now = time.time()
+        if not force and now - self._last_index < _INDEX_INTERVAL:
+            return
+        self._last_index = now
+        try:
+            media_index.sync(self._cfg, self._b)
+            st = media_index.stats(self._cfg)
+        except Exception:  # noqa: BLE001 — каталог вторичен относительно волны
+            log.exception("media_index: не удалось пересобрать каталог")
+            return
+        log.info(
+            "media_index: записей %d (sd %d, ssd %d)",
+            st.get("entries", 0),
+            st.get("sd", 0),
+            st.get("ssd", 0),
+        )

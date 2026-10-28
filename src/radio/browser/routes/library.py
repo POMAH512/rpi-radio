@@ -16,7 +16,7 @@ import zipfile
 
 from flask import Blueprint, jsonify, send_file
 
-from ... import library_util
+from ... import library_util, media_index
 from ..export import (
     _EXPORT_FREE_MARGIN,
     _cleanup_stale_archives,
@@ -78,6 +78,9 @@ def create_library_bp(ctx) -> Blueprint:
                     os.remove(cover)
                 except OSError:
                     pass
+            # Каталог — единая правда «что и где»: удалённый файл не должен
+            # остаться в индексе (иначе очередь и known.txt врут).
+            media_index.remove(ctx.cfg, str(rel).replace(os.sep, "/"))
             deleted.append(str(rel))
         if not deleted:
             return jsonify({"ok": False, "error": "Нечего удалять"}), 400

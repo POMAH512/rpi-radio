@@ -12,7 +12,7 @@ from flask import Blueprint, jsonify, request
 
 from ... import stations as stations_mod, titles
 from .. import state
-from ..fetcher import prune_missing
+from ..fetcher import reconcile_queue
 
 
 def create_queue_bp(ctx) -> Blueprint:
@@ -25,7 +25,7 @@ def create_queue_bp(ctx) -> Blueprint:
         # Очередь сверяем с диском: удалённый напрямую на шаре трек иначе
         # остаётся «текущим», клиент получает ``source: null`` и play молчит
         # (см. ``fetcher.prune_missing``).
-        queue = prune_missing(ctx.cfg, ctx.bcfg, sid)
+        queue = reconcile_queue(ctx.cfg, ctx.bcfg, sid)
         items = []
         for name in queue:
             view = ctx.song_view(name)

@@ -19,7 +19,7 @@ from urllib.parse import quote, urlsplit
 
 from flask import request
 
-from .. import library_util
+from .. import library_util, media_index
 from .. import stations as stations_mod, titles
 from ..server_client import MusicServer
 from . import fetcher as fetcher_mod
@@ -126,12 +126,20 @@ class WebContext:
         return library_util.basename_no_ext(path)
 
     def resolve_track(self, rel) -> tuple[str, str] | None:
-        """Разрешить трек по ОБОИМ корням: SSD-архив (master) → SD-Библиотека.
+        """Разрешить трек по каталогу (SSD-архив master → SD-Библиотека).
 
-        Клиент присылает только имя/relpath и НЕ выбирает корень — это делает
-        сервер. Возвращает ``(abs_path, "disk"|"internal")`` либо ``None``.
+        Клиент присылает только ключ (relpath внутри корня) и НЕ выбирает корень —
+        это делает сервер. Сначала спрашиваем каталог ``media_index`` (там же
+        живёт самолечение протухших записей), затем — живой обход корней: так
+        работает и легаси-ключ (голый basename), и первый запуск без каталога.
+        Возвращает ``(abs_path, "disk"|"internal")`` либо ``None``.
         """
-        return library_util.resolve_track(self.cfg.paths.library, self.bcfg.archive_dir, rel)
+        hit = media_index.lookup(self.cfg, self.bcfg, rel)
+        if hit is not None:
+            return hit
+        return library_util.resolve_track(
+            self.cfg.paths.library, self.bcfg.archive_dir, rel
+        )
 
     def song_view(self, name: str) -> dict:
         # Верхняя строка — название песни, нижняя — исполнитель. Источник
@@ -164,14 +172,16 @@ class WebContext:
         }
 
     def library_files(self) -> list[str]:
-        """Аудио Библиотеки из ОБОИХ корней (SSD-first), как ``resolve_track``.
+        """Ключи Библиотеки из ОБОИХ корней (SSD-first), как ``resolve_track``.
 
-        Раньше отдавалась только SD-папка. Теперь «Библиотека»/очередь видят и
-        SSD-архив (вложенные подпапки — по «голому» basename, его резолвит
-        ``resolve_track``); дубли схлопывает ``merged_audio_names`` (SSD
-        приоритетнее). Контракт элементов не меняется: это имена, а
-        ``song_view`` сам проставляет ``source`` ``disk``/``internal``.
+        Источник — каталог ``media_index``: элемент — полный relpath внутри
+        своего корня (включая вложенные подпапки SSD), поэтому два разных трека
+        с одинаковым basename больше не схлопываются. Если каталога ещё нет
+        (первый запуск), падаем на живой обход ``merged_audio_names``.
         """
+        keys = media_index.keys(self.cfg)
+        if keys:
+            return keys
         return fetcher_mod.merged_audio_names(
             self.cfg.paths.library, self.bcfg.archive_dir
         )

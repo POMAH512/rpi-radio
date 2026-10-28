@@ -50,8 +50,14 @@
     return headers;
   }
 
+  // Ключ трека — relpath внутри своего корня (может содержать "/"): кодируем
+  // посегментно, иначе один %2F ломает маршрут <path:rel> на сервере.
+  function encodeKey(id) {
+    return String(id || "").split("/").map(encodeURIComponent).join("/");
+  }
+
   function coverUrl(id) {
-    return "/api/browser/cover/" + encodeURIComponent(id);
+    return "/api/browser/cover/" + encodeKey(id);
   }
 
   const state = {
@@ -142,7 +148,7 @@
   })();
 
   function streamUrl(id) {
-    return "/api/browser/stream/" + encodeURIComponent(id);
+    return "/api/browser/stream/" + encodeKey(id);
   }
 
   /* ---------- Локальный плеер ---------- */

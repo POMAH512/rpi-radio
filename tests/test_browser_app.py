@@ -1662,6 +1662,27 @@ def _client(cfg, server):
     return app.test_client()
 
 
+def _library_files(cfg, *names):
+    """Создать реальные файлы пунктов очереди (очередь без файла = «призрак»,
+    такие пункты ``/api/browser/queue`` вычищает — см. 28.10.2026)."""
+    for name in names:
+        path = Path(cfg.paths.library) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+
+
+def test_queue_view_drops_missing_files(cfg):
+    """Пункт без файла не отдаём клиенту (иначе play молча не работает)."""
+    (Path(cfg.paths.library) / "here.ogg").write_bytes(b"x")
+    state.set_queue(cfg, ["gone.ogg", "here.ogg"], sid="alice")
+    client = _client(cfg, FakeServer())
+    data = client.get("/api/browser/queue", headers={"X-Client-Id": "alice"}).get_json()
+    ids = [it["id"] for it in data["items"]]
+    assert "gone.ogg" not in ids
+    assert ids[0] == "here.ogg"
+    assert state.get_queue(cfg, "alice") == ["here.ogg"]
+
+
 def test_index_has_audio_and_cache_bust(cfg):
     client = _client(cfg, FakeServer())
     html = client.get("/").get_data(as_text=True)
@@ -1707,6 +1728,7 @@ def test_queue_download_health_states(cfg):
 
 
 def test_queue_shows_local_and_wave_tail_and_fallback(cfg):
+    _library_files(cfg, "A.ogg")
     state.set_wave(cfg, "sig", ["A", "B", "C"])
     state.set_queue(cfg, ["A.ogg"])
     client = _client(cfg, FakeServer())
@@ -1773,6 +1795,7 @@ def test_queue_hides_consumed_wave_items(cfg):
     """
     state.set_wave(cfg, "sig", ["A", "B", "C"])
     state.advance(cfg, 3)                       # волна целиком пройдена
+    _library_files(cfg, "A.ogg")
     state.set_queue(cfg, ["A.ogg"])             # остался один реальный трек
     client = _client(cfg, FakeServer())
     data = client.get("/api/browser/queue").get_json()
@@ -1819,6 +1842,7 @@ def test_queue_front_not_removable(cfg):
     свайпом убирать нельзя. Волновой хвост по-прежнему ``removable=false``.
     """
     state.set_wave(cfg, "sig", ["X", "Y"])          # хвост волны
+    _library_files(cfg, "a.ogg", "b.ogg", "c.ogg")
     state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"])
     client = _client(cfg, FakeServer())
     data = client.get("/api/browser/queue").get_json()
@@ -2150,6 +2174,7 @@ def _client_for(cfg, bcfg, server):
 
 
 def test_webapp_queue_isolated_by_client_id(cfg):
+    _library_files(cfg, "pub.ogg", "alice.ogg")
     state.set_queue(cfg, ["pub.ogg"])
     state.set_queue(cfg, ["alice.ogg"], sid="alice")
     client = _client(cfg, FakeServer())
@@ -2161,6 +2186,7 @@ def test_webapp_queue_isolated_by_client_id(cfg):
 
 
 def test_webapp_missing_header_behaves_as_public(cfg):
+    _library_files(cfg, "pub.ogg")
     state.set_queue(cfg, ["pub.ogg"])
     client = _client(cfg, FakeServer())
     data = client.get("/api/browser/queue").get_json()
@@ -2169,6 +2195,7 @@ def test_webapp_missing_header_behaves_as_public(cfg):
 
 
 def test_webapp_invalid_client_id_falls_back_to_public(cfg):
+    _library_files(cfg, "pub.ogg")
     state.set_queue(cfg, ["pub.ogg"])
     client = _client(cfg, FakeServer())
     data = client.get("/api/browser/queue", headers={"X-Client-Id": "./../"}).get_json()

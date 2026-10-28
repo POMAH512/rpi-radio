@@ -22,14 +22,22 @@ def create_queue_bp(ctx) -> Blueprint:
         # Read-only: чужой sid не должен создавать файл сессии (см. _sid).
         sid = ctx.sid(touch=False)
         queue = state.get_queue(ctx.cfg, sid)
-        # Локальные пункты: удаляемость решает СЕРВЕР, а не клиент. ``queue[0]`` —
-        # канонически текущий/следующий (а при длине 1 — единственный) трек: его
-        # свайпом убирать нельзя, иначе очередь/волна теряют «текущий» пункт.
         items = []
+        kept: list[str] = []
         for idx, name in enumerate(queue):
             view = ctx.song_view(name)
-            view["removable"] = idx > 0
+            if view.get("source") is None:
+                # Файла нет (удалён из Библиотеки/SSD, не докачался) — пункт
+                # неиграемый. Как «текущий» он ещё и ломал кнопку play: клиент
+                # получал ``source: null`` и молча ничего не делал (баг
+                # 28.10.2026). Не отдаём призрак и вычищаем его из очереди.
+                continue
+            view["removable"] = bool(kept)
             items.append(view)
+            kept.append(name)
+        if len(kept) != len(queue):
+            state.set_queue(ctx.cfg, kept, sid=sid)
+            queue = kept
         # Хвост — только ЕЩЁ НЕ забранные пункты волны (от курсора), как на 8081.
         # Если показывать весь манифест, уже проигранные/забранные пункты всплывают
         # в хвосте заново — список выглядит полным, хотя очередь пуста.

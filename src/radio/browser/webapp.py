@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import shutil  # noqa: F401 — тесты патчат webapp.shutil (общий модуль с export)
-import subprocess  # noqa: F401 — тесты патчат webapp.subprocess (общий модуль с export)
 
 from flask import Flask, jsonify, request
 

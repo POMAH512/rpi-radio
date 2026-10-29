@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from radio.browser import state
+from radio.browser import export as export_mod
 from radio.browser import webapp as webapp_mod
 from radio.browser.routes import library as library_routes
 from radio.browser.config import BrowserConfig
@@ -1694,6 +1695,19 @@ def test_reconcile_queue_logs_dropped_names(cfg, caplog):
     assert any("gone.ogg" in r.getMessage() for r in caplog.records)
 
 
+def test_webapp_has_no_test_only_reexports():
+    """Продакшн-модуль не должен держать швы «только для тестов».
+
+    Регресс: ``webapp`` импортировал ``shutil``/``subprocess`` с ``noqa: F401``
+    исключительно чтобы тесты патчили ``webapp.subprocess``. Тесты должны
+    патчить место реального использования (``radio.browser.export``).
+    """
+    from radio.browser import webapp as webapp_module
+
+    assert not hasattr(webapp_module, "subprocess")
+    assert not hasattr(webapp_module, "shutil")
+
+
 def test_index_has_audio_and_cache_bust(cfg):
     client = _client(cfg, FakeServer())
     html = client.get("/").get_data(as_text=True)
@@ -3141,7 +3155,7 @@ def test_export_zip_insufficient_storage_returns_507(cfg, tmp_path, monkeypatch)
 
     # Свободного места меньше, чем нужно (+ запас) — срабатывает guard.
     monkeypatch.setattr(
-        "radio.browser.webapp.shutil.disk_usage",
+        "radio.browser.export.shutil.disk_usage",
         lambda _path: SimpleNamespace(total=1, used=1, free=1024),
     )
     payload = _zip_payload("Подборка", [
@@ -3198,8 +3212,8 @@ def test_export_zip_mp3_default_transcodes_non_mp3(cfg, tmp_path, monkeypatch):
     client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
 
     calls = []
-    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
-    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+    monkeypatch.setattr(export_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(export_mod.subprocess, "run", _fake_ffmpeg_run(calls))
 
     payload = _zip_payload("Подборка", [
         {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},
@@ -3229,8 +3243,8 @@ def test_export_zip_mp3_source_passthrough_no_transcode(cfg, tmp_path, monkeypat
     client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
 
     calls = []
-    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
-    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+    monkeypatch.setattr(export_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(export_mod.subprocess, "run", _fake_ffmpeg_run(calls))
 
     payload = _zip_payload("Подборка", [
         {"file": "a.mp3", "artist": "A", "title": "B", "ext": ".mp3"},
@@ -3251,8 +3265,8 @@ def test_export_zip_original_format_keeps_source(cfg, tmp_path, monkeypatch):
     client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
 
     calls = []
-    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
-    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+    monkeypatch.setattr(export_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(export_mod.subprocess, "run", _fake_ffmpeg_run(calls))
 
     payload = _zip_payload("Подборка", [
         {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},
@@ -3275,7 +3289,7 @@ def test_export_zip_ffmpeg_missing_skips_non_mp3(cfg, tmp_path, monkeypatch):
     (arc / "b.mp3").write_bytes(b"MP3ORIG")
     client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
 
-    monkeypatch.setattr(webapp_mod.shutil, "which", lambda name: None)   # нет ffmpeg
+    monkeypatch.setattr(export_mod.shutil, "which", lambda name: None)   # нет ffmpeg
     payload = _zip_payload("Подборка", [
         {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},
         {"file": "b.mp3", "artist": "C", "title": "D", "ext": ".mp3"},
@@ -3300,8 +3314,8 @@ def test_export_zip_mp3_embeds_sibling_cover(cfg, tmp_path, monkeypatch):
     client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
 
     calls = []
-    monkeypatch.setattr(webapp_mod.shutil, "which", _ffmpeg_only)
-    monkeypatch.setattr(webapp_mod.subprocess, "run", _fake_ffmpeg_run(calls))
+    monkeypatch.setattr(export_mod.shutil, "which", _ffmpeg_only)
+    monkeypatch.setattr(export_mod.subprocess, "run", _fake_ffmpeg_run(calls))
 
     payload = _zip_payload("Подборка", [
         {"file": "a.flac", "artist": "A", "title": "B", "ext": ".flac"},

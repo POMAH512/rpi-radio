@@ -300,3 +300,126 @@ def test_stats_counts_per_root(env):
     assert info["ssd"] == 2
     assert info["built_at"] > 0
     assert info["age_s"] is not None and info["age_s"] >= 0
+
+
+# --- match_query_keys: локальная подстановка заказа (как match_library 8081) ---
+
+def _entry(key, root, norm, **extra):
+    name = key.rsplit("/", 1)[-1]
+    entry = {
+        "key": key,
+        "root": root,
+        "name": name,
+        "stem": os.path.splitext(name)[0],
+        "norm": norm,
+        "size": 1,
+        "mtime": 1,
+        "bitrate": None,
+    }
+    entry.update(extra)
+    return entry
+
+
+def test_match_query_keys_real_case_ssd_flac(env):
+    """Живой кейс 29.10.2026: «ак47 александр» находит SSD-флак «Александра».
+
+    Слитное «ак47» и норма «ак 47 триагрутрика…» сходятся тиром all-tokens
+    (разрез букв/цифр), хотя ``titles.match_library`` (ogg-only) их не видит.
+    """
+    cfg, _bcfg = env
+    media_index.save(cfg, {
+        "schema": 1,
+        "built_at": 1.0,
+        "roots": {"ssd": _bcfg.archive_dir, "sd": cfg.paths.library},
+        "entries": [
+            _entry(
+                "Yandex/АК-47, Триагрутрика, Витя АК, VibeTGK, Jahmal TGK - Александр.flac",
+                "ssd",
+                "ак 47 триагрутрика витя ак vibetgk jahmal tgk александр",
+            ),
+            _entry("АК-47, Триагрутрика - Картель.ogg", "ssd", "ак 47 триагрутрика картель"),
+        ],
+    })
+
+    keys = media_index.match_query_keys(cfg, "ак47 александр")
+
+    assert keys == [
+        "Yandex/АК-47, Триагрутрика, Витя АК, VibeTGK, Jahmal TGK - Александр.flac"
+    ]
+    # «Картель» не содержит «александр» — не подходит (нужны ВСЕ токены).
+    assert media_index.match_query_keys(cfg, "картель") == [
+        "АК-47, Триагрутрика - Картель.ogg"
+    ]
+
+
+def test_match_query_keys_tier_order_exact_first(env):
+    """Exact-норма идёт раньше token-совпадений."""
+    cfg, _bcfg = env
+    media_index.save(cfg, {
+        "schema": 1,
+        "built_at": 1.0,
+        "roots": {},
+        "entries": [
+            _entry("zz-token/АК-47 - Александр Токен.ogg", "ssd",
+                   "ак 47 александр токен"),
+            _entry("АК-47 - Александр.ogg", "sd", "ак 47 александр"),
+        ],
+    })
+
+    keys = media_index.match_query_keys(cfg, "ак 47 александр")
+
+    assert keys[0] == "АК-47 - Александр.ogg"      # exact
+    assert keys[1] == "zz-token/АК-47 - Александр Токен.ogg"  # substring
+
+
+def test_match_query_keys_dedupe_prefers_ssd_then_ext(env):
+    """Дубли по norm схлопываются: SSD приоритетнее SD, .ogg приоритетнее .flac."""
+    cfg, _bcfg = env
+    media_index.save(cfg, {
+        "schema": 1,
+        "built_at": 1.0,
+        "roots": {},
+        "entries": [
+            _entry("dup/Песня.flac", "ssd", "песня"),
+            _entry("Песня.ogg", "ssd", "песня"),
+            _entry("Песня.mp3", "sd", "песня"),
+        ],
+    })
+
+    assert media_index.match_query_keys(cfg, "песня") == ["Песня.ogg"]
+    # SSD-flac выигрывает у SD-mp3 (master — архив):
+    media_index.save(cfg, {
+        "schema": 1,
+        "built_at": 1.0,
+        "roots": {},
+        "entries": [
+            _entry("dup/Песня.flac", "ssd", "песня"),
+            _entry("Песня.mp3", "sd", "песня"),
+        ],
+    })
+    assert media_index.match_query_keys(cfg, "песня") == ["dup/Песня.flac"]
+
+
+def test_match_query_keys_limit_and_exclude(env):
+    cfg, _bcfg = env
+    media_index.save(cfg, {
+        "schema": 1,
+        "built_at": 1.0,
+        "roots": {},
+        "entries": [
+            _entry("a/Один.ogg", "ssd", "ак 47 один"),
+            _entry("b/Два.ogg", "ssd", "ак 47 два"),
+            _entry("c/Три.ogg", "ssd", "ак 47 три"),
+        ],
+    })
+
+    keys = media_index.match_query_keys(cfg, "ак 47", limit=2)
+    assert len(keys) == 2
+    assert media_index.match_query_keys(cfg, "ак 47", limit=1,
+                                        exclude_norms={"ак 47 один"}) == ["b/Два.ogg"]
+
+
+def test_match_query_keys_empty_query_and_catalog(env):
+    cfg, _bcfg = env
+    assert media_index.match_query_keys(cfg, "   ") == []
+    assert media_index.match_query_keys(cfg, "ак 47", limit=0) == []

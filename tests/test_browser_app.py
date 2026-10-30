@@ -22,6 +22,7 @@ from radio.browser import fetcher as fetcher_mod
 from radio.browser.fetcher import BrowserFetcher
 from radio.browser.webapp import create_app
 from radio import library_util
+from radio import media_index
 from radio import titles as titles_mod
 
 
@@ -1916,6 +1917,104 @@ def test_order_writes_request(cfg):
     client = _client(cfg, server)
     data = client.post("/api/browser/order", json={"query": "jazz"}).get_json()
     assert data["ok"] and server.requests == ["jazz"]
+    assert state.is_pending(cfg) is True
+
+
+# --- заказ: локальная подстановка из каталога (как place_order_now на 8081) ---
+
+def _catalog_with_ak47(cfg):
+    """Каталог: SSD-флак «Александра» (живой кейс 29.10.2026) + SD-огг."""
+    media_index.save(cfg, {
+        "schema": 1,
+        "built_at": 1.0,
+        "roots": {},
+        "entries": [
+            {
+                "key": "Yandex/АК-47, Триагрутрика - Александр.flac",
+                "root": "ssd",
+                "name": "АК-47, Триагрутрика - Александр.flac",
+                "stem": "АК-47, Триагрутрика - Александр",
+                "norm": "ак 47 триагрутрика александр",
+                "size": 1,
+                "mtime": 1,
+                "bitrate": None,
+            },
+            {
+                "key": "АК-47 - Александр (2022).ogg",
+                "root": "sd",
+                "name": "АК-47 - Александр (2022).ogg",
+                "stem": "АК-47 - Александр (2022)",
+                "norm": "ак 47 александр",
+                "size": 1,
+                "mtime": 1,
+                "bitrate": None,
+            },
+        ],
+    })
+
+
+def test_order_queues_local_hits_next(cfg):
+    """Заказ ушёл на сервер И локальные находки встали следующими после текущего."""
+    _catalog_with_ak47(cfg)
+    state.set_queue(cfg, ["cur.ogg", "next.ogg", "tail.ogg"])
+    client = _client(cfg, FakeServer())
+
+    data = client.post("/api/browser/order", json={"query": "ак47 александр"}).get_json()
+
+    assert data["ok"] and data["queued_local"] == 2
+    # Голова (играющий) на месте, находки — следующими, далее один прежний трек.
+    assert state.get_queue(cfg) == [
+        "cur.ogg",
+        "Yandex/АК-47, Триагрутрика - Александр.flac",
+        "АК-47 - Александр (2022).ogg",
+        "next.ogg",
+    ]
+    assert state.is_pending(cfg) is True
+    assert state.get_seed(cfg) == "АК-47, Триагрутрика - Александр"
+
+
+def test_order_local_hits_fill_empty_queue(cfg):
+    """Пустая очередь: находки становятся всей очередью (клиент подхватит)."""
+    _catalog_with_ak47(cfg)
+    state.set_queue(cfg, [])
+    client = _client(cfg, FakeServer())
+
+    data = client.post("/api/browser/order", json={"query": "ак47 александр"}).get_json()
+
+    assert data["ok"] and data["queued_local"] == 2
+    assert state.get_queue(cfg) == [
+        "Yandex/АК-47, Триагрутрика - Александр.flac",
+        "АК-47 - Александр (2022).ogg",
+    ]
+
+
+def test_order_local_hit_in_head_not_duplicated(cfg):
+    """Находка уже в голове очереди — не дублируется, очередь просто обрезана."""
+    _catalog_with_ak47(cfg)
+    state.set_queue(cfg, ["АК-47 - Александр (2022).ogg", "next.ogg", "tail.ogg"])
+    client = _client(cfg, FakeServer())
+
+    data = client.post("/api/browser/order", json={"query": "ак 47 александр"}).get_json()
+
+    # Exact-находка «ак 47 александр» уже первый трек — исключена, осталась
+    # только token-находка с SSD.
+    assert data["ok"] and data["queued_local"] == 1
+    assert state.get_queue(cfg) == [
+        "АК-47 - Александр (2022).ogg",
+        "Yandex/АК-47, Триагрутрика - Александр.flac",
+        "next.ogg",
+    ]
+
+
+def test_order_without_local_match_unchanged(cfg):
+    """Нет находок — поведение прежнее: обрезка до двух и pending."""
+    state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"])
+    client = _client(cfg, FakeServer())
+
+    data = client.post("/api/browser/order", json={"query": "jazz noise"}).get_json()
+
+    assert data["ok"] and data["queued_local"] == 0
+    assert state.get_queue(cfg) == ["a.ogg", "b.ogg"]
     assert state.is_pending(cfg) is True
 
 

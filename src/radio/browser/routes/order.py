@@ -14,13 +14,17 @@ import time
 
 from flask import Blueprint, jsonify, request
 
-from ... import playlist_handler
+from ... import library_util, media_index, playlist_handler, titles
 from .. import playlists
 from .. import state
 from .. import fetcher as fetcher_mod
 from ..context import _HANDLER_WAVE_LOCK, _handler_wave_titles
 
 logger = logging.getLogger(__name__)
+
+#: Сколько локальных находок заказа ставить в очередь (как ``ORDER_MATCH_LIMIT``
+#: на канале 8081).
+ORDER_LOCAL_MAX = 5
 
 
 def create_order_bp(ctx) -> Blueprint:
@@ -170,11 +174,29 @@ def create_order_bp(ctx) -> Blueprint:
             # SFTP мёртв — всё равно чтим заказ локально (раньше был 502-drop).
             return _order_takeover(sid, query)
 
-        # Запрос реально отправлен — только теперь меняем волну: текущий и
-        # следующий треки остаются, хвост уходит.
-        queue = state.get_queue(ctx.cfg, sid)
-        state.set_queue(ctx.cfg, queue[:2], sid=sid)
+        # Запрос реально отправлен — только теперь меняем очередь и волну.
+        # Как ``place_order_now`` на 8081: сперва ищем совпадения в СВОЁМ
+        # каталоге (SD+SSD, все форматы) и ставим их следующими после текущего.
+        # Трек, который уже есть у клиента, сервер в манифест не кладёт
+        # (контракт known.txt) — без локальной подстановки заказ молча
+        # пропадал, и вместо него играла случайная волна.
+        hits: list[str] = []
+        try:
+            exclude = {
+                titles.normalize_title(library_util.basename_no_ext(k))
+                for k in state.get_queue(ctx.cfg, sid)[:2]
+            }
+            hits = media_index.match_query_keys(
+                ctx.cfg, query, limit=ORDER_LOCAL_MAX, exclude_norms=exclude
+            )
+        except Exception as exc:  # noqa: BLE001 — матчинг не должен ронять заказ
+            logger.warning("order local match failed: %s", exc)
+        state.apply_order(ctx.cfg, hits, sid=sid)
+        if hits:
+            state.set_seed(
+                ctx.cfg, library_util.basename_no_ext(hits[0]), sid=sid
+            )
         state.set_pending(ctx.cfg, True, ttl=ctx.bcfg.pending_seconds, sid=sid)
-        return jsonify({"ok": True})
+        return jsonify({"ok": True, "queued_local": len(hits)})
 
     return bp

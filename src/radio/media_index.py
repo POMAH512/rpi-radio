@@ -45,6 +45,15 @@ _LOG_KEYS = 5
 #: root-имя -> источник для плеера.
 _SOURCES = {"ssd": "disk", "sd": "internal"}
 
+#: Приоритет корней при дедупе по norm: SSD-архив — master.
+_ROOT_RANK = {"ssd": 0, "sd": 1}
+
+#: Приоритет форматов при дедупе по norm: сначала то, что браузер играет наверняка.
+_EXT_RANK = {
+    ext: i
+    for i, ext in enumerate((".ogg", ".mp3", ".m4a", ".aac", ".opus", ".flac", ".wav"))
+}
+
 
 def index_path(cfg: Config) -> str:
     """Путь к файлу индекса: ``<cfg.paths.data>/media_index.json``."""
@@ -373,6 +382,62 @@ def resolve_by_title(cfg: Config, bcfg: Any, title: str) -> tuple[str, str] | No
         key=lambda e: (0 if e.get("root") == "ssd" else 1, str(e.get("key") or ""))
     )
     return _resolve(cfg, bcfg, data, hits)
+
+
+def match_query_keys(
+    cfg: Config, query: str, limit: int = 5, exclude_norms=()
+) -> list[str]:
+    """Ключи трекей каталога под текст заказа (тиры как ``match_library`` 8081).
+
+    Точное равенство норм → вхождение запроса подстрокой → наличие всех токенов
+    запроса. Отличия от :func:`titles.match_library` продиктованы заказом:
+    форматы — весь ``AUDIO_EXTS`` (каталог видит и SSD-архив), токены сравниваются
+    со свёрткой э/ё→е и разрезом «буквы/цифры» (``ак47`` ≡ ``ак 47``). Дубли по
+    ``norm`` схлопываются: остаётся запись SSD-first с самым «играбельным»
+    форматом. Индекс берём как есть (без пересборки): заказ не должен ходить
+    по диску. Пустой запрос/каталог → ``[]``.
+
+    :param query: текст заказа пользователя.
+    :param limit: сколько находок вернуть (``ORDER_LOCAL_MAX`` = 5, как 8081).
+    :param exclude_norms: нормы, которые не подставлять (уже в голове очереди).
+    """
+    q = titles.normalize_title(query)
+    if not q or limit <= 0:
+        return []
+    skip = {str(n) for n in exclude_norms if n}
+    q_toks = titles.alnum_tokens(q)
+    exact: list[dict] = []
+    substr: list[dict] = []
+    tokens: list[dict] = []
+    for entry in load(cfg).get("entries", []):
+        norm = str(entry.get("norm") or "")
+        if not norm or norm in skip:
+            continue
+        if norm == q:
+            exact.append(entry)
+        elif q in norm:
+            substr.append(entry)
+        elif q_toks and all(t in titles.fold_norm(norm) for t in q_toks):
+            tokens.append(entry)
+
+    def _rank(entry: dict) -> tuple:
+        key = _entry_key(entry)
+        ext = os.path.splitext(key)[1].lower()
+        return (_ROOT_RANK.get(str(entry.get("root")), 9), _EXT_RANK.get(ext, 9), key)
+
+    out: list[str] = []
+    for bucket in (exact, substr, tokens):
+        # Дедуп по norm внутри тира: лучшая запись — SSD и «играбельный» формат.
+        best: dict[str, tuple[tuple, dict]] = {}
+        for entry in bucket:
+            norm = str(entry.get("norm") or "")
+            rank = _rank(entry)
+            if norm not in best or rank < best[norm][0]:
+                best[norm] = (rank, entry)
+        out.extend(_entry_key(entry) for _rank_v, entry in best.values())
+        if len(out) >= limit:
+            break
+    return out[:limit]
 
 
 def known_titles(cfg: Config) -> list[str]:

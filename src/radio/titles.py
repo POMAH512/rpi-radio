@@ -305,6 +305,38 @@ def search_query(title: str) -> str:
     return text
 
 
+#: Свёртка для «мягкого» сравнения названий (э/ё → е), как в локальной волне.
+_FOLD_MAP = str.maketrans({"э": "е", "ё": "е"})
+
+
+def fold_norm(s: str) -> str:
+    """Свёртка э/ё → е в нормализованной строке (нижний регистр)."""
+    return str(s or "").lower().translate(_FOLD_MAP)
+
+
+def alnum_tokens(norm: str) -> list[str]:
+    """Токены нормы с разрезом по границе «буквы|цифры» и свёрткой э/ё.
+
+    ``"ак47 александр"`` → ``["ак", "47", "александр"]``: так слитно набранный
+    запрос сопоставляется с нормой «ак 47 триагрутрика …», где цифры — отдельный
+    токен. Для матчинга заказа (см. ``media_index.match_query_keys``).
+    """
+    out: list[str] = []
+    for tok in fold_norm(norm).split():
+        cur = ""
+        prev_digit: bool | None = None
+        for ch in tok:
+            digit = ch.isdigit()
+            if cur and digit is not prev_digit:
+                out.append(cur)
+                cur = ""
+            cur += ch
+            prev_digit = digit
+        if cur:
+            out.append(cur)
+    return out
+
+
 def match_library(query: str, names: list[str]) -> list[str]:
     """Подобрать имена файлов библиотеки, подходящие под текст запроса.
 

@@ -23,6 +23,11 @@
 :func:`touch` (HTTP-контекст/действия пользователя). Служебные записи фетчера
 (pending/волна/очередь/сид) поле НЕ трогают, иначе окно активности никогда не
 истекало бы и спящая сессия вечно держала SFTP.
+
+Хранилище — за границей ``state_backend`` (по умолчанию
+:class:`~.state_backend.JsonBackend`): файл на сессию, атомарная запись. Тесты
+подменяют бэкенд на :class:`~.state_backend.InMemoryBackend` через
+:func:`set_backend`.
 """
 
 from __future__ import annotations
@@ -30,60 +35,86 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
-import threading
 import time
+from contextlib import AbstractContextManager
 
 from .. import wave_store
 from ..config import Config
 from ..library_util import AUDIO_EXTS, is_audio
+from .state_backend import (
+    FILE_LOCK,
+    JsonBackend,
+    SessionBackend,
+    safe_sid,
+    session_path,
+    sessions_dir,
+)
 
 log = logging.getLogger(__name__)
 
-_NAME = "browser_state.json"
-_SESSIONS_DIR = "browser_sessions"
-_LOCK = threading.Lock()
+#: Лок health-файлов: тот же объект, что у файлового бэкенда (как прежний
+#: единый ``_LOCK``). Сессионные read-modify-write идут через ``backend.lock``.
+_LOCK = FILE_LOCK
+
+#: Явный override бэкенда (тесты): см. :func:`set_backend`/:func:`reset_backend`.
+_backend: SessionBackend | None = None
+#: Кэш файлового бэкенда: ``(cfg.paths.data, backend)``.
+_backend_cfg: tuple[str, SessionBackend] | None = None
 
 
-def safe_sid(sid) -> str:
-    """Санитизация id сессии: только ``[A-Za-z0-9_-]``, максимум 64 символа.
+def set_backend(backend: SessionBackend | None) -> None:
+    """Подменить бэкенд хранения сессий (для тестов).
 
-    Пусто/невалидно → ``"public"`` (легаси-канал).
+    ``None`` — снять override (эквивалент :func:`reset_backend`). Экземпляр
+    отдаётся как есть, поэтому его состояние живёт между вызовами.
     """
-    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:64]
-    return cleaned or "public"
+    global _backend
+    _backend = backend
+
+
+def reset_backend() -> None:
+    """Вернуть файловый бэкенд по умолчанию (сбросить override и кэш)."""
+    global _backend, _backend_cfg
+    _backend = None
+    _backend_cfg = None
+
+
+def _get_backend(cfg: Config) -> SessionBackend:
+    """Бэкенд сессий: явный override, иначе кэшированный ``JsonBackend``.
+
+    Кэш — по ``cfg.paths.data``: у всех вызовов с одним каталогом данных один
+    и тот же объект (и его лок).
+    """
+    global _backend_cfg
+    if _backend is not None:
+        return _backend
+    data_dir = cfg.paths.data
+    if _backend_cfg is None or _backend_cfg[0] != data_dir:
+        _backend_cfg = (data_dir, JsonBackend(cfg))
+    return _backend_cfg[1]
+
+
+def _lock(cfg: Config) -> AbstractContextManager[bool]:
+    """Лок бэкенда для read-modify-write последовательностей."""
+    return _get_backend(cfg).lock
 
 
 def _sessions_dir(cfg: Config) -> str:
-    return os.path.join(cfg.paths.data, _SESSIONS_DIR)
+    return sessions_dir(cfg)
 
 
 def _path(cfg: Config, sid: str = "public") -> str:
-    safe = safe_sid(sid)
-    if safe == "public":
-        return os.path.join(cfg.paths.data, _NAME)
-    return os.path.join(_sessions_dir(cfg), safe + ".json")
+    return session_path(cfg, sid)
 
 
 def _load(cfg: Config, sid: str = "public") -> dict:
-    try:
-        with open(_path(cfg, sid), "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    """Совместимость: чтение состояния через бэкенд (``{}`` — нет данных)."""
+    return _get_backend(cfg).load(sid)
 
 
 def _save(cfg: Config, data: dict, sid: str = "public") -> None:
-    path = _path(cfg, sid)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False)
-        os.replace(tmp, path)
-    except OSError:
-        log.debug("browser state: не удалось сохранить", exc_info=True)
+    """Совместимость: запись состояния через бэкенд."""
+    _get_backend(cfg).save(sid, data)
 
 
 # --- сессии ---------------------------------------------------------------
@@ -111,7 +142,7 @@ def touch(cfg: Config, sid: str = "public") -> None:
     окно ``browser.session_active_seconds`` реально истекает.
     """
     now = time.time()
-    with _LOCK:
+    with _lock(cfg):
         try:
             data = _load(cfg, sid)
             data["last_seen"] = now
@@ -135,7 +166,7 @@ def last_seen(cfg: Config, sid: str = "public") -> float | None:
     mtime = session_mtime(cfg, sid)
     if mtime is None:
         return None
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         ts = _as_timestamp(data.get("last_seen"))
         if ts is None:
@@ -266,7 +297,7 @@ def add_local(cfg: Config, name: str, sid: str = "public") -> bool:
     """Дописать трек в конец очереди (без дублей). ``True`` — добавили."""
     if not is_audio(name):
         return False
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         queue = [str(x) for x in (data.get("queue") or []) if str(x)]
         if name in queue:
@@ -281,7 +312,7 @@ def move_to_front(cfg: Config, name: str, sid: str = "public") -> bool:
     """Поставить трек первым (добавив, если его нет)."""
     if not is_audio(name):
         return False
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         queue = [str(x) for x in (data.get("queue") or []) if str(x)]
         queue = [x for x in queue if x != name]
@@ -296,7 +327,7 @@ def remove_items(cfg: Config, names: list[str], sid: str = "public") -> int:
     wanted = {n for n in names if n}
     if not wanted:
         return 0
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         queue = [str(x) for x in (data.get("queue") or []) if str(x)]
         new = [x for x in queue if x not in wanted]
@@ -307,10 +338,32 @@ def remove_items(cfg: Config, names: list[str], sid: str = "public") -> int:
 
 
 def set_queue(cfg: Config, names: list[str], sid: str = "public") -> None:
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         data["queue"] = [str(n) for n in names if str(n)]
         _save(cfg, data, sid)
+
+
+def apply_order(
+    cfg: Config, hits: list[str], keep: int = 2, sid: str = "public"
+) -> list[str]:
+    """Вставить локальные находки заказа следующими после текущего трека.
+
+    Как ``place_order_now`` канала 8081: голова (играющий трек) остаётся,
+    находки идут сразу за ней, за ними — не более ``keep - 1`` прежних треков
+    (хвост доберёт волна сервера). Пустая очередь → находки становятся всей
+    очередью. Одна транзакция read-modify-write: фетчер не вклинится между
+    обрезкой и вставкой. Возвращает новую очередь.
+    """
+    names = [str(x) for x in hits if str(x)]
+    with _lock(cfg):
+        data = _load(cfg, sid)
+        queue = [str(x) for x in (data.get("queue") or []) if str(x)]
+        base = queue[: max(1, int(keep))]
+        head, rest = base[:1], base[1:]
+        data["queue"] = head + [h for h in names if h not in base] + rest
+        _save(cfg, data, sid)
+        return list(data["queue"])
 
 
 # --- сид автопродления ----------------------------------------------------
@@ -324,7 +377,7 @@ def set_seed(cfg: Config, seed: str, sid: str = "public") -> None:
     seed = str(seed or "").strip()
     if not seed:
         return
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         data["seed"] = seed
         _save(cfg, data, sid)
@@ -337,7 +390,7 @@ def set_pending_order(cfg: Config, text, sid: str = "public") -> None:
     Пустой текст очищает поле. Длина ограничена (200) — это поисковый запрос.
     """
     text = str(text or "").strip()[:200]
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         if text:
             data["pending_order"] = text
@@ -353,7 +406,7 @@ def get_pending_order(cfg: Config, sid: str = "public") -> str:
 
 def clear_pending_order(cfg: Config, sid: str = "public") -> None:
     """Очистить отложенный заказ (уже отправлен/неактуален)."""
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         data.pop("pending_order", None)
         _save(cfg, data, sid)
@@ -435,6 +488,8 @@ def set_download_health(
     игнорируется. Пишем только переданные ключи (частичное обновление не
     затирает второй).
     """
+    # Health — отдельный ГЛОБАЛЬНЫЙ файл, не сессия: лок файлового бэкенда,
+    # а не подменяемого (иначе InMemoryBackend «развязал» бы запись файла).
     with _LOCK:
         data = _load_health(cfg)
         if last_server_ok_ts is not None:
@@ -458,7 +513,7 @@ def get_download_health(
     ok = data.get("download_last_server_ok")
     fb = data.get("download_last_fallback")
     if ok is None and fb is None:
-        with _LOCK:
+        with _lock(cfg):
             data = _load_health(cfg)
             ok = data.get("download_last_server_ok")
             fb = data.get("download_last_fallback")
@@ -484,7 +539,7 @@ def wave(cfg: Config, sid: str = "public") -> tuple[str, list[str], int, float |
 
 def set_wave(cfg: Config, sig: str, titles: list[str], sid: str = "public") -> bool:
     """Зафиксировать манифест. ``True`` — это новая волна (sig изменился)."""
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         changed = wave_store.wave_set(data, sig, titles)
         if changed:
@@ -493,14 +548,14 @@ def set_wave(cfg: Config, sig: str, titles: list[str], sid: str = "public") -> b
 
 
 def advance(cfg: Config, n: int = 1, sid: str = "public") -> None:
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         wave_store.wave_advance(data, n)
         _save(cfg, data, sid)
 
 
 def set_stall(cfg: Config, ts: float | None, sid: str = "public") -> None:
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         wave_store.wave_stall(data, ts)
         _save(cfg, data, sid)
@@ -512,7 +567,7 @@ def remaining(cfg: Config, sid: str = "public") -> list[str]:
 
 
 def set_pending(cfg: Config, pending: bool, ttl: float | None = None, sid: str = "public") -> None:
-    with _LOCK:
+    with _lock(cfg):
         data = _load(cfg, sid)
         wave_store.pending_set(data, pending, ttl)
         _save(cfg, data, sid)

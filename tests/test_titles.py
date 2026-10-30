@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from radio.titles import (
+    alnum_tokens,
     clean_display,
+    fold_norm,
     library_match_one,
     match_library,
     normalize_title,
@@ -361,6 +363,25 @@ def test_library_match_one_ignores_tokens_only():
 def test_library_match_one_ignores_non_ogg():
     assert library_match_one("a", ["a.mp3", "a.flac"]) is None
     assert library_match_one("a", ["a.ogg"]) == "a.ogg"
+
+
+# --- fold_norm / alnum_tokens: мягкое сравнение для заказа -----------------
+
+def test_fold_norm_collapses_e_yo():
+    assert fold_norm("Дэфо Ёлка") == "дефо елка"
+    assert fold_norm("") == ""
+
+
+def test_alnum_tokens_splits_digit_boundaries():
+    # «ак47» ≡ «ак 47»: слитный запрос сопоставим с нормой из каталога
+    assert alnum_tokens("ак47 александр") == ["ак", "47", "александр"]
+    assert alnum_tokens("ак 47 александр") == ["ак", "47", "александр"]
+    assert alnum_tokens("2pac changes") == ["2", "pac", "changes"]
+
+
+def test_alnum_tokens_folds_e_yo_and_empty():
+    assert alnum_tokens("Ёлкин хит") == ["елкин", "хит"]
+    assert alnum_tokens("") == []
 
 
 # --- clean_display: хвосты внутри скобок / непарные скобки ---------------

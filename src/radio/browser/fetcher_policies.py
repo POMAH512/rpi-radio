@@ -191,11 +191,16 @@ class AutoplayPolicy:
         # Сид — первый трек очереди (что слушается/будет слушаться). Если очередь
         # пуста (всё прослушали, а новая волна ещё не пришла), берём последний
         # запомненный трек — иначе автопродление навсегда застревало на заглушке.
+        # ВАЖНО: ключи очереди — relpath внутри корня каталога, поэтому сид берём
+        # как ``basename_no_ext``: иначе в запрос уходил весь путь
+        # («music things music yandexmusic …») и сервер возвращал мусор.
         queue = state.get_queue(self._cfg, self._sid)
         if queue:
-            seed = os.path.splitext(queue[0])[0]
+            seed = library_util.basename_no_ext(queue[0])
         else:
-            seed = state.get_seed(self._cfg, self._sid)
+            seed = library_util.basename_no_ext(
+                state.get_seed(self._cfg, self._sid)
+            )
         # Сид отправляем как ЧИСТЫЙ поисковый запрос (буквы/цифры/пробелы, без
         # эмодзи/символов/хвостов) — сервер ищет на YouTube именно по этому тексту.
         # Пустой после чистки сид (один мусор) отправлять нельзя: ``put_request``

@@ -252,6 +252,37 @@ def test_fetcher_autoplay_requests_when_empty(cfg):
     assert server.requests == ["seed"]
 
 
+def test_fetcher_autoplay_seed_strips_catalogue_path(cfg):
+    """Сид из relpath-ключа — только имя трека, без пути каталога.
+
+    Регресс (31.10.2026): ключи очереди стали relpath'ами внутри корня, а сид
+    брался как ``splitext(queue[0])[0]`` — в запрос уходил весь путь
+    («music things music yandexmusic …»), и сервер возвращал случайные минусовки.
+    """
+    key = "music_things/music/YandexMusic/Party Tyme Karaoke - Señorita.mp3"
+    state.set_queue(cfg, [key])
+    state.set_wave(cfg, "s", ["seed"])        # волна исчерпана
+    server = FakeServer(files={}, manifest="seed\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f._fetcher("public")._maybe_request()
+
+    assert server.requests == ["Party Tyme Karaoke Señorita"]
+
+
+def test_fetcher_autoplay_seed_from_remembered_key(cfg):
+    """Пустая очередь: запомненный сид-ключ тоже обрезается до имени."""
+    state.set_queue(cfg, [])
+    state.set_seed(cfg, "dir/sub/Artist - Song.ogg")
+    state.set_wave(cfg, "s", ["seed"])
+    server = FakeServer(files={}, manifest="seed\n")
+    f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
+
+    f._fetcher("public")._maybe_request()
+
+    assert server.requests == ["Artist Song"]
+
+
 def test_fetcher_autoplay_waits_while_wave_not_exhausted(cfg):
     """На сервере 1 незабранный файл, но волна ещё не пройдена — новую не заказываем.
 

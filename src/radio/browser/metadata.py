@@ -19,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 
 from .. import library_util
 
@@ -185,12 +186,102 @@ def resolve(
 #: In-process кэш ``(abspath, mtime_ns, size) -> (artist, title)``.
 _CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
 
+#: Дисковый кэш тегов (JSON между рестартами); ``None`` — выключен.
+_DISK_PATH: str | None = None
+
+#: Сколько новых записей накопить до сброса дискового кэша.
+_DISK_SAVE_EVERY = 200
+
+#: Накоплено новых записей с последнего сброса.
+_DISK_PENDING = 0
+
+#: Сериализует запись дискового кэша.
+_DISK_LOCK = threading.Lock()
+
+
+def _disk_key(key: tuple[str, int, int]) -> str:
+    """Ключ кэша в виде строки для JSON: ``path|mtime_ns|size``."""
+    path, mtime, size = key
+    return f"{path}|{mtime}|{size}"
+
+
+def _disk_parse(raw: object) -> tuple[str, int, int] | None:
+    """Разобрать строковый ключ обратно (мусор → ``None``)."""
+    head, sep, size_s = str(raw).rpartition("|")
+    if not sep:
+        return None
+    path, sep, mtime_s = head.rpartition("|")
+    if not sep:
+        return None
+    try:
+        return path, int(mtime_s), int(size_s)
+    except ValueError:
+        return None
+
+
+def configure_cache(path: str | None) -> None:
+    """Подключить дисковый кэш тегов; ``None`` — только память.
+
+    ``ffprobe`` на один файл стоит ~150 мс (в основном запуск процесса), поэтому
+    полная библиотека без кэша собирается минутами. Кэш переживает рестарт:
+    читаем его один раз при старте, пишем порциями (см. :func:`_touch_disk`).
+    """
+    global _DISK_PATH
+    _DISK_PATH = str(path) if path else None
+    if not _DISK_PATH:
+        return
+    try:
+        with open(_DISK_PATH, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for key_s, value in raw.items():
+        if not isinstance(value, list) or len(value) != 2:
+            continue
+        key = _disk_parse(key_s)
+        if key is None:
+            continue
+        _CACHE.setdefault(key, (str(value[0]), str(value[1])))
+
+
+def save_cache() -> None:
+    """Атомарно записать дисковый кэш (``.tmp`` + ``os.replace``); не бросает."""
+    path = _DISK_PATH
+    if not path:
+        return
+    try:
+        with _DISK_LOCK:
+            payload = {_disk_key(k): [v[0], v[1]] for k, v in list(_CACHE.items())}
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _touch_disk() -> None:
+    """Новая запись в кэш: раз в ``_DISK_SAVE_EVERY`` штук сбрасываем на диск."""
+    global _DISK_PENDING
+    if not _DISK_PATH:
+        return
+    _DISK_PENDING += 1
+    if _DISK_PENDING >= _DISK_SAVE_EVERY:
+        _DISK_PENDING = 0
+        save_cache()
+
 
 def resolve_file(path: str) -> tuple[str, str]:
     """``resolve`` для реального файла: теги через :func:`read_tags` + кэш.
 
     Кэш по ``(abspath, mtime, size)`` защищает от повторного ``ffprobe`` при
-    частых запросах списка библиотеки.
+    частых запросах списка библиотеки; при включённом дисковом кэше
+    (:func:`configure_cache`) результат переживает рестарт процесса.
     """
     key = None
     try:
@@ -202,8 +293,16 @@ def resolve_file(path: str) -> tuple[str, str]:
     except OSError:
         key = None
 
+    # Имя файла с разделителем « - » уже даёт и исполнителя, и название —
+    # ``resolve`` в этой ветке теги ИГНОРИРУЕТ, поэтому ``ffprobe`` (≈150 мс
+    # на запуск процесса!) не нужен вовсе. Без этой ветки список библиотеки
+    # собирался минутами и грел Pi.
+    if " - " in library_util.basename_no_ext(path):
+        return resolve(path)
+
     tag_artist, tag_title = read_tags(path)
     result = resolve(path, tag_artist=tag_artist, tag_title=tag_title)
     if key is not None:
         _CACHE[key] = result
+        _touch_disk()
     return result

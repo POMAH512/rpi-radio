@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from urllib.parse import quote, urlsplit
 
 from flask import request
@@ -196,6 +197,26 @@ class WebContext:
         if source == "disk":
             return self.bcfg.archive_dir
         return None
+
+    def warm_metadata(self, delay: float = 0.02) -> int:
+        """Прогреть кэш тегов по всему каталогу (фоновая нить после старта).
+
+        ``ffprobe`` на файл стоит ~150 мс (в основном запуск процесса), поэтому
+        первый проход по большой библиотеке идёт минутами — делаем его в фоне, а
+        результат складываем в дисковый кэш (``metadata.configure_cache``), чтобы
+        рестарты были дешёвыми. Возвращает число обработанных файлов.
+        """
+        done = 0
+        for key in self.library_files():
+            hit = self.resolve_track(key)
+            if hit is None:
+                continue
+            metadata.resolve_file(hit[0])
+            done += 1
+            if delay:
+                time.sleep(delay)
+        metadata.save_cache()
+        return done
 
     # --- library playlist (read-only, НЕ трогает очередь/состояние) -------
     def playlist_item(self, track: dict) -> dict:

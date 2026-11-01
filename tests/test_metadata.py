@@ -117,3 +117,79 @@ def test_resolve_file_falls_back_to_name_without_tags(tmp_path: Path):
 def test_resolve_file_absolute_and_relative_same():
     # basename_no_ext одинаково работает и с относительным путём
     assert metadata.resolve("a/b/Artist - Song.mp3") == ("Artist", "Song")
+
+
+# --- скорость: имя с « - » не требует ffprobe ------------------------------
+
+def test_resolve_file_skips_ffprobe_when_filename_has_dash(tmp_path, monkeypatch):
+    """Имя с « - » даёт пару целиком — ffprobe не запускается (иначе минуты)."""
+    media = tmp_path / "Artist - Song.ogg"
+    media.write_bytes(b"x")
+
+    def _boom(_p):
+        raise AssertionError("ffprobe не нужен: имя уже содержит исполнителя")
+
+    monkeypatch.setattr(metadata, "read_tags", _boom)
+    assert metadata.resolve_file(str(media)) == ("Artist", "Song")
+
+
+def test_resolve_file_uses_tags_without_dash(tmp_path, monkeypatch):
+    """Без разделителя действует прежний путь через теги."""
+    media = tmp_path / "Trassa 60.ogg"
+    media.write_bytes(b"x")
+    monkeypatch.setattr(metadata, "_CACHE", {})
+    monkeypatch.setattr(
+        metadata, "read_tags", lambda _p: ("Boulevard Depo", "Trassa 60")
+    )
+    assert metadata.resolve_file(str(media)) == ("Boulevard Depo", "Trassa 60")
+
+
+# --- дисковый кэш тегов (переживает рестарт) -------------------------------
+
+def test_disk_cache_roundtrip(tmp_path, monkeypatch):
+    """Кэш пишется на диск и читается в «новом процессе» без ffprobe."""
+    import json
+
+    cache = tmp_path / "metadata_cache.json"
+    media = tmp_path / "Song.ogg"
+    media.write_bytes(b"x")
+    monkeypatch.setattr(metadata, "_CACHE", {})
+
+    metadata.configure_cache(str(cache))
+    monkeypatch.setattr(metadata, "read_tags", lambda _p: ("Artist", "Song"))
+    assert metadata.resolve_file(str(media)) == ("Artist", "Song")
+    metadata.save_cache()
+
+    saved = json.loads(cache.read_text(encoding="utf-8"))
+    assert len(saved) == 1
+
+    # Имитация рестарта: память пуста, ffprobe запрещён — данные из кэша.
+    monkeypatch.setattr(metadata, "_CACHE", {})
+    metadata.configure_cache(str(cache))
+
+    def _boom(_p):
+        raise AssertionError("ffprobe не должен вызываться при прогретом кэше")
+
+    monkeypatch.setattr(metadata, "read_tags", _boom)
+    assert metadata.resolve_file(str(media)) == ("Artist", "Song")
+    metadata.configure_cache(None)
+
+
+def test_disk_cache_ignores_changed_file(tmp_path, monkeypatch):
+    """Изменившийся файл (другой размер) — промах кэша, теги читаются заново."""
+    cache = tmp_path / "metadata_cache.json"
+    media = tmp_path / "Old.ogg"
+    media.write_bytes(b"x")
+    monkeypatch.setattr(metadata, "_CACHE", {})
+
+    metadata.configure_cache(str(cache))
+    monkeypatch.setattr(metadata, "read_tags", lambda _p: ("A", "B"))
+    assert metadata.resolve_file(str(media)) == ("A", "B")
+    metadata.save_cache()
+
+    monkeypatch.setattr(metadata, "_CACHE", {})
+    metadata.configure_cache(str(cache))
+    media.write_bytes(b"xx")
+    monkeypatch.setattr(metadata, "read_tags", lambda _p: ("C", "D"))
+    assert metadata.resolve_file(str(media)) == ("C", "D")
+    metadata.configure_cache(None)

@@ -4413,3 +4413,21 @@ def test_queue_growth_resets_stuck_order_counter(cfg):
     assert len(state.get_queue(cfg)) == 3
     assert fe._pending_drop_ticks == 0
     assert state.get_pending_order(cfg) == "заказ"
+
+
+def test_library_route_lists_index_keys(cfg):
+    """Список Библиотеки отдаётся из каталога: ключ, обложка, источник."""
+    from pathlib import Path as _P
+
+    lib = _P(cfg.paths.library)
+    (lib / "Artist - Song.ogg").write_bytes(b"x")
+    (lib / "Artist - Song.jpg").write_bytes(b"j")
+    media_index.sync(cfg, _bcfg())
+    client = _client(cfg, FakeServer())
+
+    items = client.get("/api/browser/library").get_json()["items"]
+
+    assert [it["id"] for it in items] == ["Artist - Song.ogg"]
+    assert items[0]["cover"] is True
+    assert items[0]["source"] == "internal"
+    assert items[0]["title"] and items[0]["subtitle"]

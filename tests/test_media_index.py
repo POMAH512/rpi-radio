@@ -423,3 +423,15 @@ def test_match_query_keys_empty_query_and_catalog(env):
     cfg, _bcfg = env
     assert media_index.match_query_keys(cfg, "   ") == []
     assert media_index.match_query_keys(cfg, "ак 47", limit=0) == []
+
+
+def test_lookup_uses_key_map_and_refreshes_after_save(env):
+    """``lookup`` ищет по карте ключей и видит записи, добавленные после save()."""
+    cfg, bcfg = env
+    deep = _make(bcfg.archive_dir, "a/b/track.ogg")
+    media_index.sync(cfg, bcfg)
+    assert media_index.lookup(cfg, bcfg, "a/b/track.ogg") == (deep, "disk")
+
+    added = _make(cfg.paths.library, "two.ogg")
+    media_index.add(cfg, bcfg, added)
+    assert media_index.lookup(cfg, bcfg, "two.ogg") == (added, "internal")

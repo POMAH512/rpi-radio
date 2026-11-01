@@ -10,11 +10,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
+import threading
+import time
 
 from flask import Flask, jsonify, request
 
+from . import metadata
 from .context import (  # noqa: F401 — _handler_wave_titles/_HANDLER_WAVE_LOCK реэкспортируются для тестов
     _HANDLER_WAVE_LOCK,
     _RADIO_DIR,
@@ -25,6 +29,30 @@ from .routes.files import create_files_bp
 from .routes.library import create_library_bp
 from .routes.order import create_order_bp
 from .routes.queue import create_queue_bp
+
+log = logging.getLogger(__name__)
+
+
+#: Прогрев кэша тегов запускается один раз на процесс (в тестах приложений много).
+_WARM_STARTED = False
+
+
+def _start_metadata_warm(ctx) -> None:
+    """Фоновый прогрев кэша тегов: не блокирует старт и не роняет канал."""
+    global _WARM_STARTED
+    if _WARM_STARTED:
+        return
+    _WARM_STARTED = True
+
+    def _run() -> None:
+        try:
+            time.sleep(5.0)
+            done = ctx.warm_metadata()
+            log.info("metadata: кэш тегов прогрет (%d файлов)", done)
+        except Exception:  # noqa: BLE001 — фон не должен ломать приложение
+            log.debug("metadata: прогрев кэша не удался", exc_info=True)
+
+    threading.Thread(target=_run, name="metadata-warm", daemon=True).start()
 
 
 def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
@@ -76,6 +104,10 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     ctx = WebContext(
         cfg, bcfg, server_cfg, server_factory, admin_token, app.static_folder
     )
+    # Теги треков: дисковый кэш + фоновый прогрев. Без кэша список Библиотеки
+    # собирается минутами (ffprobe на файл ≈150 мс, файлов — тысячи).
+    metadata.configure_cache(os.path.join(str(cfg.paths.data), "metadata_cache.json"))
+    _start_metadata_warm(ctx)
     app.register_blueprint(create_files_bp(ctx))
     app.register_blueprint(create_library_bp(ctx))
     app.register_blueprint(create_queue_bp(ctx))

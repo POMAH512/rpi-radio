@@ -244,6 +244,8 @@ def save(cfg: Config, data: dict) -> None:
             _CACHE[path] = (st.st_mtime, st.st_size, data)
         except OSError:
             _CACHE.pop(path, None)
+        # Записи изменились — карту ключей пересоберём при следующем поиске.
+        _BYKEY.pop(path, None)
 
 
 def _scan(root_name: str, root: str, *, recursive: bool) -> list[dict]:
@@ -308,9 +310,34 @@ def sync(cfg: Config, bcfg: Any) -> dict:
     return data
 
 
-def _candidates(entries: list[dict], keys: set[str]) -> list[dict]:
+#: Карта ``key -> записи`` по пути индекса: поиск по ключу за O(1).
+#:
+#: Раньше ``lookup`` обходил ВСЕ записи (7700+) на каждый вызов — при сборке
+#: списка Библиотеки это давало десятки секунд.
+_BYKEY: dict[str, dict[str, list[dict]]] = {}
+
+
+def _by_key(cfg: Config, entries: list[dict]) -> dict[str, list[dict]]:
+    """Карта ``key -> записи`` (SSD раньше SD); строится один раз на индекс."""
+    path = index_path(cfg)
+    idx = _BYKEY.get(path)
+    if idx is not None:
+        return idx
+    idx = {}
+    for entry in entries:
+        idx.setdefault(_entry_key(entry), []).append(entry)
+    for bucket in idx.values():
+        bucket.sort(key=lambda e: 0 if e.get("root") == "ssd" else 1)
+    _BYKEY[path] = idx
+    return idx
+
+
+def _candidates(cfg: Config, data: dict, keys: set[str]) -> list[dict]:
     """Записи с нужным ключом; SSD раньше SD, внутри — порядок индекса."""
-    hits = [e for e in entries if _entry_key(e) in keys]
+    idx = _by_key(cfg, data.get("entries") or [])
+    hits: list[dict] = []
+    for key in keys:
+        hits.extend(idx.get(_norm_key(key), ()))
     hits.sort(key=lambda e: 0 if e.get("root") == "ssd" else 1)
     return hits
 
@@ -355,7 +382,7 @@ def lookup(cfg: Config, bcfg: Any, key: str) -> tuple[str, str] | None:
     if not norm:
         return None
     data = load(cfg)
-    found = _resolve(cfg, bcfg, data, _candidates(data["entries"], _key_variants(key)))
+    found = _resolve(cfg, bcfg, data, _candidates(cfg, data, _key_variants(key)))
     if found:
         return found
     roots = _root_paths(cfg, bcfg)

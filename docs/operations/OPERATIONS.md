@@ -148,13 +148,29 @@ for sid in state.list_sessions(cfg):
 PY
 # логи фетчера (без paramiko/werkzeug-шума)
 journalctl --user -u radio-browser.service --since '5 min ago' --no-pager | grep -v -i 'paramiko\|werkzeug'
+# здоровье внешнего туннеля (ключевые метрики TCP-сокета к релею)
+PID=$(pgrep -f 'ssh -N -o IPQoS' | head -1)
+ss -tin dst relay.example.com | tr '\n' ' ' | grep -oE 'cwnd:[0-9]+|bytes_retrans:[0-9]+|delivery_rate [0-9]+'
+awk '/^rchar|^wchar/{printf "%s %s ", $1, $2}' /proc/$PID/io; echo
 ```
+
+**Признак деградации туннеля:** `cwnd` 1–3 (норма 10+), `bytes_retrans` в мегабайтах,
+`delivery_rate` < 2 Мбит/с. Симптом у клиента: плашка «играет», звука нет, время стоит
+(Chromium буферизует молча, без `error`) — FLAC 24/48 требует 1.8 Мбит/с.
 
 ## Грабли
 
 - **Docker на Pi не трогать**: `flat_finder_bot/parser/torrent`, `hiddify`. Никаких `docker`,
   rebuild, compose.
 - **PowerShell и кавычки**: не гонять сложные команды через `ssh "..."` — только хелперы.
+- **Туннель наружу «тормозит» → IPQoS (10.11.2026).** Симптом: из дома по LAN всё
+  летает (42 МБ за 2.7 с), а через сайт треки не играют/висят; в `ss -tin` на сокете к
+  релею `cwnd:2`, `bytes_retrans` 1.5 МБ на 10 МБ, `delivery_rate` 1.3 Мбит/с. Причина —
+  OpenSSH метит пакеты `IPTOS_LOWDELAY` (DSCP), и CPE/провайдер такое душит. Лечение:
+  в `radio-tunnel.service` добавлено `-o IPQoS=0 -o Compression=no`; после рестарта
+  `cwnd:292`, ретрансмиссий 104 байта, туннель тянет ~92 Мбит/с. Бэкап юнита —
+  `radio-tunnel.service.bak-20261110`. Тот же класс проблемы возможен у любого SSH-туннеля
+  (в т.ч. `customer-relay-ccsq`).
 - **Торрент на Pi** насыщает сеть → SSH‑дропы (ConnectionReset), `rpi_put_dir` может оборваться
   на середине (залить остаток точечно `rpi_put.py`). Подождать/повторить.
 - LF→CRLF предупреждения git при коммите — безвредны.

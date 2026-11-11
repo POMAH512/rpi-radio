@@ -258,11 +258,11 @@ def test_fetcher_autoplay_seed_strips_catalogue_path(cfg):
     Регресс (31.10.2026): ключи очереди стали relpath'ами внутри корня, а сид
     брался как ``splitext(queue[0])[0]`` — в запрос уходил весь путь
     («music things music yandexmusic …»), и сервер возвращал случайные минусовки.
+    Манифеста нет — сид берётся из головы очереди (см. ``_tail_seed``).
     """
     key = "music_things/music/YandexMusic/Party Tyme Karaoke - Señorita.mp3"
     state.set_queue(cfg, [key])
-    state.set_wave(cfg, "s", ["seed"])        # волна исчерпана
-    server = FakeServer(files={}, manifest="seed\n")
+    server = FakeServer(files={}, manifest="")
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
 
     f._fetcher("public")._maybe_request()
@@ -274,8 +274,7 @@ def test_fetcher_autoplay_seed_from_remembered_key(cfg):
     """Пустая очередь: запомненный сид-ключ тоже обрезается до имени."""
     state.set_queue(cfg, [])
     state.set_seed(cfg, "dir/sub/Artist - Song.ogg")
-    state.set_wave(cfg, "s", ["seed"])
-    server = FakeServer(files={}, manifest="seed\n")
+    server = FakeServer(files={}, manifest="")
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
 
     f._fetcher("public")._maybe_request()
@@ -350,22 +349,23 @@ def test_fetcher_resets_throttle_when_wave_arrives(cfg, monkeypatch):
     assert fe._last_request_at == 0.0
 
     # Волна выедена, сервер пуст — заказ уходит сразу (без паузы 300с).
+    # Сид — ПОСЛЕДНИЙ пункт манифеста (``Z``), а не голова очереди.
     server.files.clear()
     server.manifest = ""
     state.advance(cfg, 2)
     fe._maybe_request()
-    assert server.requests == ["X", "X"]
+    assert server.requests == ["X", "Z"]
 
 
 def test_fetcher_autoplay_uses_remembered_seed_when_queue_empty(cfg):
-    """Очередь проиграна в ноль, волна исчерпана — заказываем по запомненному сиду.
+    """Очередь проиграна в ноль и манифеста нет — заказываем по запомненному сиду.
 
     Регресс: без сида из очереди автопродление молчало и канал залипал на заглушке.
+    Если манифест есть, сид берётся из его последнего пункта (``_tail_seed``) —
+    запомненный трек нужен, когда волны уже нет (рестарт/GC сессии).
     """
     state.set_queue(cfg, [])
     state.set_seed(cfg, "Last Played")
-    state.set_wave(cfg, "s", ["A"])
-    state.advance(cfg, 1)   # волна исчерпана
     server = FakeServer(files={})
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
     f._fetcher("public")._maybe_request()
@@ -562,10 +562,12 @@ def test_stale_request_overwritten_by_seed_after_stall(cfg, monkeypatch):
     assert server.requests == ["Ева власова"]
 
     # Окно истекло (суммарно > 20с) — перевыставляем заказ поверх stale request.
+    # Сид — последний пункт манифеста (``A2c``): продолжение строится от конца
+    # плейлиста, а не от запомненного трека (``_tail_seed``).
     t[0] += 11.0
     server.manifest = "Head\nA1c\nA2c\n"
     f.tick()
-    assert server.requests == ["Ева власова", "MySeed"]
+    assert server.requests == ["Ева власова", "A2c"]
     assert state.get_queue(cfg) == []
 
 
@@ -965,7 +967,8 @@ def test_local_wave_empty_pool_no_thrash(cfg, monkeypatch):
     t[0] += 1
     f.tick()
     assert not state.wave(cfg)[0].startswith("local:")
-    assert server.requests == ["чужой", "L1"]  # E4 перевыставил сид ровно один раз
+    # E4 перевыставил сид ровно один раз; сид — последний пункт манифеста.
+    assert server.requests == ["чужой", state.wave(cfg)[1][-1]]
 
 
 def test_local_wave_restart_resilient(cfg, monkeypatch):
@@ -1037,12 +1040,14 @@ def test_maybe_request_gates_during_local_wave(cfg, monkeypatch):
     assert server.requests == ["чужой"]
 
     # Исчерпали + «голодание»: E4 перевыставляет сид ровно один раз.
+    # Сид — последний пункт локальной волны (``_tail_seed``).
     state.advance(cfg, 6)
+    tail = state.wave(cfg)[1][-1]
     fe._starve_since = t[0] - bcfg.wave_stall_seconds - 1
     fe._maybe_request()
-    assert server.requests == ["чужой", "L1"]
+    assert server.requests == ["чужой", tail]
     fe._maybe_request()                        # pending-гейт: без повтора
-    assert server.requests == ["чужой", "L1"]
+    assert server.requests == ["чужой", tail]
 
 
 def test_local_wave_all_formats_install_and_resolve(cfg, monkeypatch):
@@ -1355,8 +1360,12 @@ def test_local_wave_deleted_file_bounds_to_one_skip(cfg, monkeypatch):
     assert fe._resolve_title(victim, []) is None          # файл исчез
 
     # Ставим курсор на удалённый титул и прокручиваем окно — ротация без зависания.
+    # Окон два: первый такт после установки локальной волны перевыставляет сид
+    # серверу (сид — последний пункт волны), и таймер «голодания» стартует заново.
     state.set_queue(cfg, [])
     state.advance(cfg, 2)
+    t[0] += bcfg.wave_stall_seconds + 1
+    f.tick()
     t[0] += bcfg.wave_stall_seconds + 1
     f.tick()
 
@@ -3989,9 +3998,13 @@ def test_known_includes_merged_sd_ssd_pool(cfg, tmp_path):
     assert "@@@" not in names                           # пустая нормализация
 
     f.tick()                                           # known.txt уходит за такт
-    known = set((server.texts.get("known.txt") or "").splitlines())
-    assert {"SD Only", "SSD Only", "Deep SSD", "Both"} <= known
-    assert "@@@" not in known
+    known_lines = (server.texts.get("known.txt") or "").splitlines()
+    assert known_lines[0] == "#v2"                       # маркер контракта v2
+    known = set(known_lines)
+    # Строки — НОРМЫ названий (контракт v2), а не показные имена файлов.
+    assert {"sd only", "ssd only", "deep ssd", "both"} <= known
+    assert "@@@@" not in known
+    assert not any(not line.strip() for line in known_lines)
 
 
 def test_library_files_merges_ssd_first(cfg, tmp_path):

@@ -16,13 +16,22 @@
       "until": 0.0,                   # TTL pending
       "stall_since": null,            # упёрлись в недоступный пункт
       "seed": "Last Track",           # последний трек (заказ волны при пустой очереди)
-      "last_seen": 1712345678.9       # активность ПОЛЬЗОВАТЕЛЯ (epoch, см. touch)
+      "last_seen": 1712345678.9,      # активность ПОЛЬЗОВАТЕЛЯ (epoch, см. touch)
+      "wave_ids": {"норма": "videoId"},   # контракт v2: id пунктов манифеста
+      "wave_hints": {"норма": "норма локального файла"},   # «пункт уже на диске»
+      "played": {"норма": 1712345678.9},   # история прослушиваний (антиповтор)
+      "last_head": "track1.ogg"       # голова очереди, уже отмеченная в played
     }
 
 ``last_seen`` — единственный признак «пользователь здесь»: его обновляет только
 :func:`touch` (HTTP-контекст/действия пользователя). Служебные записи фетчера
 (pending/волна/очередь/сид) поле НЕ трогают, иначе окно активности никогда не
 истекало бы и спящая сессия вечно держала SFTP.
+
+``wave_ids``/``wave_hints`` пишутся только при СМЕНЕ волны (``_set_wave``), поэтому
+подсказки не «протекают» из прошлого манифеста в новый/локальный. ``played`` —
+история для окна антиповтора (:func:`note_played`/:func:`note_head`): пункт,
+звучавший последние ``browser.repeat_guard_minutes``, повторно не ставится.
 
 Хранилище — за границей ``state_backend`` (по умолчанию
 :class:`~.state_backend.JsonBackend`): файл на сессию, атомарная запись. Тесты
@@ -38,9 +47,9 @@ import os
 import time
 from contextlib import AbstractContextManager
 
-from .. import wave_store
+from .. import titles, wave_store
 from ..config import Config
-from ..library_util import AUDIO_EXTS, is_audio
+from ..library_util import AUDIO_EXTS, basename_no_ext, is_audio
 from .state_backend import (
     FILE_LOCK,
     JsonBackend,
@@ -533,18 +542,50 @@ def get_download_health(
 
 
 # --- волна ----------------------------------------------------------------
+def _clean_map(value) -> dict[str, str]:
+    """Словарь строк без пустых ключей/значений (``{}`` — не словарь/нет данных)."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(key): str(item)
+        for key, item in value.items()
+        if str(key).strip() and str(item).strip()
+    }
+
+
 def wave(cfg: Config, sid: str = "public") -> tuple[str, list[str], int, float | None]:
     return wave_store.wave_read(_load(cfg, sid))
 
 
-def set_wave(cfg: Config, sig: str, titles: list[str], sid: str = "public") -> bool:
-    """Зафиксировать манифест. ``True`` — это новая волна (sig изменился)."""
+def set_wave(
+    cfg: Config,
+    sig: str,
+    titles: list[str],
+    sid: str = "public",
+    ids: dict[str, str] | None = None,
+    hints: dict[str, str] | None = None,
+) -> bool:
+    """Зафиксировать манифест. ``True`` — это новая волна (sig изменился).
+
+    Вместе с названиями сохраняем метаданные контракта v2 (ТОЛЬКО для новой
+    волны): ``ids`` — ``{норма названия: video_id}``, ``hints`` — ``{норма
+    названия: норма локального файла}``. Для локальной (диск) волны они пустые —
+    поля перезаписываются, поэтому старые подсказки не «протекают» в новую волну.
+    """
     with _lock(cfg):
         data = _load(cfg, sid)
         changed = wave_store.wave_set(data, sig, titles)
         if changed:
+            data["wave_ids"] = _clean_map(ids)
+            data["wave_hints"] = _clean_map(hints)
             _save(cfg, data, sid)
         return changed
+
+
+def wave_meta(cfg: Config, sid: str = "public") -> tuple[dict[str, str], dict[str, str]]:
+    """``(ids, hints)`` текущей волны (контракт v2); нет данных — пустые словари."""
+    data = _load(cfg, sid)
+    return _clean_map(data.get("wave_ids")), _clean_map(data.get("wave_hints"))
 
 
 def advance(cfg: Config, n: int = 1, sid: str = "public") -> None:
@@ -575,3 +616,97 @@ def set_pending(cfg: Config, pending: bool, ttl: float | None = None, sid: str =
 
 def is_pending(cfg: Config, sid: str = "public") -> bool:
     return wave_store.pending_get(_load(cfg, sid))
+
+
+# --- антиповтор (что уже звучало) -----------------------------------------
+#: Сколько записей истории прослушиваний держим (самые свежие).
+PLAYED_MAX = 500
+
+
+def _played_norm(name: str) -> str:
+    """Норма названия по имени файла (с каталогом/расширением — неважно)."""
+    return titles.normalize_title(basename_no_ext(str(name or "")))
+
+
+def _note_played(data: dict, name: str) -> bool:
+    """Отметить трек в истории ``played`` (мутация ``data``, без записи файла).
+
+    История — ``{норма: ts}``, обрезается до :data:`PLAYED_MAX` самых свежих
+    записей. ``False`` — норма пустая, отмечать нечего.
+    """
+    norm = _played_norm(name)
+    if not norm:
+        return False
+    played = data.get("played")
+    if not isinstance(played, dict):
+        played = {}
+    played[norm] = time.time()
+    if len(played) > PLAYED_MAX:
+        fresh = sorted(
+            played.items(),
+            key=lambda kv: float(kv[1] or 0),
+            reverse=True,
+        )[:PLAYED_MAX]
+        played = dict(fresh)
+    data["played"] = played
+    return True
+
+
+def note_played(cfg: Config, name: str, sid: str = "public") -> None:
+    """Запомнить, что трек играл (для окна антиповтора, см. :func:`recent_norms`).
+
+    Зовётся там, где трек реально прозвучал: переход к следующему
+    (``api_advance``), ручной выбор (``api_play``) и «что играет сейчас»
+    (:func:`note_head`).
+    """
+    with _lock(cfg):
+        data = _load(cfg, sid)
+        if not _note_played(data, name):
+            return
+        _save(cfg, data, sid)
+
+
+def note_head(cfg: Config, sid: str = "public") -> None:
+    """Отметить трек, который играет сейчас (голова очереди).
+
+    Пишем только при СМЕНЕ головы: иначе опрос ``/api/browser/queue`` (каждые
+    несколько секунд) переписывал бы файл сессии в простое.
+    """
+    with _lock(cfg):
+        data = _load(cfg, sid)
+        queue = [str(x) for x in (data.get("queue") or []) if str(x)]
+        if not queue:
+            return
+        head = queue[0]
+        if data.get("last_head") == head:
+            return
+        data["last_head"] = head
+        _note_played(data, head)
+        _save(cfg, data, sid)
+
+
+def recent_norms(cfg: Config, sid: str = "public", minutes: float = 0.0) -> set[str]:
+    """Нормы треков, игравших за последние ``minutes`` минут (окно антиповтора).
+
+    ``minutes <= 0`` — антиповтор выключен (пустое множество). История —
+    поле ``played`` файла сессии, его пишут :func:`note_played`/:func:`note_head`.
+    """
+    try:
+        window = float(minutes)
+    except (TypeError, ValueError):
+        return set()
+    if window <= 0:
+        return set()
+    played = _load(cfg, sid).get("played")
+    if not isinstance(played, dict):
+        return set()
+    edge = time.time() - window * 60.0
+    out: set[str] = set()
+    for norm, ts in played.items():
+        try:
+            stamp = float(ts)
+        except (TypeError, ValueError):
+            continue
+        if stamp >= edge:
+            out.add(str(norm))
+    return out

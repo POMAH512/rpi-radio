@@ -14,7 +14,7 @@ import time
 
 from flask import Blueprint, jsonify, request
 
-from ... import library_util, media_index, playlist_handler, titles
+from ... import known_ids, library_util, media_index, playlist_handler, titles
 from .. import playlists
 from .. import state
 from .. import fetcher as fetcher_mod
@@ -25,6 +25,25 @@ logger = logging.getLogger(__name__)
 #: Сколько локальных находок заказа ставить в очередь (как ``ORDER_MATCH_LIMIT``
 #: на канале 8081).
 ORDER_LOCAL_MAX = 5
+
+
+def _push_known_before_request(ctx, srv) -> bool:
+    """Выложить ``known.txt`` ДО ``request.txt`` (иначе сервер ответит манифестом v1).
+
+    Формат манифеста сервер выбирает по маркеру ``#v2`` в ``known.txt``. Если
+    заказ уйдёт раньше (новый канал: фетчер ещё не сделал свой такт), воркер
+    прочитает канал без ``known.txt``, скачает всю выборку и выложит старый
+    манифест — только реальные имена файлов, без ``id`` и без подсказок «этот
+    трек у нас уже есть». Ровно так 11.11.2026 первая волна пришла в формате v1.
+    """
+    try:
+        names = media_index.known_titles(ctx.cfg)
+        text = "\n".join(known_ids.snapshot_lines(ctx.cfg, names))
+        srv.put_text(ctx.bcfg.known_name, text)
+        return True
+    except Exception as exc:  # noqa: BLE001 — служебный файл не блокирует заказ
+        logger.warning("order: known.txt не выложен: %s", exc)
+        return False
 
 
 def create_order_bp(ctx) -> Blueprint:
@@ -168,6 +187,7 @@ def create_order_bp(ctx) -> Blueprint:
                     # Сервер занят (чужой/наш запрос уже висит) — чтим заказ
                     # локально и откладываем отправку (а не молча роняем).
                     return _order_takeover(sid, query)
+                _push_known_before_request(ctx, srv)
                 srv.put_request(query)
         except Exception as exc:  # noqa: BLE001 — сервер внешний
             logger.warning("browser order: %s", exc)

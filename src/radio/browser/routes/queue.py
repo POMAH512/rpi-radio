@@ -26,6 +26,10 @@ def create_queue_bp(ctx) -> Blueprint:
         # остаётся «текущим», клиент получает ``source: null`` и play молчит
         # (см. ``fetcher.prune_missing``).
         queue = reconcile_queue(ctx.cfg, ctx.bcfg, sid)
+        # «Что играет сейчас» — в историю прослушиваний (антиповтор волны).
+        # Пишем только при смене головы очереди: опрос идёт каждые несколько
+        # секунд и без этого переписывал бы файл сессии в простое.
+        state.note_head(ctx.cfg, sid)
         items = []
         for name in queue:
             view = ctx.song_view(name)
@@ -103,6 +107,7 @@ def create_queue_bp(ctx) -> Blueprint:
             index = max(0, min(int(data.get("index") or 0), len(queue) - 1))
             name = queue[index]
             state.move_to_front(ctx.cfg, name, sid)
+            state.note_played(ctx.cfg, name, sid)
             state.set_seed(ctx.cfg, os.path.splitext(os.path.basename(name))[0], sid)
             return jsonify({"ok": True, "item": ctx.song_view(name)})
         if source == "library":
@@ -112,6 +117,7 @@ def create_queue_bp(ctx) -> Blueprint:
             index = max(0, min(int(data.get("index") or 0), len(files) - 1))
             name = files[index]
             state.move_to_front(ctx.cfg, name, sid)
+            state.note_played(ctx.cfg, name, sid)
             state.set_seed(ctx.cfg, os.path.splitext(os.path.basename(name))[0], sid)
             return jsonify({"ok": True, "item": ctx.song_view(name)})
         if source == "radio":
@@ -127,6 +133,8 @@ def create_queue_bp(ctx) -> Blueprint:
         data = request.get_json(silent=True) or request.form.to_dict()
         name = str(data.get("id", "")).strip()
         if name:
+            # Трек дослушан — в историю антиповтора (до удаления из очереди).
+            state.note_played(ctx.cfg, name, sid)
             state.remove_items(ctx.cfg, [name], sid)
         queue = state.get_queue(ctx.cfg, sid)
         return jsonify({"ok": True, "item": ctx.song_view(queue[0]) if queue else None})

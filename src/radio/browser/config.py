@@ -52,6 +52,10 @@ class BrowserConfig:
     server_refill_at: int = 1
     #: Сколько ждать пункт волны, которого нет ни на сервере, ни в Библиотеке.
     wave_stall_seconds: float = 120.0
+    #: Антиповтор: пункт волны, звучавший последние N минут, повторно не ставим
+    #: и не качаем (сервер строит волну вокруг сида и не всегда это исключает).
+    #: ``0`` — выключено; клампится в 0..1440.
+    repeat_guard_minutes: int = 240
     #: Синтетическая «локальная волна» при бане сервера: манифест из библиотеки.
     local_wave: bool = True
     #: Сколько пунктов в локальной волне (контракт сервера: 1 сид + 5 = 6).
@@ -102,6 +106,18 @@ class BrowserConfig:
     default_playlist_size: int = 20
     #: Верхняя граница запрошенного размера плейлиста (защита от «count=100000»).
     max_playlist_size: int = 100
+
+    def __post_init__(self) -> None:
+        """Санитайз границ: окно антиповтора — 0..1440 минут (сутки).
+
+        ``0`` — антиповтор выключен. Мусор/``None`` в конфиге даёт дефолт, а не
+        «выключено»: иначе опечатка в YAML тихо вернула бы повтор самого сида.
+        """
+        try:
+            minutes = int(self.repeat_guard_minutes)
+        except (TypeError, ValueError):
+            minutes = 240
+        self.repeat_guard_minutes = max(0, min(1440, minutes))
 
 
 def load(path: str | os.PathLike | None = None):

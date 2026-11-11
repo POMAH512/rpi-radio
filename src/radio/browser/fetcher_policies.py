@@ -167,6 +167,14 @@ class AutoplayPolicy:
             return None
         return max(0.0, time.time() - self._last_request_at)
 
+    def _tail_seed(self) -> str:
+        """Сид новой волны — последний пункт манифеста (``""`` — нет подсказки).
+
+        База — пусто: конкретный сид знает только браузерный фетчер
+        (``_BrowserWaveFetcher._tail_seed``, там же подсказки контракта v2).
+        """
+        return ""
+
     def _maybe_request(self, srv=None) -> None:
         """Отправить запрос-сид/отложенный заказ, если канал исчерпан.
 
@@ -188,16 +196,19 @@ class AutoplayPolicy:
             and now - self._starve_since >= max(1.0, float(self._stall_seconds()))
         )
 
-        # Сид — первый трек очереди (что слушается/будет слушаться). Если очередь
-        # пуста (всё прослушали, а новая волна ещё не пришла), берём последний
-        # запомненный трек — иначе автопродление навсегда застревало на заглушке.
+        # Сид — ПОСЛЕДНИЙ пункт текущего плейлиста (манифеста): продолжение
+        # строится от конца, как и задумано. Если манифеста нет — первый трек
+        # очереди (что слушается/будет слушаться), а при пустой очереди (всё
+        # прослушали, новой волны ещё нет) — последний запомненный трек, иначе
+        # автопродление навсегда застревало бы на заглушке.
         # ВАЖНО: ключи очереди — relpath внутри корня каталога, поэтому сид берём
         # как ``basename_no_ext``: иначе в запрос уходил весь путь
         # («music things music yandexmusic …») и сервер возвращал мусор.
         queue = state.get_queue(self._cfg, self._sid)
-        if queue:
+        seed = self._tail_seed() or ""
+        if not seed and queue:
             seed = library_util.basename_no_ext(queue[0])
-        else:
+        if not seed:
             seed = library_util.basename_no_ext(
                 state.get_seed(self._cfg, self._sid)
             )

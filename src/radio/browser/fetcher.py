@@ -564,11 +564,72 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     def _wave(self) -> tuple[str, list[str], int, float | None]:
         return state.wave(self._cfg, self._sid)
 
-    def _set_wave(self, sig: str, titles: list[str]) -> bool:
+    def _wave_meta(self) -> tuple[dict[str, str], dict[str, str]]:
+        """``(ids, hints)`` волны из файла сессии (контракт v2)."""
+        return state.wave_meta(self._cfg, self._sid)
+
+    def _recent_norms(self) -> set[str]:
+        """Нормы треков, игравших в окне антиповтора этой сессии.
+
+        Окно — ``browser.repeat_guard_minutes`` (``0``/``<=0`` — выключено).
+        История живёт в файле сессии (``state.played``), её пишут HTTP-действия
+        пользователя и ``note_head``.
+        """
+        try:
+            minutes = float(self._b.repeat_guard_minutes or 0)
+        except (TypeError, ValueError):
+            return set()
+        if minutes <= 0:
+            return set()
+        try:
+            return state.recent_norms(self._cfg, self._sid, minutes)
+        except Exception:  # noqa: BLE001 — антиповтор не должен ломать такт
+            log.debug("%s: не удалось прочитать историю прослушиваний", self.label, exc_info=True)
+            return set()
+
+    def _tail_seed(self) -> str:
+        """Сид новой волны — ПОСЛЕДНИЙ пункт текущего манифеста (плейлиста).
+
+        Продолжение строим от конца плейлиста: доиграли до последнего трека —
+        новая волна вокруг него. Раньше сидом был трек, случайно игравший в
+        момент, когда хвост опустел (на 1-2 трека раньше конца). Если у пункта
+        есть подсказка «это наш файл» — сидом идёт настоящее имя файла (а не
+        локализованный заголовок из микса).
+        """
+        try:
+            _sig, titles_list, _cursor, _stall = self._wave()
+            ids, hints = state.wave_meta(self._cfg, self._sid)
+        except Exception:  # noqa: BLE001 — сид не должен ломать заказ
+            log.debug("%s: не удалось прочитать хвост для сида", self.label, exc_info=True)
+            return ""
+        for title in reversed(list(titles_list)):
+            text = str(title or "").strip()
+            if not text:
+                continue
+            want = titles.normalize_title(text)
+            hint = hints.get(want, "") if want else ""
+            if hint and self._hint_trusted(want, hint, ids.get(want, "")):
+                local = self._local_by_hint(hint)
+                if local:
+                    return library_util.basename_no_ext(local)
+            return text
+        return ""
+
+    def _set_wave(
+        self,
+        sig: str,
+        titles: list[str],
+        ids: dict[str, str] | None = None,
+        hints: dict[str, str] | None = None,
+    ) -> bool:
         # Чурн-счётчик: новый СЕРВЕРНЫЙ sig без единого .ogg = свидетельство
-        # «сервер застыл». Любая доставка .ogg обнуляет счётчик.
+        # «сервер застыл». Любая доставка .ogg обнуляет счётчик. Манифест v2 с
+        # подсказками — тоже реальная работа сервера: плейлист из 6 может целиком
+        # состоять из треков, которые у нас уже есть (скачивать нечего, .ogg в
+        # канале нет), и это НЕ «застрявший сервер».
+        real_wave = bool(self._tick_files) or bool(hints)
         if sig and not sig.startswith("local:"):
-            if self._tick_files:
+            if real_wave:
                 self._sig_changes = 0
             elif self._last_server_sig and sig != self._last_server_sig:
                 self._sig_changes += 1
@@ -581,7 +642,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         if (
             cur_sig.startswith("local:")
             and not sig.startswith("local:")
-            and not self._tick_files
+            and not real_wave
         ):
             return False
         # Косметический «чурн» застрявшего сервера (новый ``playlist.txt`` каждые
@@ -591,7 +652,11 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         # прогресс: добавленный трек (``_add_local``), полный буфер
         # (``_drain_when_full``) или успешный добор. Сброс ``cursor``/
         # ``stall_since`` в ``state.set_wave`` (для настоящих волн) не трогаем.
-        return state.set_wave(self._cfg, sig, titles, sid=self._sid)
+        # ``ids``/``hints`` (контракт v2) пишутся только для новой волны; у
+        # локальной волны их нет — прежние подсказки не «протекают».
+        return state.set_wave(
+            self._cfg, sig, titles, sid=self._sid, ids=ids, hints=hints
+        )
 
     def _advance(self, n: int = 1) -> None:
         state.advance(self._cfg, n, self._sid)

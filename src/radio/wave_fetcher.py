@@ -15,7 +15,7 @@ import logging
 import os
 import time
 
-from . import library_util, titles
+from . import known_ids, library_util, titles
 from .config import Config
 from .server_client import MusicServer
 
@@ -95,7 +95,13 @@ class WaveFetcher:
     def _wave(self) -> tuple[str, list[str], int, float | None]:
         raise NotImplementedError
 
-    def _set_wave(self, sig: str, titles: list[str]) -> bool:
+    def _set_wave(
+        self,
+        sig: str,
+        titles: list[str],
+        ids: dict[str, str] | None = None,
+        hints: dict[str, str] | None = None,
+    ) -> bool:
         raise NotImplementedError
 
     def _advance(self, n: int = 1) -> None:
@@ -129,27 +135,35 @@ class WaveFetcher:
 
     def _log_wave_arrival(
         self,
-        titles: list[str],
+        titles_list: list[str],
         available: list[str],
         waited: float | None,
+        hints: dict[str, str] | None = None,
     ) -> None:
         """INFO о новой волне: размер, откуда пункты и сколько ждали.
 
         Без этой строки не видно ни размера манифеста, ни времени ожидания — а
         именно они нужны, когда заказы идут чаще обычного (пустые манифесты,
-        застрявший сервер).
+        застрявший сервер). ``hints`` (контракт v2) важны для честного счёта:
+        пункт с подсказкой играется С ДИСКА, хотя по названию не резолвится.
         """
         try:
             note = f" за {waited:.0f} с" if waited is not None else ""
-            if not titles:
+            if not titles_list:
                 log.warning(
                     "%s: волна пустая%s — манифест без пунктов", self.label, note
                 )
                 return
             server_files = [n for n in available if n.lower().endswith(AUDIO_EXT)]
+            hint_map = hints or {}
             disk = 0
             server = 0
-            for title in titles:
+            for title in titles_list:
+                want = titles.normalize_title(title)
+                hint = hint_map.get(want, "") if want else ""
+                if hint and self._local_by_hint(hint) is not None:
+                    disk += 1
+                    continue
                 resolved = self._resolve_title(title, server_files)
                 if resolved is None:
                     continue
@@ -161,7 +175,7 @@ class WaveFetcher:
                 "%s: волна%s: пунктов %d, с диска %d, с сервера %d",
                 self.label,
                 note,
-                len(titles),
+                len(titles_list),
                 disk,
                 server,
             )
@@ -229,8 +243,8 @@ class WaveFetcher:
                 available = [
                     n for n in self._server_listing(srv) if n.lower().endswith(AUDIO_EXT)
                 ]
-                sig, titles_list = self._read_manifest(srv)
-                new_wave = self._set_wave(sig, titles_list)
+                sig, titles_list, ids, hints = self._read_manifest(srv)
+                new_wave = self._set_wave(sig, titles_list, ids, hints)
                 added = self._replenish(srv, available)
                 # Запрос сервер уже скушал (нет request.txt) — значит волна сформирована.
                 request_gone = bool(titles_list) and not srv.exists(self._request_name())
@@ -241,7 +255,7 @@ class WaveFetcher:
                     # Волна пришла или в список добавился трек — загрузка окончена.
                     self._set_pending(False)
                 if new_wave:
-                    self._log_wave_arrival(titles_list, available, waited)
+                    self._log_wave_arrival(titles_list, available, waited, hints)
                     self._last_empty_sig = None
                 elif not titles_list and sig != self._last_empty_sig:
                     # Пустой манифест хранилище игнорирует (волну не стирает), поэтому
@@ -268,15 +282,104 @@ class WaveFetcher:
             self._tick_listing = srv.list_files()
         return self._tick_listing
 
+    # --- контракт v2: id, подсказки, антиповтор (база — пусто) -------------
+    def _wave_meta(self) -> tuple[dict[str, str], dict[str, str]]:
+        """``(ids, hints)`` текущей волны: ``video_id`` и нормы локальных файлов.
+
+        База — пустые словари: канал без хранилища подсказок живёт по старому
+        (v1) манифесту. Браузерный подкласс читает их из файла сессии
+        (``state.wave_meta``).
+        """
+        return {}, {}
+
+    def _local_by_hint(self, hint: str) -> str | None:
+        """Локальный файл по норме-подсказке сервера (``None`` — такого нет).
+
+        Контракт v2: для пункта манифеста, который у клиента уже есть, сервер
+        присылает 4-м полем норму ЛОКАЛЬНОГО файла — по ней и играем с диска,
+        не качая. Ищем только ТОЧНЫМ совпадением нормы: подсказка пришла из
+        нашего же ``known.txt``, поэтому приблизительное совпадение тут только
+        напутало бы («ремикс» ↔ оригинал).
+
+        Норму считаем по БАЗОВОМУ имени (без каталогов): записи SSD-архива —
+        relpath вида ``music/…/Трек.flac``, и норма всего пути не совпала бы с
+        нормой файла из ``known.txt``.
+        """
+        want = titles.normalize_title(hint or "")
+        if not want:
+            return None
+        for name in self._library_match_names():
+            stem = library_util.basename_no_ext(str(name))
+            if titles.normalize_title(stem) == want:
+                return name
+        return None
+
+    def _hint_trusted(self, want: str, hint: str, video_id: str = "") -> bool:
+        """Можно ли верить подсказке сервера (норма нашего файла).
+
+        Сервер ищет подсказку по ``video_id``, затем точным совпадением нормы,
+        затем ВХОЖДЕНИЕМ нормы в название. Последнее на большой библиотеке даёт
+        мусор: у нас есть файл с нормой ``3`` — и он «подходит» любому треку,
+        где встречается цифра 3 (живой случай: «Город 312 — Фонари» →
+        подсказка ``3``). Принять её значит сыграть чужой файл, поэтому:
+
+        * совпала норма названия — верим (обычный случай «этот трек у нас есть»);
+        * подсказка подтверждена нашим же ``video_id`` — верим (локализованные
+          названия иначе не свести: ``Grigory Leps - Waterfall`` ↔ файл
+          ``Григорий Лепс - Водопадом``);
+        * иначе — только «содержательное» вхождение (обе нормы ≥ 10 символов),
+          как в серверном правиле ``is_known``;
+        * всё прочее (короткие/шумовые нормы) — отказ: пункт пойдёт обычным
+          путём (с сервера), а не сыграет случайный файл.
+        """
+        hint = titles.normalize_title(hint or "")
+        if not hint or not want:
+            return False
+        if hint == want:
+            return True
+        if video_id:
+            by_id = {vid: norm for norm, vid in known_ids.load(self._cfg).items()}
+            if by_id.get(str(video_id)) == hint:
+                return True
+        return len(hint) >= 10 and len(want) >= 10 and (hint in want or want in hint)
+
+    def _recent_norms(self) -> set[str]:
+        """Нормы треков, игравших в окне антиповтора (база — пусто).
+
+        Подкласс 8082 возвращает историю прослушиваний сессии
+        (``state.recent_norms``). Сервер строит волну вокруг сида и не всегда
+        исключает то, что уже звучало, поэтому фильтруем на клиенте.
+        """
+        return set()
+
+    def _remember_wave_id(self, name: str, video_id: str) -> None:
+        """Запомнить связку «локальное имя ↔ ``video_id``» (дедуп по id, v2).
+
+        Вызывается для каждого ПОТРЕБЛЁННОГО пункта волны: со следующей
+        выкладкой ``known.txt`` сервер отсечёт трек по id, даже если название в
+        миксе было локализованным (английским) и не совпало с именем файла.
+        """
+        if not video_id:
+            return
+        try:
+            known_ids.record(self._cfg, name, video_id)
+        except Exception:  # noqa: BLE001 — индекс не должен ломать забор музыки
+            log.debug(
+                "%s: не удалось запомнить id %r", self.label, video_id, exc_info=True
+            )
+
     # --- пополнение списка ------------------------------------------------
     def _replenish(self, srv: MusicServer, available: list[str]) -> bool:
         """Добрать список до ``_list_target()`` строго в порядке манифеста волны.
 
-        Для пункта волны по курсору: если файл уже скачан сервером — забираем его
-        (скачать → удалить на сервере); если пункт есть в Библиотеке (сервер его не
-        качал, потому что он «известен») — подставляем оттуда. Пункт, которого пока
-        нет нигде, ждём (волна ещё едет); если он так и не появился дольше
-        ``_stall_seconds()`` — пропускаем, чтобы не застрять навсегда.
+        Для пункта волны по курсору: если сервер прислал ПОДСКАЗКУ «этот пункт
+        уже есть у клиента» (4-е поле манифеста, контракт v2) — играем с диска и
+        не качаем; если пункт уже звучал в окне антиповтора — пропускаем; если
+        файл уже скачан сервером — забираем его (скачать → удалить на сервере);
+        если пункт есть в Библиотеке (сервер его не качал, потому что он
+        «известен») — подставляем оттуда. Пункт, которого пока нет нигде, ждём
+        (волна ещё едет); если он так и не появился дольше ``_stall_seconds()`` —
+        пропускаем, чтобы не застрять навсегда.
         """
         target = max(0, int(self._list_target()))
         need = target - len(self._queue_files())
@@ -290,6 +393,8 @@ class WaveFetcher:
 
         server_files = [n for n in available if n.lower().endswith(AUDIO_EXT)]
         _sig, titles_list, cursor, stall_since = self._wave()
+        ids, hints = self._wave_meta()
+        recent = self._recent_norms()
         now = time.time()
         stall_limit = max(1.0, float(self._stall_seconds()))
         added = False
@@ -297,7 +402,64 @@ class WaveFetcher:
 
         while need > 0 and cursor < len(titles_list):
             title = titles_list[cursor]
-            resolved = self._resolve_title(title, server_files)
+            want = titles.normalize_title(title)
+            if want and want in recent:
+                # Уже звучало в окне антиповтора (в т.ч. сам сид запроса —
+                # сервер строит волну вокруг него) — второй раз не ставим.
+                # Присланный id всё равно запоминаем: в следующий раз сервер
+                # отсечёт трек по id, даже если название в миксе было другим.
+                log.info(
+                    "%s: пункт волны уже играл недавно — пропускаю: %r",
+                    self.label,
+                    title,
+                )
+                self._remember_wave_id(title, ids.get(want, ""))
+                cursor += 1
+                self._advance(1)
+                stall_since = None
+                continue
+            resolved = None
+            hint = hints.get(want, "") if want else ""
+            if hint and self._hint_trusted(want, hint, ids.get(want, "")):
+                # Подсказка сервера (v2): норма локального файла. Пункт уже есть
+                # у клиента — играем с диска, сервер его не качал.
+                local = self._local_by_hint(hint)
+                if local is not None:
+                    log.info(
+                        "%s: пункт волны есть на диске (подсказка): %r → %r",
+                        self.label,
+                        title,
+                        local,
+                    )
+                    if hint != want:
+                        # Подсказка нашлась по id/вхождению, а не по точной норме
+                        # названия — полезный след при разборе «не тот трек».
+                        log.info(
+                            "%s: подсказка не совпадает с названием (проверить): "
+                            "%r → %r",
+                            self.label,
+                            title,
+                            hint,
+                        )
+                    resolved = ("library", local)
+                else:
+                    log.info(
+                        "%s: подсказка есть, файла на диске нет: %r ← %r",
+                        self.label,
+                        title,
+                        hint,
+                    )
+            elif hint:
+                # Подсказка не прошла проверку (обычно — серверное вхождение
+                # короткой/мусорной нормы). Обычный путь: сервер/библиотека.
+                log.info(
+                    "%s: подсказка отклонена (не наш файл): %r ← %r",
+                    self.label,
+                    title,
+                    hint,
+                )
+            if resolved is None:
+                resolved = self._resolve_title(title, server_files)
 
             if resolved is None:
                 # Сервер пишет в манифест ЛОКАЛИЗОВАННЫЙ заголовок (часто английский),
@@ -382,6 +544,7 @@ class WaveFetcher:
             if name in present:
                 # Пункт волны уже стоит в очереди (частый случай: волна начинается
                 # с играющего трека) — добавлять нечего, просто идём к следующему.
+                self._remember_wave_id(name, ids.get(want, ""))
                 cursor += 1
                 self._advance(1)
                 stall_since = None
@@ -399,6 +562,7 @@ class WaveFetcher:
                 if name in self._queue_files():
                     # Трек уже в очереди — не сбой.
                     present.add(name)
+                    self._remember_wave_id(name, ids.get(want, ""))
                     cursor += 1
                     self._advance(1)
                     stall_since = None
@@ -406,6 +570,8 @@ class WaveFetcher:
                 self._set_stall(now)
                 break
 
+            # Пункт потреблён (с диска или с сервера) — запоминаем id для дедупа.
+            self._remember_wave_id(name, ids.get(want, ""))
             present.add(name)
             added = True
             need -= 1
@@ -555,18 +721,47 @@ class WaveFetcher:
             log.debug("%s: обложку %s не забрали", self.label, cover, exc_info=True)
 
     # --- манифест (что сервер выбрал) -------------------------------------
-    def _read_manifest(self, srv: MusicServer) -> tuple[str, list[str]]:
-        """Прочитать ``playlist.txt`` → ``(sig, titles)``.
+    def _read_manifest(
+        self, srv: MusicServer
+    ) -> tuple[str, list[str], dict[str, str], dict[str, str]]:
+        """Прочитать ``playlist.txt`` → ``(sig, titles, ids, hints)``.
 
-        Манифест машинный: одно название на строку. Редкую ветку ошибки сервера
-        («НЕ НАЙДЕНО») считаем пустой волной. ``sig`` — хэш содержимого; по нему
-        хранилище понимает, что пришла новая волна (и сбрасывает курсор).
+        Манифест машинный. Контракт v2 (сервер отдаёт его, если в ``known.txt``
+        был маркер ``#v2``): пункт — строка с полями через TAB —
+        ``название<TAB>video_id<TAB>длительность<TAB>норма_локального_файла``.
+        Для пунктов, которые сервер НЕ качал (они у клиента уже есть), первых
+        двух полей может не быть заполнено, а 4-е — норма нашего файла: по ней
+        пункт играется с диска. Старый (v1) манифест — просто названия, по
+        одному на строку; тогда ``ids``/``hints`` пустые.
+
+        ``ids`` — ``{норма названия: video_id}``, ``hints`` — ``{норма названия:
+        норма локального файла}``. Редкую ветку ошибки сервера («НЕ НАЙДЕНО»)
+        считаем пустой волной. ``sig`` — хэш содержимого; по нему хранилище
+        понимает, что пришла новая волна (и сбрасывает курсор).
         """
         text = srv.read_text(self._playlist_name()) or ""
         sig = hashlib.sha256(text.encode("utf-8")).hexdigest()
         if is_error_manifest(text):
-            return sig, []
-        return sig, [line.strip() for line in text.splitlines() if line.strip()]
+            return sig, [], {}, {}
+        titles_list: list[str] = []
+        ids: dict[str, str] = {}
+        hints: dict[str, str] = {}
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\t")
+            title = parts[0].strip()
+            if not title:
+                continue
+            titles_list.append(title)
+            norm = titles.normalize_title(title)
+            if not norm:
+                continue
+            if len(parts) >= 2 and parts[1].strip():
+                ids[norm] = parts[1].strip()
+            if len(parts) >= 4 and parts[3].strip():
+                hints[norm] = parts[3].strip()
+        return sig, titles_list, ids, hints
 
     def _library_match(self, title: str) -> str | None:
         """Найти в библиотеке файл, соответствующий названию из манифеста."""
@@ -591,20 +786,22 @@ class WaveFetcher:
 
     # --- дедуп: known.txt на сервере --------------------------------------
     def _sync_known(self, srv: MusicServer) -> None:
-        """Выложить на сервер ``known.txt`` — список уже имеющихся треков.
+        """Выложить на сервер ``known.txt`` — что у нас уже есть (контракт v2).
 
-        Содержимое — базовые имена без расширения, по одному на строку. Сервер
-        пропускает такие треки при скачивании (экономия yt-dlp), а мы подставляем
-        их из Библиотеки по манифесту. Пишем только при изменении (сравниваем хэш).
+        Содержимое — :func:`radio.known_ids.snapshot_lines`: маркер ``#v2``,
+        затем ``video_id|норма`` (или просто норма). Сервер пропускает такие
+        треки при скачивании (экономия yt-dlp), а по маркеру отвечает
+        манифестом v2 — вся выборка плейлиста, с ``id`` и подсказками «пункт
+        уже есть у клиента». Имена с пустой нормой отбрасывает ``snapshot_lines``:
+        серверный ``is_known`` делает ``k in n`` → ``"" in n`` = True для любого
+        длинного названия и счёл бы «известным» ВСЁ (сервер ничего не качает,
+        волна вырождается). Такие «мусорные» заголовки (напр. начинающиеся с
+        ``@``) просто пропускаются. Пишем только при изменении (сравниваем хэш).
         """
         if not self._push_known():
             return
-        # Не выкладываем имена, нормализующиеся в пустую строку: серверный ``is_known``
-        # делает ``k in n`` → ``"" in n`` = True для любого длинного названия и счёл
-        # бы «известным» ВСЁ (сервер ничего не качает, волна вырождается). Такие
-        # «мусорные» заголовки (напр. начинающиеся с ``@``) просто пропускаем.
-        names = [n for n in self._library_names() if titles.normalize_title(n)]
-        text = "\n".join(names)
+        lines = known_ids.snapshot_lines(self._cfg, self._library_names())
+        text = "\n".join(lines)
         sig = hashlib.sha256(text.encode("utf-8")).hexdigest()
         if sig == self._known_sig:
             return

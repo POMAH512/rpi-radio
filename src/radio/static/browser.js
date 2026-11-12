@@ -303,12 +303,56 @@
       state.now = { state: "stop", source: this._source, station_id: null, title: "", subtitle: "", has_next: false, has_prev: false };
     },
 
+    // Диагностика обрыва на клиенте: на Pi такой обрыв часто не виден вообще
+    // (запрос просто не доходит до конца), поэтому перед пропуском трека шлём
+    // состояние <audio> на /api/browser/clientlog. Отправка не должна ломать
+    // плеер: любые сетевые/форматные ошибки глотаем.
+    _sendClientLog() {
+      const a = this._audio;
+      if (!a || !a.error) return;
+      let buffered = "";
+      try {
+        const n = a.buffered.length;
+        if (n) {
+          const start = a.buffered.start(n - 1);
+          const end = a.buffered.end(n - 1);
+          buffered = start.toFixed(1) + "-" + end.toFixed(1);
+        }
+      } catch (_e) { buffered = ""; }
+      const payload = {
+        url: a.currentSrc || a.getAttribute("src") || "",
+        code: a.error.code,
+        message: a.error.message || "",
+        networkState: a.networkState,
+        readyState: a.readyState,
+        buffered,
+        currentTime: Math.round((a.currentTime || 0) * 10) / 10,
+        source: (state.now && state.now.source) || this._source || "",
+        ua: navigator.userAgent || "",
+        ts: Math.round(Date.now() / 1000),
+      };
+      try {
+        const body = JSON.stringify(payload);
+        if (navigator.sendBeacon) {
+          const blob = new Blob([body], { type: "application/json" });
+          if (navigator.sendBeacon("/api/browser/clientlog", blob)) return;
+        }
+        fetch("/api/browser/clientlog", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          keepalive: true,
+        }).catch(() => {});
+      } catch (_e) { /* диагностика не важнее воспроизведения */ }
+    },
+
     // Ошибка декодирования/загрузки трека: пропускаем его, но не больше трёх
     // подряд (иначе битый плейлист крутится вечно). Для плейлиста — «следующий»
     // внутри него, для очереди радио — следующий пункт.
     _recoverAudioError() {
       if (!this._audio || !this._audio.error) return;   // сброс src/abort — не ошибка
       if (!this._audio.getAttribute("src")) return;
+      this._sendClientLog();
       this._errors = (this._errors || 0) + 1;
       if (this._errors > 3) {
         this._errors = 0;

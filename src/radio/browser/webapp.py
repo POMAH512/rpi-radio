@@ -25,6 +25,7 @@ from .context import (  # noqa: F401 — _handler_wave_titles/_HANDLER_WAVE_LOCK
     WebContext,
     _handler_wave_titles,
 )
+from .routes.clientlog import create_clientlog_bp
 from .routes.files import create_files_bp
 from .routes.library import create_library_bp
 from .routes.order import create_order_bp
@@ -109,6 +110,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
     metadata.configure_cache(os.path.join(str(cfg.paths.data), "metadata_cache.json"))
     _start_metadata_warm(ctx)
     app.register_blueprint(create_files_bp(ctx))
+    app.register_blueprint(create_clientlog_bp(ctx))
     app.register_blueprint(create_library_bp(ctx))
     app.register_blueprint(create_queue_bp(ctx))
     app.register_blueprint(create_order_bp(ctx))

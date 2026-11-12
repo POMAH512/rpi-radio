@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from radio.browser import state
 from radio.browser import export as export_mod
 from radio.browser import webapp as webapp_mod
+from radio.browser.routes import clientlog as clientlog_routes
+from radio.browser.routes import files as files_routes
 from radio.browser.routes import library as library_routes
 from radio.browser.config import BrowserConfig
 from radio.browser import fetcher as fetcher_mod
@@ -4444,3 +4446,290 @@ def test_library_route_lists_index_keys(cfg):
     assert items[0]["cover"] is True
     assert items[0]["source"] == "internal"
     assert items[0]["title"] and items[0]["subtitle"]
+
+
+# --- качество потока трека: mp3 на лету для внешних клиентов ---------------
+
+class _FakeProc:
+    """Фейковый процесс ffmpeg: отдаёт поток байтов и помнит kill/wait."""
+
+    def __init__(self, cmd, kwargs, payload=b"MP3STREAM"):
+        self.cmd = list(cmd)
+        self.kwargs = kwargs
+        self.stdout = io.BytesIO(payload)
+        self.killed = False
+        self.waited = False
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self):
+        self.waited = True
+
+
+def _fake_popen(procs, payload=b"MP3STREAM"):
+    """Заглушка ``subprocess.Popen``: складывает процессы в ``procs``."""
+    def popen(cmd, **kwargs):
+        proc = _FakeProc(cmd, kwargs, payload)
+        procs.append(proc)
+        return proc
+    return popen
+
+
+def _stream_client(cfg, tmp_path, monkeypatch, **bcfg_over):
+    """Клиент с SSD-корнем (flac+mp3) и замоканными ffmpeg/Popen."""
+    arc = tmp_path / "archive"
+    arc.mkdir(exist_ok=True)
+    (arc / "song.flac").write_bytes(b"FLACDATA")
+    (arc / "song.mp3").write_bytes(b"MP3ORIG")
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), **bcfg_over)
+    monkeypatch.setattr(files_routes, "_ffmpeg_bin", lambda _b: "ffmpeg")
+    procs: list = []
+    monkeypatch.setattr(files_routes.subprocess, "Popen", _fake_popen(procs))
+    return _client_for(cfg, bcfg, FakeServer()), procs
+
+
+def test_track_q_low_transcodes_via_ffmpeg(cfg, tmp_path, monkeypatch):
+    """``q=low`` -> mp3-поток ffmpeg, без Range, с убийством процесса."""
+    client, procs = _stream_client(cfg, tmp_path, monkeypatch)
+
+    resp = client.get("/api/browser/track/disk/song.flac?q=low")
+
+    assert resp.status_code == 200
+    assert resp.data == b"MP3STREAM"
+    assert resp.headers["Content-Type"].startswith("audio/mpeg")
+    assert resp.headers["X-Stream"] == "transcode-mp3"
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert "Accept-Ranges" not in resp.headers      # транскод не умеет Range
+
+    assert len(procs) == 1
+    proc = procs[0]
+    assert proc.cmd[0] == "ffmpeg"
+    assert proc.cmd[1:3] == ["-v", "error"]
+    assert proc.cmd[proc.cmd.index("-i") + 1].endswith("song.flac")
+    assert "-vn" in proc.cmd and "-c:a" in proc.cmd
+    assert "libmp3lame" in proc.cmd and "192k" in proc.cmd
+    assert proc.cmd[-3:] == ["-f", "mp3", "-"]
+    # процесс погашен и дождан после отдачи потока (обрыв клиента не течёт)
+    assert proc.killed is True and proc.waited is True
+
+
+def test_track_q_low_streams_large_payload_in_chunks(cfg, tmp_path, monkeypatch):
+    """Поток отдаётся кусками по 64 КБ и собирается клиентом без потерь."""
+    payload = b"x" * (files_routes._CHUNK_SIZE * 3 + 7)
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "song.flac").write_bytes(b"FLACDATA")
+    bcfg = _playlist_bcfg(tmp_path)
+    monkeypatch.setattr(files_routes, "_ffmpeg_bin", lambda _b: "ffmpeg")
+    procs: list = []
+    monkeypatch.setattr(
+        files_routes.subprocess, "Popen", _fake_popen(procs, payload=payload)
+    )
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    resp = client.get("/api/browser/track/disk/song.flac?q=low")
+
+    assert resp.data == payload
+    assert procs[0].killed is True
+
+
+def test_track_q_high_orig_and_lan_return_original(cfg, tmp_path, monkeypatch):
+    """``q=high|orig`` и LAN-клиент без ``q`` — байты файла, ffmpeg не зовём."""
+    client, procs = _stream_client(cfg, tmp_path, monkeypatch)
+    lan = {"REMOTE_ADDR": "192.168.1.55"}
+
+    for url in (
+        "/api/browser/track/disk/song.flac?q=high",
+        "/api/browser/track/disk/song.flac?q=orig",
+        "/api/browser/track/disk/song.flac?q=bogus",   # мусор = параметра нет
+        "/api/browser/track/disk/song.flac",           # LAN -> исходник
+    ):
+        resp = client.get(url, environ_base=lan)
+        assert resp.status_code == 200, url
+        assert resp.data == b"FLACDATA", url
+        assert resp.headers["X-Stream"] == "original", url
+        assert "Accept-Ranges" in resp.headers, url    # Range как раньше
+
+    assert procs == []
+
+
+def test_track_default_quality_transcodes_tunnel_client(cfg, tmp_path, monkeypatch):
+    """``remote_addr`` 127.0.0.1 (обратный туннель) без ``q`` -> mp3."""
+    client, procs = _stream_client(cfg, tmp_path, monkeypatch)
+
+    resp = client.get("/api/browser/track/disk/song.flac")
+    assert resp.headers["X-Stream"] == "transcode-mp3"
+    assert resp.data == b"MP3STREAM"
+
+    # явный q=high перекрывает автовыбор и на туннеле
+    resp = client.get("/api/browser/track/disk/song.flac?q=high")
+    assert resp.headers["X-Stream"] == "original"
+    assert resp.data == b"FLACDATA"
+    assert len(procs) == 1
+
+
+def test_track_external_stream_original_disables_autotranscode(cfg, tmp_path, monkeypatch):
+    """``browser.external_stream: original`` -> туннельный клиент получает файл."""
+    client, procs = _stream_client(
+        cfg, tmp_path, monkeypatch, external_stream="original"
+    )
+
+    for addr in ("127.0.0.1", "::1"):
+        resp = client.get(
+            "/api/browser/track/disk/song.flac", environ_base={"REMOTE_ADDR": addr}
+        )
+        assert resp.data == b"FLACDATA"
+        assert resp.headers["X-Stream"] == "original"
+    assert procs == []
+
+
+def test_track_mp3_never_transcoded(cfg, tmp_path, monkeypatch):
+    """Уже-.mp3 при ``q=low`` отдаётся как есть: CPU не тратим."""
+    client, procs = _stream_client(cfg, tmp_path, monkeypatch)
+
+    resp = client.get("/api/browser/track/disk/song.mp3?q=low")
+
+    assert resp.status_code == 200
+    assert resp.data == b"MP3ORIG"
+    assert resp.headers["X-Stream"] == "original"
+    assert procs == []
+
+
+def test_track_low_without_ffmpeg_falls_back_to_original_once(cfg, tmp_path, monkeypatch, caplog):
+    """Нет ffmpeg -> тихий фолбэк на файл + одно предупреждение на процесс."""
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "song.flac").write_bytes(b"FLACDATA")
+    monkeypatch.setattr(files_routes, "_ffmpeg_bin", lambda _b: None)
+    monkeypatch.setattr(files_routes, "_no_ffmpeg_warned", False)
+    caplog.set_level(logging.WARNING, logger="radio.browser")
+    client = _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+    for _ in range(2):
+        resp = client.get("/api/browser/track/disk/song.flac?q=low")
+        assert resp.data == b"FLACDATA"
+        assert resp.headers["X-Stream"] == "original"
+
+    warned = [r for r in caplog.records if "ffmpeg не найден" in r.getMessage()]
+    assert len(warned) == 1
+
+
+def test_track_q_low_404_stays_404(cfg, tmp_path, monkeypatch):
+    """Резолв пути — прежний: несуществующий файл/чужой корень не транскодятся."""
+    client, procs = _stream_client(cfg, tmp_path, monkeypatch)
+
+    assert client.get("/api/browser/track/disk/missing.flac?q=low").status_code == 404
+    assert client.get("/api/browser/track/bogus/song.flac?q=low").status_code == 404
+    assert (
+        client.get("/api/browser/track/disk/../../etc/passwd?q=low").status_code == 404
+    )
+    assert procs == []
+
+
+def test_browser_config_external_stream_defaults_and_sanitize():
+    """Новый ключ: дефолт ``mp3``, неизвестное значение -> ``mp3``."""
+    assert BrowserConfig().external_stream == "mp3"
+    assert BrowserConfig(external_stream="original").external_stream == "original"
+    assert BrowserConfig(external_stream=" ORIGINAL ").external_stream == "original"
+    assert BrowserConfig(external_stream="bogus").external_stream == "mp3"
+    assert BrowserConfig(external_stream="").external_stream == "mp3"
+    assert BrowserConfig(external_stream=None).external_stream == "mp3"
+
+
+# --- clientlog: диагностика ошибок плеера с клиента -----------------------
+
+def _clientlog_client(cfg, tmp_path):
+    return _client_for(cfg, _playlist_bcfg(tmp_path), FakeServer())
+
+
+def _clientlog_lines(caplog):
+    return [
+        r for r in caplog.records if r.getMessage().startswith("clientlog:")
+    ]
+
+
+def test_clientlog_writes_one_warning_line(cfg, tmp_path, caplog):
+    clientlog_routes._reset_window()
+    caplog.set_level(logging.WARNING, logger="radio.browser")
+    client = _clientlog_client(cfg, tmp_path)
+
+    resp = client.post("/api/browser/clientlog", json={
+        "url": "/api/browser/track/disk/" + "x" * 400,
+        "code": 4,
+        "message": "MEDIA_ELEMENT_ERROR: Format error",
+        "networkState": 3,
+        "readyState": 0,
+        "buffered": "0.0-12.5",
+        "currentTime": 12.5,
+        "source": "song",
+        "ua": "Mozilla/5.0 (Linux; Android 14)",
+        "ts": 1700000000,
+    })
+
+    assert resp.status_code == 200
+    assert resp.get_json() == {"ok": True}
+
+    lines = _clientlog_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0].levelno == logging.WARNING
+    text = lines[0].getMessage()
+    assert "\n" not in text                     # одна запись = одна строка
+    assert "code=4" in text
+    assert "msg=MEDIA_ELEMENT_ERROR: Format error" in text
+    assert "network=3" in text and "ready=0" in text
+    assert "buffered=0.0-12.5" in text
+    assert "t=12.5" in text and "source=song" in text
+    assert "ua=Mozilla/5.0 (Linux; Android 14)" in text
+    # url обрезан до 200 символов, остальные поля — до 120
+    url_part = text.split("url=")[1].split(" ua=")[0]
+    assert len(url_part) == 200
+    long_msg = client.post("/api/browser/clientlog", json={
+        "message": "m" * 500, "url": "/x",
+    }).get_json()
+    assert long_msg == {"ok": True}
+    msg_part = _clientlog_lines(caplog)[-1].getMessage().split("msg=")[1].split(" network=")[0]
+    assert len(msg_part) == 120
+
+
+def test_clientlog_tolerates_broken_and_empty_body(cfg, tmp_path, caplog):
+    clientlog_routes._reset_window()
+    caplog.set_level(logging.WARNING, logger="radio.browser")
+    client = _clientlog_client(cfg, tmp_path)
+
+    assert client.post(
+        "/api/browser/clientlog", data="{not json", content_type="application/json"
+    ).get_json() == {"ok": True}
+    assert client.post(
+        "/api/browser/clientlog", data=b"", content_type="application/json"
+    ).get_json() == {"ok": True}
+    assert client.post("/api/browser/clientlog", json=[1, 2, 3]).get_json() == {
+        "ok": True
+    }
+    assert client.post("/api/browser/clientlog").get_json() == {"ok": True}
+
+    assert _clientlog_lines(caplog) == []
+
+
+def test_clientlog_rate_limited_per_hour(cfg, tmp_path, caplog):
+    """Больше 60 записей в час не пишем, но всегда отвечаем ``ok``."""
+    clientlog_routes._reset_window()
+    caplog.set_level(logging.WARNING, logger="radio.browser")
+    client = _clientlog_client(cfg, tmp_path)
+
+    for _ in range(65):
+        resp = client.post("/api/browser/clientlog", json={"code": 4})
+        assert resp.status_code == 200
+        assert resp.get_json() == {"ok": True}
+
+    assert len(_clientlog_lines(caplog)) == 60
+    clientlog_routes._reset_window()
+
+
+def test_clientlog_window_rolls_over_after_hour():
+    clientlog_routes._reset_window()
+    assert all(clientlog_routes._allowed(1000.0 + i * 0.001) for i in range(60))
+    assert clientlog_routes._allowed(1001.0) is False        # лимит исчерпан
+    assert clientlog_routes._allowed(1000.0 + 3600.0) is True  # окно сменилось
+    clientlog_routes._reset_window()
+

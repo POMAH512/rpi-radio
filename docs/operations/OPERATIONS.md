@@ -77,6 +77,31 @@ RELAY_AUTH=<логин>:<пароль Basic-auth>
 Отладка: `bash /home/pi/radio/bin/relay-watchdog.sh --check` — показать
 состояние, ничего не перезапуская.
 
+### Качество потока: mp3 для внешних клиентов (12.11.2026)
+
+Через релей с LTE FLAC 30–40 МБ обрывался у клиента. Теперь трек отдаётся
+сжатым потоком:
+
+- маршрут `GET /api/browser/track/<source>/<rel>` понимает `?q=low|high|orig`:
+  `low` — mp3 192 кбит/с на лету (`ffmpeg`, без Range), `high`/`orig` — байты файла;
+- **без `q`** решает `browser.external_stream`: клиент, пришедший через туннель
+  (`remote_addr` 127.0.0.1/::1), получает `mp3` (дефолт), LAN-клиент — исходник;
+  `external_stream: original` возвращает прежнее поведение для всех;
+- уже-`.mp3` не транскодируется (отдаётся как есть, `X-Stream: original`);
+- признак в ответе: `X-Stream: transcode-mp3|original`.
+
+Замеры на Pi (24-битный FLAC, 31 МБ, 149 с): транскод → 3.59 МБ, первый байт
+через 0.17 с, весь трек за 3.3 с; 10 одновременных транскодов — load 2.56,
+после обрыва клиента процессы ffmpeg гасятся (проверено, висящих нет).
+
+Диагностика обрывов на клиенте: `<audio>` при `error` шлёт
+`POST /api/browser/clientlog` (без авторизации, ≤60 записей/час), в журнале
+появляется строка `clientlog: code=… network=… ready=… buffered=… t=… url=… ua=…`.
+
+Ограничение: транскод есть только у `track` (вкладка «Библиотека»/«Мой плейлист»).
+Очередь волны играет через `/api/browser/stream/<rel>` — там исходные файлы
+(обычно `.ogg` из youtubot, они и так небольшие).
+
 ```bash
 export XDG_RUNTIME_DIR=/run/user/1000
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
@@ -189,6 +214,10 @@ for sid in state.list_sessions(cfg):
 PY
 # логи фетчера (без paramiko/werkzeug-шума)
 journalctl --user -u radio-browser.service --since '5 min ago' --no-pager | grep -v -i 'paramiko\|werkzeug'
+# ошибки плеера с телефона/ПК (обрыв трека на клиенте виден только тут)
+journalctl --user -u radio-browser.service --since '1 hour ago' --no-pager | grep clientlog
+# отдать трек сжатым (проверка транскода) и убедиться, что отдался mp3
+curl -s -D - -o /dev/null 'http://127.0.0.1:8082/api/browser/track/disk/<путь>' | grep -i 'x-stream\|content-type'
 # здоровье внешнего туннеля (ключевые метрики TCP-сокета к релею)
 PID=$(pgrep -f 'ssh -N -o IPQoS' | head -1)
 ss -tin dst relay.example.com | tr '\n' ' ' | grep -oE 'cwnd:[0-9]+|bytes_retrans:[0-9]+|delivery_rate [0-9]+'

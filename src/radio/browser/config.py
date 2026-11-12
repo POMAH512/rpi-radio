@@ -100,6 +100,12 @@ class BrowserConfig:
     export_mp3_quality: str = "V0"
     #: Путь к ``ffmpeg`` (пусто -> искать в PATH через ``shutil.which("ffmpeg")``).
     ffmpeg_path: str = ""
+    #: Что отдавать ВНЕШНему клиенту без явного ``?q=``: ``"mp3"`` — транскод
+    #: на лету (192 кбит/с, мобильный интернет не тянет FLAC 30–40 МБ) или
+    #: ``"original"`` — байты файла. «Внешний» = запрос пришёл через обратный
+    #: SSH-туннель на релей (для Pi это ``remote_addr`` 127.0.0.1/::1).
+    #: LAN-клиенты и явный ``q=high|orig`` всегда получают исходный файл.
+    external_stream: str = "mp3"
     #: Обработчик запросов на плейлист Библиотеки: "reco" (движок на Pi) или "stub" (встроенная заглушка).
     playlist_handler: str = "stub"
     #: Сколько треков отдаёт обработчик на один запрос, если размер не задан.
@@ -112,12 +118,18 @@ class BrowserConfig:
 
         ``0`` — антиповтор выключен. Мусор/``None`` в конфиге даёт дефолт, а не
         «выключено»: иначе опечатка в YAML тихо вернула бы повтор самого сида.
+
+        Заодно режим внешнего потока: неизвестное значение -> ``"mp3"``.
+        Опять же без «тихого оригинала»: опечатка в YAML не должна вернуть
+        внешнему клиенту FLAC, из-за которого и появился mp3-поток.
         """
         try:
             minutes = int(self.repeat_guard_minutes)
         except (TypeError, ValueError):
             minutes = 240
         self.repeat_guard_minutes = max(0, min(1440, minutes))
+        mode = str(self.external_stream or "").strip().lower()
+        self.external_stream = "original" if mode == "original" else "mp3"
 
 
 def load(path: str | os.PathLike | None = None):

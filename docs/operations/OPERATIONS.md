@@ -40,9 +40,50 @@ Runbook для Pi и внешнего сервера. Браузерный ка�
 
 User‑systemd под `pi` (linger включён):
 - `radio-browser.service` — Flask + фетчер браузерного канала (`python -m radio.browser.app`, порт 8082);
-- `radio-tunnel.service` — `autossh`-обратный SSH-туннель (внешний доступ, HTTPS + Basic-auth).
+- `radio-tunnel.service` — `autossh`-обратный SSH-туннель (внешний доступ, HTTPS + Basic-auth);
+- `radio-relay-watchdog.service` + `.timer` — сторож внешнего доступа (раз в минуту).
 
 System‑таймер: `radio-music-copy.timer` (копия библиотеки на SSD в 03:00).
+
+### Сторож внешнего доступа (`radio-relay-watchdog`)
+
+Раз в минуту `bin/relay-watchdog.sh` смотрит три вещи и чинит их сам:
+
+| Проверка | Условие срабатывания | Действие |
+|---|---|---|
+| `curl http://127.0.0.1:8082/` | 2 замера подряд не 200 | `restart radio-browser` |
+| сокет туннеля (`ss -tin dst <релей>`) | нет ESTAB-сокета **или** `Send-Q > 1 МиБ` 2 раза подряд | `restart radio-tunnel` |
+| плановая замена | раз в 6 часов | `restart radio-tunnel` |
+
+Каскад ограничен: не чаще одного перезапуска в 10 минут (счётчик в
+`/run/user/1000/relay-watchdog/`). Каждый прогон пишет строку
+`watchdog: app=ok tunnel=ok(send-q=0) relay=...` в журнал юнита.
+
+Зачем: 12.11.2026 внешний доступ «немел» с 12:55 до 16:50 — SSH формально жив,
+`autossh` не перезапускался, а запросы клиента до приложения не доходили
+(в журнале 8082 ни одной строки). Сторож ловит именно это состояние.
+
+Опционально — сквозная проверка через релей (без неё проверяется только сокет):
+создать `~/.config/radio/relay.env` (chmod 600)
+
+```
+RELAY_URL=https://<релей>/
+RELAY_AUTH=<логин>:<пароль Basic-auth>
+```
+
+Без `RELAY_URL` в логе будет `relay=не настроен`, с `RELAY_URL` и без
+`RELAY_AUTH` — `relay=ok(401)` (релей жив).
+
+Отладка: `bash /home/pi/radio/bin/relay-watchdog.sh --check` — показать
+состояние, ничего не перезапуская.
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/1000
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+systemctl --user status radio-browser.service
+journalctl --user -u radio-browser.service -f   # логи 8082
+journalctl --user -u radio-relay-watchdog -n 20 # отчёт сторожа
+```
 
 ```bash
 export XDG_RUNTIME_DIR=/run/user/1000

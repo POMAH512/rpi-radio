@@ -1,0 +1,11 @@
+[Unit]
+Description=Watchdog timer: check 8082 + relay tunnel every minute
+
+[Timer]
+OnBootSec=120
+OnUnitActiveSec=60
+AccuracySec=5
+Unit=radio-relay-watchdog.service
+
+[Install]
+WantedBy=timers.target

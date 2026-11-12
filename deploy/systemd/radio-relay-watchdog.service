@@ -1,0 +1,7 @@
+[Unit]
+Description=Watchdog: browser channel 8082 + reverse SSH tunnel to relay
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/pi/radio/bin/relay-watchdog.sh

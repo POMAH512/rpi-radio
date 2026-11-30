@@ -106,6 +106,12 @@ class BrowserConfig:
     #: SSH-туннель на релей (для Pi это ``remote_addr`` 127.0.0.1/::1).
     #: LAN-клиенты и явный ``q=high|orig`` всегда получают исходный файл.
     external_stream: str = "mp3"
+    #: Каталог кэша mp3-транскода (пусто -> ``<paths.base>/cache/transcode``).
+    #: Внешний клиент получает готовый mp3 с Range — перемотка работает.
+    transcode_cache_dir: str = ""
+    #: Потолок кэша в МБ (0 = выключить кэш и живой поток без Range).
+    #: При переполнении старейшие mp3 удаляются (LRU).
+    transcode_cache_mb: int = 512
     #: Обработчик запросов на плейлист Библиотеки: "reco" (движок на Pi) или "stub" (встроенная заглушка).
     playlist_handler: str = "stub"
     #: Сколько треков отдаёт обработчик на один запрос, если размер не задан.
@@ -130,6 +136,12 @@ class BrowserConfig:
         self.repeat_guard_minutes = max(0, min(1440, minutes))
         mode = str(self.external_stream or "").strip().lower()
         self.external_stream = "original" if mode == "original" else "mp3"
+        try:
+            cache_mb = int(self.transcode_cache_mb)
+        except (TypeError, ValueError):
+            cache_mb = 512
+        self.transcode_cache_mb = max(0, min(cache_mb, 8192))
+        self.transcode_cache_dir = str(self.transcode_cache_dir or "").strip()
 
 
 def load(path: str | os.PathLike | None = None):

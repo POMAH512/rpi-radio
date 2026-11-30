@@ -22,6 +22,7 @@ __pycache__/
 # Рантайм-данные на Pi (не версионируются)
 data/
 library/
+cache/
 tts_cache/
 playlists/
 sounds/

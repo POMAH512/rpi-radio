@@ -3054,11 +3054,16 @@ def test_fetcher_skips_empty_session(cfg):
 # --- изолированный read-only API плейлиста библиотеки --------------------
 
 def _playlist_bcfg(tmp_path, playlist_path=None):
-    """BrowserConfig с временными ``playlist_path``/``archive_dir``."""
+    """BrowserConfig с временными ``playlist_path``/``archive_dir``.
+
+    Кэш mp3 по умолчанию выключен: тесты не должны запускать ffmpeg/греть
+    каталог. Тесты кэша включают его явно (``transcode_cache_mb``).
+    """
     return dataclasses.replace(
         _bcfg(),
         playlist_path=str(playlist_path or (tmp_path / "playlist.json")),
         archive_dir=str(tmp_path / "archive"),
+        transcode_cache_mb=0,
     )
 
 
@@ -3804,6 +3809,65 @@ def test_playlist_order_does_not_touch_state_or_files(cfg, tmp_path):
     assert not (Path(cfg.paths.data) / "browser_sessions").exists()
     # физический файл на месте
     assert (Path(cfg.paths.library) / "X - Song.ogg").exists()
+
+
+def test_playlist_order_warms_flac_transcode_cache(cfg, tmp_path, monkeypatch):
+    """Заказ плейлиста фоново греет mp3-кэш только для FLAC-ов."""
+    from radio import playlist_handler as ph
+    from radio.browser.routes import order as order_routes
+
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "song.flac").write_bytes(b"FLACDATA")
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), transcode_cache_mb=64)
+    monkeypatch.setattr(order_routes, "_ffmpeg_bin", lambda _b: "ffmpeg")
+    calls = []
+    monkeypatch.setattr(
+        order_routes.transcode_cache, "warm_async", lambda *a: calls.append(a)
+    )
+    monkeypatch.setattr(
+        ph,
+        "handle",
+        lambda *a, **k: {
+            "accepted": True,
+            "message": "ok",
+            "tracks": [_track("disk:song.flac", "disk", "song.flac")],
+        },
+    )
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    data = client.post(
+        "/api/browser/playlist/order",
+        json={"query": "джаз"},
+        headers={"X-Client-Id": "alice"},
+    ).get_json()
+
+    assert data["count"] == 1
+    assert calls and calls[0][2] == [str(arc / "song.flac")]
+
+
+def test_playlist_get_warms_flac_transcode_cache(cfg, tmp_path, monkeypatch):
+    """Открытие вкладки (GET плейлиста) тоже греет FLAC-и в фоне."""
+    from radio.browser.routes import order as order_routes
+
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "song.flac").write_bytes(b"FLACDATA")
+    p = tmp_path / "playlist.json"
+    _write_playlist(p, [_track("disk:song.flac", "disk", "song.flac")])
+    bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), transcode_cache_mb=64)
+    monkeypatch.setattr(order_routes, "_ffmpeg_bin", lambda _b: "ffmpeg")
+    calls = []
+    monkeypatch.setattr(
+        order_routes.transcode_cache, "warm_async", lambda *a: calls.append(a)
+    )
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    data = client.get("/api/browser/playlist").get_json()
+
+    assert data["count"] == 1
+    assert calls and calls[0][2] == [str(arc / "song.flac")]
+
 
 # --- волна: одна сессия на такт, лог прихода, backoff ----------------------
 
@@ -4627,6 +4691,132 @@ def test_track_q_low_404_stays_404(cfg, tmp_path, monkeypatch):
     assert procs == []
 
 
+# --- кэш mp3: первый транскод -> файл, дальше Range/перемотка -------------
+
+def _cache_client(cfg, tmp_path, monkeypatch, payloads=None):
+    """Клиент с включённым кэшем и фейковым ffmpeg, пишущим mp3 в файл."""
+    arc = tmp_path / "archive"
+    arc.mkdir(exist_ok=True)
+    (arc / "song.flac").write_bytes(b"FLACDATA")
+    (arc / "song.mp3").write_bytes(b"MP3ORIG")
+    bcfg = dataclasses.replace(
+        _playlist_bcfg(tmp_path),
+        transcode_cache_dir=str(tmp_path / "cache"),
+        transcode_cache_mb=64,
+    )
+    monkeypatch.setattr(files_routes, "_ffmpeg_bin", lambda _b: "ffmpeg")
+    calls: list[list[str]] = []
+    seq = list(payloads or [b"MP3CACHE"])
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        out = Path(cmd[-1])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(seq[min(len(calls) - 1, len(seq) - 1)])
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(files_routes.transcode_cache.subprocess, "run", fake_run)
+    return _client_for(cfg, bcfg, FakeServer()), calls
+
+
+def test_track_q_low_cache_serves_seekable_mp3(cfg, tmp_path, monkeypatch):
+    """Первый запрос кэширует mp3; повторный Range -> 206 из кэша."""
+    client, calls = _cache_client(cfg, tmp_path, monkeypatch)
+
+    resp = client.get("/api/browser/track/disk/song.flac?q=low")
+    assert resp.status_code == 200
+    assert resp.data == b"MP3CACHE"
+    assert resp.headers["X-Stream"] == "transcode-mp3-cache"
+    assert "Accept-Ranges" in resp.headers
+    assert "Content-Length" in resp.headers
+
+    assert len(calls) == 1
+    assert calls[0][0] == "ffmpeg"
+    assert calls[0][calls[0].index("-i") + 1].endswith("song.flac")
+    assert calls[0][-1].endswith(".part")          # пишем во временный файл
+    assert len(list((tmp_path / "cache").glob("*.mp3"))) == 1
+
+    part = client.get(
+        "/api/browser/track/disk/song.flac?q=low",
+        headers={"Range": "bytes=2-4"},
+    )
+    assert part.status_code == 206
+    assert part.data == b"3CA"
+    assert part.headers["Content-Range"] == "bytes 2-4/8"
+    assert part.headers["X-Stream"] == "transcode-mp3-cache"
+    assert len(calls) == 1                          # второй раз — кэш, не ffmpeg
+
+
+def test_track_q_low_cache_invalidated_when_source_changes(cfg, tmp_path, monkeypatch):
+    """Правка исходника меняет ключ кэша: старый mp3 не отдаётся."""
+    client, calls = _cache_client(
+        cfg, tmp_path, monkeypatch, payloads=[b"ONE", b"TWO"]
+    )
+
+    assert client.get("/api/browser/track/disk/song.flac?q=low").data == b"ONE"
+    (tmp_path / "archive" / "song.flac").write_bytes(b"FLACDATA2")
+
+    assert client.get("/api/browser/track/disk/song.flac?q=low").data == b"TWO"
+    assert len(calls) == 2
+    assert len(list((tmp_path / "cache").glob("*.mp3"))) == 2
+
+
+def test_track_q_low_cache_failure_falls_back_to_live(cfg, tmp_path, monkeypatch):
+    """Сбой кэш-транскода -> прежний живой поток (без Range)."""
+    client, _calls = _cache_client(cfg, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        files_routes.transcode_cache.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(returncode=1, stderr=b"boom"),
+    )
+    procs: list = []
+    monkeypatch.setattr(files_routes.subprocess, "Popen", _fake_popen(procs))
+
+    resp = client.get("/api/browser/track/disk/song.flac?q=low")
+
+    assert resp.headers["X-Stream"] == "transcode-mp3"
+    assert resp.data == b"MP3STREAM"
+    assert len(procs) == 1
+
+
+def test_cache_does_not_touch_lan_flac(cfg, tmp_path, monkeypatch):
+    """Дома (LAN) по-прежнему отдаётся исходный FLAC, кэш не трогаем."""
+    client, calls = _cache_client(cfg, tmp_path, monkeypatch)
+
+    resp = client.get(
+        "/api/browser/track/disk/song.flac",
+        environ_base={"REMOTE_ADDR": "192.168.1.55"},
+    )
+
+    assert resp.data == b"FLACDATA"
+    assert resp.headers["X-Stream"] == "original"
+    assert "Accept-Ranges" in resp.headers
+    assert calls == []
+
+
+def test_transcode_cache_cleanup_lru_and_stale_parts(tmp_path):
+    """Переполнение -> удаляются старейшие mp3; брошенный .part тоже уходит."""
+    from radio.browser import transcode_cache
+
+    root = tmp_path / "cache"
+    root.mkdir()
+    old = root / "old.mp3"
+    old.write_bytes(b"x" * 600_000)
+    os.utime(old, (1000, 1000))
+    new = root / "new.mp3"
+    new.write_bytes(b"x" * 600_000)
+    os.utime(new, (2000, 2000))
+    part = root / ".stale.part"
+    part.write_bytes(b"x")
+    os.utime(part, (1000, 1000))
+
+    transcode_cache._cleanup(root, 1)               # лимит 1 МиБ
+
+    assert not old.exists()
+    assert new.exists()
+    assert not part.exists()
+
+
 def test_browser_config_external_stream_defaults_and_sanitize():
     """Новый ключ: дефолт ``mp3``, неизвестное значение -> ``mp3``."""
     assert BrowserConfig().external_stream == "mp3"
@@ -4635,6 +4825,17 @@ def test_browser_config_external_stream_defaults_and_sanitize():
     assert BrowserConfig(external_stream="bogus").external_stream == "mp3"
     assert BrowserConfig(external_stream="").external_stream == "mp3"
     assert BrowserConfig(external_stream=None).external_stream == "mp3"
+
+
+def test_browser_config_transcode_cache_sanitize():
+    """Кэш: дефолт 512 МБ, 0 — выключить, мусор -> 512, излишек -> 8192."""
+    assert BrowserConfig().transcode_cache_mb == 512
+    assert BrowserConfig().transcode_cache_dir == ""
+    assert BrowserConfig(transcode_cache_mb=0).transcode_cache_mb == 0
+    assert BrowserConfig(transcode_cache_mb="bogus").transcode_cache_mb == 512
+    assert BrowserConfig(transcode_cache_mb=-3).transcode_cache_mb == 0
+    assert BrowserConfig(transcode_cache_mb=99999).transcode_cache_mb == 8192
+    assert BrowserConfig(transcode_cache_dir=" /tmp/x ").transcode_cache_dir == "/tmp/x"
 
 
 # --- clientlog: диагностика ошибок плеера с клиента -----------------------

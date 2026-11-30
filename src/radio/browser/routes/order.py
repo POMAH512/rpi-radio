@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import time
 
 from flask import Blueprint, jsonify, request
@@ -17,14 +18,42 @@ from flask import Blueprint, jsonify, request
 from ... import known_ids, library_util, media_index, playlist_handler, titles
 from .. import playlists
 from .. import state
+from .. import transcode_cache
 from .. import fetcher as fetcher_mod
 from ..context import _HANDLER_WAVE_LOCK, _handler_wave_titles
+from ..export import _ffmpeg_bin
 
 logger = logging.getLogger(__name__)
 
 #: Сколько локальных находок заказа ставить в очередь (как ``ORDER_MATCH_LIMIT``
 #: на канале 8081).
 ORDER_LOCAL_MAX = 5
+
+
+def _warm_playlist_cache(ctx, items) -> None:
+    """Фоново перегнать FLAC-и плейлиста в mp3-кэш (внешний путь).
+
+    Пока играют mp3, FLAC-и уже готовы: перемотка работает без 5-секундной
+    паузы на переходе. Ошибки прогрева не влияют на ответ и на плейлист.
+    """
+    if int(getattr(ctx.bcfg, "transcode_cache_mb", 0) or 0) <= 0:
+        return
+    ffmpeg = _ffmpeg_bin(ctx.bcfg)
+    if not ffmpeg:
+        return
+    paths: list[str] = []
+    for item in items or []:
+        file = str(item.get("file") or "")
+        if not file.lower().endswith(".flac"):
+            continue
+        root = ctx.root_for(item.get("source"))
+        if root is None:
+            continue
+        path = library_util.resolve_in(root, file)
+        if path is not None and os.path.isfile(path):
+            paths.append(path)
+    if paths:
+        transcode_cache.warm_async(ctx.cfg, ctx.bcfg, paths, ffmpeg)
 
 
 def _push_known_before_request(ctx, srv) -> bool:
@@ -51,8 +80,10 @@ def create_order_bp(ctx) -> Blueprint:
 
     @bp.get("/api/browser/playlist")
     def api_playlist():
-        """Плейлист текущего sid (read-only; файлов не создаёт)."""
-        return jsonify(ctx.load_playlist(ctx.sid_ro()))
+        """Плейлист текущего sid (read-only; JSON не меняет)."""
+        data = ctx.load_playlist(ctx.sid_ro())
+        _warm_playlist_cache(ctx, data.get("items") or [])
+        return jsonify(data)
 
     @bp.post("/api/browser/playlist/remove")
     def api_playlist_remove():
@@ -109,6 +140,7 @@ def create_order_bp(ctx) -> Blueprint:
             ctx.cfg.paths.data, ctx.bcfg.playlist_path, sid, result["tracks"]
         )
         items = [ctx.playlist_item(t) for t in tracks]
+        _warm_playlist_cache(ctx, items)
         return jsonify({
             "ok": True,
             "accepted": result["accepted"],

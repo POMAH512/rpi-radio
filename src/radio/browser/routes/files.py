@@ -5,10 +5,12 @@
 Корень трека выбирает сервер (SSD-архив → SD-Библиотека).
 
 У ``track`` есть переключатель качества ``?q=low|high|orig``: ``low`` отдаёт тот
-же трек mp3-потоком (~192 кбит/с, ffmpeg на лету), ``high``/``orig`` — байты
-файла, как было. Без ``q`` внешний клиент (обратный SSH-туннель на релей, для Pi
-это ``remote_addr`` 127.0.0.1) получает mp3 по ``browser.external_stream``, а
-LAN-клиент — исходник.
+же трек mp3 (~192 кбит/с) из кэша ``transcode_cache`` — обычный файл, поэтому
+работает Range/перемотка. Первый запрос ждёт транскод, дальше кэш; при сбое
+ffmpeg — живой поток (без Range), как раньше. ``high``/``orig`` — байты файла.
+Без ``q`` внешний клиент (обратный SSH-туннель на релей, для Pi это
+``remote_addr`` 127.0.0.1) получает mp3 по ``browser.external_stream``, а
+LAN-клиент — исходник (FLAC не трогаем).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from flask import (
 )
 
 from ... import library_util
+from .. import transcode_cache
 from ..context import _radio_payload
 from ..export import _ffmpeg_bin
 
@@ -45,7 +48,7 @@ _QUALITY_LOW = "low"
 _CHUNK_SIZE = 64 * 1024
 
 #: Битрейт транскода: 192 кбит/с хватает для телефона, FLAC-источник жмётся в ~7 раз.
-_MP3_BITRATE = "192k"
+_MP3_BITRATE = transcode_cache.MP3_BITRATE
 
 #: Предупреждение об отсутствии ffmpeg — один раз на процесс (иначе каждый
 #: трек внешнего клиента писал бы в журнал одно и то же).
@@ -102,6 +105,14 @@ def _send_original(path: str):
     return resp
 
 
+def _send_cached(path):
+    """Отдать готовый mp3 из кэша: обычный файл, Range/перемотка работают."""
+    resp = send_file(str(path), conditional=True, mimetype="audio/mpeg")
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Stream"] = "transcode-mp3-cache"
+    return resp
+
+
 def _transcode_response(bcfg, path: str):
     """``Response`` с mp3-потоком из ffmpeg либо ``None`` (транскод невозможен).
 
@@ -118,7 +129,7 @@ def _transcode_response(bcfg, path: str):
         _warn_no_ffmpeg()
         return None
     cmd = [
-        ffmpeg, "-v", "error", "-i", path, "-vn", "-map", "0:a:0",
+        ffmpeg, "-v", "error", "-nostdin", "-i", path, "-vn", "-map", "0:a:0",
         "-c:a", "libmp3lame", "-b:a", _MP3_BITRATE, "-f", "mp3", "-",
     ]
     try:
@@ -208,8 +219,9 @@ def create_files_bp(ctx) -> Blueprint:
         """Стримить аудио из корня источника (Range); иначе 404.
 
         Качество — ``?q=low|high|orig`` (см. ``_requested_quality``). ``low`` —
-        mp3 192 кбит/с на лету (без Range), остальное — байты файла как раньше.
-        Уже-.mp3 не транскодируем: те же байты, но бесплатно по CPU.
+        mp3 192 кбит/с из кэша (Range работает); при сбое кэша — живой поток
+        (без Range). Остальное — байты файла как раньше. Уже-.mp3 не
+        транскодируем: те же байты, но бесплатно по CPU.
         """
         root = ctx.root_for(source)
         if root is None:
@@ -220,6 +232,11 @@ def create_files_bp(ctx) -> Blueprint:
         if _requested_quality(ctx.bcfg) == _QUALITY_LOW and not str(
             path
         ).lower().endswith(".mp3"):
+            cached = transcode_cache.ensure_cached(
+                ctx.cfg, ctx.bcfg, path, _ffmpeg_bin(ctx.bcfg)
+            )
+            if cached is not None:
+                return _send_cached(cached)
             resp = _transcode_response(ctx.bcfg, path)
             if resp is not None:
                 return resp

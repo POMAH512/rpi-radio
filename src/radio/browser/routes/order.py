@@ -36,6 +36,10 @@ def _warm_playlist_cache(ctx, items) -> None:
     Пока играют mp3, FLAC-и уже готовы: перемотка работает без 5-секундной
     паузы на переходе. Ошибки прогрева не влияют на ответ и на плейлист.
     """
+    # При external_stream=original внешний клиент получает FLAC; кэш/прогрев
+    # не нужны (остаются только для явного ?q=low).
+    if str(getattr(ctx.bcfg, "external_stream", "mp3")).strip().lower() != "mp3":
+        return
     if int(getattr(ctx.bcfg, "transcode_cache_mb", 0) or 0) <= 0:
         return
     ffmpeg = _ffmpeg_bin(ctx.bcfg)

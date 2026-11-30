@@ -90,7 +90,10 @@ RELAY_AUTH=<логин>:<пароль Basic-auth>
 - **без `q`** решает `browser.external_stream`: клиент, пришедший через туннель
   (`remote_addr` 127.0.0.1/::1), получает `mp3` (дефолт), LAN-клиент — исходник
   (домашний FLAC не трогаем); `external_stream: original` возвращает прежнее
-  поведение для всех;
+  поведение для всех. **С 30.11.2026 на Pi: `external_stream: mp3` и
+  `transcode_cache_mb: 0`** — внешний клиент получает живой mp3 192k без
+  Range/перемотки (как до кэша); кэш-код остаётся, но выключен. LAN — исходный
+  FLAC; `?q=high|orig` — исходник, `?q=low` — живой mp3;
 - кэш: `browser.transcode_cache_mb` (дефолт 512 МБ; 0 = выключить) и
   `browser.transcode_cache_dir` (пусто = `<paths.base>/cache/transcode`);
   при переполнении старые mp3 удаляются по LRU, брошенные `.part` — по TTL;
@@ -111,6 +114,24 @@ RELAY_AUTH=<логин>:<пароль Basic-auth>
 Ограничение: транскод есть только у `track` (вкладка «Библиотека»/«Мой плейлист»).
 Очередь волны играет через `/api/browser/stream/<rel>` — там исходные файлы
 (обычно `.ogg` из youtubot, они и так небольшие).
+
+### Жанровый режим подбора (30.11.2026)
+
+`query_parser` определяет жанр из запроса (`_GENRE_TO_DB`: «джаз» → `Jazz`,
+«рок» → `Rock`, ...), `playlist_handler._reco` шлёт в reco-api `genre` и
+`genre_mode: strict`. Сервер (`music_pipeline/reco_api.py` +
+`query2.select_playlist`) фильтрует `genre_top` **до** CLAP-ранжирования, поэтому
+в жанровую подборку не попадают «похожие по звуку» треки других жанров. Для
+жанровых запросов literal-anchor отключён: короткий «джаз» больше не превращается
+в «Animal ДжаZ»/«Tanin Jazz».
+
+- strict (авто, UI-переключателя нет): только найденный жанр. «джаз на вечер» →
+  15 jazz-треков (ATL нет); «рок баллады» → 20 rock.
+- soft — только ручной API (`genre_mode: "soft"`): жанр + смежные из
+  `GENRE_RELATED` (для jazz — funk/soul/blues); «джаз на вечер» → 20, ATL нет.
+- Если в запросе нет жанра из списка — поведение прежнее (CLAP-настроение).
+- Бэкапы на Pi: `music_pipeline/{query2,reco_api}.py.bak-20261130-genre`,
+  клиент `src/radio/*.bak-20261130-genre`.
 
 ```bash
 export XDG_RUNTIME_DIR=/run/user/1000

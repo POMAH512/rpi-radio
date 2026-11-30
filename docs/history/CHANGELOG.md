@@ -403,3 +403,26 @@
   (живой фолбэк при сбое ffmpeg), `original` (LAN/`.mp3`/`q=high|orig`).
 - Тесты: кэш/Range/инвалидация по mtime+size/фолбэк/очистка LRU/прогрев;
   **508 passed**, ruff чист.
+
+## Жанровый отбор; внешний — живой mp3 без перемотки (2026-11-30)
+- **Внешний поток:** решением пользователя оставлен прежний живой mp3 192k —
+  `browser.external_stream: mp3`, `browser.transcode_cache_mb: 0`: Range/перемотка
+  внутри FLAC не работают (как до кэша), кэш/прогрев выключены. LAN получает
+  исходный FLAC. Кэш-код остаётся в репозитории и включается
+  `transcode_cache_mb > 0`; живой поток и кэш используют один и тот же 192k-энкодер,
+  поэтому качество одинаковое.
+- **Жанр:** `query_parser._GENRE_TO_DB` (джаз→Jazz, рок→Rock, ...) + `Intent.genre`;
+  `playlist_handler._reco` шлёт в reco-api `genre` + `genre_mode: "strict"`.
+  UI-переключателя нет (решение пользователя): наличие жанра в запросе = strict.
+- **reco-api** (`music_pipeline/reco_api.py` + `query2.select_playlist`):
+  include-genre фильтрует `genre_top` **до** CLAP-ранжирования; literal-anchor для
+  жанровых запросов отключён — короткий «джаз» больше не превращается в
+  «Animal ДжаZ»/«Tanin Jazz». `genre_mode: "soft"` (жанр + `GENRE_RELATED`, для
+  jazz — funk/soul/blues) остаётся ручным API-режимом.
+- **Замер:** «джаз на вечер» strict → 15 jazz-треков (ATL нет), soft → 20
+  (Jazz/Funk/Soul/Blues, ATL нет); «рок баллады» → 20 rock. Тесты клиента:
+  **511 passed**, ruff чист.
+- Бэкапы на Pi: `music_pipeline/{query2,reco_api}.py.bak-20261130-genre`, клиент
+  `src/radio/{query_parser,playlist_handler}.py.bak-20261130-genre` +
+  `browser/routes/order.py.bak-20261130-genre`, конфиг
+  `config.yaml.bak-20261130-mp3live`; снапшот `src-20261130-185420.tar.gz`.

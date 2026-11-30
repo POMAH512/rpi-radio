@@ -37,7 +37,7 @@ RECO_TIMEOUT = float(os.environ.get("RECO_TIMEOUT", "180"))
 
 def _stub(
     query: str, library: str, archive: str, count: int, sid: str, rng,
-    max_count: int | None = None,
+    max_count: int | None = None, genre_mode: str = "strict",
 ) -> dict:
     """Заглушка: N случайных треков с РПи (детерминированно по ``sid``+``query``).
 
@@ -74,7 +74,7 @@ def _reco_entry(archive: str, item: dict) -> dict:
 
 def _reco(
     query: str, library: str, archive: str, count: int, sid: str, rng,
-    max_count: int | None = None,
+    max_count: int | None = None, genre_mode: str = "strict",
 ) -> dict:
     """Плейлист из движка reco-api (CLAP, при желании BPM).
 
@@ -102,6 +102,15 @@ def _reco(
     if max_count and top > max_count:
         top = max_count
     payload_obj: dict = {"query": clean, "top": top, "minutes": minutes}
+    if intent.genre:
+        # Жанровый запрос: reco ограничивает пул genre_top до ранжирования.
+        # strict — только сам жанр; soft — жанр + смежные (funk/soul/blues).
+        payload_obj["genre"] = intent.genre
+        payload_obj["genre_mode"] = (
+            "soft"
+            if str(genre_mode or "").strip().lower() == "soft"
+            else "strict"
+        )
     for key in (
         "year_lo", "year_hi", "bpm_lo", "bpm_hi",
         "target_bpm", "tol", "exclude_genre", "exclude_artist",
@@ -151,6 +160,7 @@ def handle(
     handler: str = STUB,
     rng=None,
     max_count: int | None = None,
+    genre_mode: str = "strict",
 ) -> dict:
     """Сгенерировать плейлист под запрос ``query``.
 
@@ -160,5 +170,6 @@ def handle(
     текстом запроса (``None`` — поведение как раньше).
     """
     return get_handler(handler)(
-        query, library, archive, count, sid, rng, max_count=max_count
+        query, library, archive, count, sid, rng, max_count=max_count,
+        genre_mode=genre_mode,
     )

@@ -3869,6 +3869,35 @@ def test_playlist_get_warms_flac_transcode_cache(cfg, tmp_path, monkeypatch):
     assert calls and calls[0][2] == [str(arc / "song.flac")]
 
 
+def test_playlist_warm_skipped_when_external_stream_original(
+    cfg, tmp_path, monkeypatch
+):
+    """external_stream=original -> внешний идёт во FLAC, кэш не греем."""
+    from radio.browser.routes import order as order_routes
+
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    (arc / "song.flac").write_bytes(b"FLACDATA")
+    p = tmp_path / "playlist.json"
+    _write_playlist(p, [_track("disk:song.flac", "disk", "song.flac")])
+    bcfg = dataclasses.replace(
+        _playlist_bcfg(tmp_path),
+        transcode_cache_mb=64,
+        external_stream="original",
+    )
+    monkeypatch.setattr(order_routes, "_ffmpeg_bin", lambda _b: "ffmpeg")
+    calls = []
+    monkeypatch.setattr(
+        order_routes.transcode_cache, "warm_async", lambda *a: calls.append(a)
+    )
+    client = _client_for(cfg, bcfg, FakeServer())
+
+    data = client.get("/api/browser/playlist").get_json()
+
+    assert data["count"] == 1
+    assert calls == []
+
+
 # --- волна: одна сессия на такт, лог прихода, backoff ----------------------
 
 class CountingServer(FakeServer):

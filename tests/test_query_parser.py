@@ -76,6 +76,15 @@ def test_exclusions_classified():
     assert _rules("jazz").exclude_genre is None
 
 
+def test_include_genre_extracted():
+    """«джаз» — это include-жанр, а «без джаза» — только exclude."""
+    assert _rules("джаз на вечер").genre == "Jazz"
+    assert _rules("вечерний джаз").genre == "Jazz"
+    assert _rules("рок баллады").genre == "Rock"
+    assert _rules("без джаза").genre is None
+    assert _rules("без джаза").exclude_genre == "джаза"
+
+
 def test_leading_verb_stripped():
     assert _rules("дай 50 энергичных песен в дорогу").query.startswith("энергичн")
 

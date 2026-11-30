@@ -52,6 +52,9 @@ class Intent:
     half_time: bool = False
     exclude_genre: str | None = None
     exclude_artist: str | None = None
+    #: Включаемый жанр (Discogs400 top-level, напр. ``"Jazz"``). None — не
+    #: жанровый запрос; тогда reco ищет только по настроению (как раньше).
+    genre: str | None = None
     source: str = RULES
     raw: str = field(default="", repr=False)
 
@@ -147,6 +150,35 @@ _GENRES = (
     "фанк", "funk", "лоу-фай", "лоуфай", "lofi", "lo-fi", "ambient", "эмбиент",
     "драм", "dnb", "drum and bass", "шансон", "инди", "indie", "r&b", "rnb",
 )
+#: Жанровые токены (RU/EN) -> top-level ``genre_top`` в reco.db (Discogs400).
+#: Используется для include-жанра: «джаз на вечер» -> genre="Jazz" (строгий
+#: жанровый режим); без этого reco ранжирует только по CLAP-настроению.
+_GENRE_TO_DB = {
+    "рэп": "Hip Hop", "rap": "Hip Hop", "хип-хоп": "Hip Hop",
+    "хипхоп": "Hip Hop", "hip-hop": "Hip Hop", "trap": "Hip Hop",
+    "трэп": "Hip Hop",
+    "поп": "Pop", "pop": "Pop",
+    "рок": "Rock", "rock": "Rock",
+    "джаз": "Jazz", "jazz": "Jazz",
+    "блюз": "Blues", "blues": "Blues",
+    "классик": "Classical", "classical": "Classical",
+    "электрон": "Electronic", "electronic": "Electronic",
+    "techno": "Electronic", "house": "Electronic", "хаус": "Electronic",
+    "регги": "Reggae", "reggae": "Reggae",
+    "кантри": "Folk, World, & Country", "country": "Folk, World, & Country",
+    "метал": "Rock", "metal": "Rock", "панк": "Rock", "punk": "Rock",
+    "диско": "Funk / Soul", "disco": "Funk / Soul",
+    "фанк": "Funk / Soul", "funk": "Funk / Soul",
+    "лоу-фай": "Electronic", "лоуфай": "Electronic", "lofi": "Electronic",
+    "lo-fi": "Electronic",
+    "ambient": "Electronic", "эмбиент": "Electronic",
+    "драм": "Electronic", "dnb": "Electronic",
+    "drum and bass": "Electronic",
+    "шансон": "Pop",
+    "инди": "Rock", "indie": "Rock",
+    "r&b": "Funk / Soul", "rnb": "Funk / Soul",
+}
+
 #: «Висячие» глаголы-просьбы в начале запроса (убираем из смыслового текста).
 _LEAD_VERB_RE = re.compile(
     r"^(?:дай|поставь|включи|хочу|нужно|надо|сделай|собери|подбери|найди|"
@@ -186,6 +218,19 @@ def _remove_spans(text: str, spans: list[tuple[int, int]]) -> str:
     for start, end in sorted(spans, reverse=True):
         text = text[:start] + " " + text[end:]
     return text
+
+
+def _detect_genre(text: str) -> str | None:
+    """Найти включаемый жанр в тексте (RU/EN) -> top-level ``genre_top``.
+
+    Границы — только латиница: русские суффиксы («джазовый») допускаем, но
+    «Animal ДжаZ» (латинская Z в конце) не считаем джазом.
+    """
+    low = (text or "").lower()
+    for token, db_genre in _GENRE_TO_DB.items():
+        if re.search(rf"(?<![A-Za-z]){re.escape(token)}(?![A-Za-z])", low):
+            return db_genre
+    return None
 
 
 def _era(text: str) -> tuple[int | None, int | None]:
@@ -265,6 +310,7 @@ def _rules_intent(query: str) -> Intent:
     if m:
         intent.target_bpm = int(m.group("n"))
 
+    genre_text = original
     m = _EXCLUDE_RE.search(original)
     if m:
         what = _clean(m.group("what"))
@@ -273,6 +319,10 @@ def _rules_intent(query: str) -> Intent:
             intent.exclude_genre = what
         else:
             intent.exclude_artist = what
+        # «без джаза» — это не запрос джаза: исключённый фрагмент не учитываем.
+        genre_text = _remove_spans(original, [(m.start(), m.end())])
+
+    intent.genre = _detect_genre(genre_text)
 
     return intent
 
@@ -459,6 +509,7 @@ def _merge(llm: Intent, rules: Intent, raw: str) -> Intent:
     out.tol = llm.tol
     out.half_time = llm.half_time
     out.exclude_genre, out.exclude_artist = rules.exclude_genre, rules.exclude_artist
+    out.genre = rules.genre
     # query: правила, если они распознали размер; иначе LLM — но лишь если она не
     # выбросила смысловые слова (1.5B склонна терять «спокойный»/«музыка»).
     if rules.count or rules.minutes:

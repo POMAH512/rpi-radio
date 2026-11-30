@@ -213,6 +213,25 @@ def _capture_reco_body(monkeypatch):
     return captured
 
 
+def test_reco_sends_genre_and_mode(monkeypatch):
+    """Жанровый запрос уходит в reco с genre/genre_mode (strict/soft)."""
+    captured = _capture_reco_body(monkeypatch)
+
+    ph.handle(
+        "джаз на вечер",
+        library="/nope",
+        archive="/nope",
+        count=20,
+        sid="s",
+        handler=ph.RECO,
+        genre_mode="soft",
+    )
+
+    body = captured["body"]
+    assert body["genre"] == "Jazz"
+    assert body["genre_mode"] == "soft"
+
+
 def test_reco_clamps_parsed_count_to_max_count(monkeypatch):
     captured = _capture_reco_body(monkeypatch)
 

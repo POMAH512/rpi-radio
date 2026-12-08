@@ -22,7 +22,7 @@ CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
 APP_URL="http://127.0.0.1:8082/"
-TUN_HOST="relay.example.com"
+TUN_HOST="${RADIO_RELAY_HOST:-relay.example.com}"
 STATE="/run/user/$(id -u)/relay-watchdog"
 mkdir -p "$STATE" 2>/dev/null || STATE="/tmp/relay-watchdog-$(id -u)"
 mkdir -p "$STATE" 2>/dev/null || exit 0

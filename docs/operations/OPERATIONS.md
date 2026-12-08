@@ -207,7 +207,6 @@ journalctl --user -u radio-browser.service -f   # логи 8082
 | `RPI_IP` / `RPI_USER` / `RPI_PASS` | env / локальные заметки | данные вашего Pi (дефолт хелперов — `192.168.1.180`) | `tools/rpi_*.py` |
 | `RECO_API_TOKEN` (опц.) | env на Pi | задаёт движок reco-api | `playlist_handler._reco` |
 
-- Локальные заметки проекта **никогда не коммитятся**.
 - Перед коммитом/пушем: локальный сканер секретов (`secret_scan`, вне репо) → 0 находок.
 
 ### SSH host key music-сервера (TOFU)

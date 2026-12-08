@@ -103,12 +103,6 @@ tests/       pytest (unit)
   [`docs/history/CHANGELOG.md`](docs/history/CHANGELOG.md) ·
   [`docs/history/ROADMAP.md`](docs/history/ROADMAP.md).
 
-## Что не трогать
-
-На этом же хосте работают другие сервисы в Docker, не относящиеся к проекту.
-**Никаких `docker`-команд**, rebuild и compose: изменения проекта — только
-`systemd --user` и файлы в каталоге приложения.
-
 ## Лицензия
 
 MIT — см. [LICENSE](LICENSE). Это личный домашний проект.

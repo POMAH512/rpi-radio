@@ -22,7 +22,6 @@ Raspberry Pi 3 + AIY Voice Kit и в этом репозитории не хра
 | [`../config.example.yaml`](../config.example.yaml) | Шаблон конфига со всеми ключами и комментариями. |
 
 ## TL;DR для агента
-- Опасность №1: **не трогать docker‑контейнеры других сервисов** на хосте.
 - Доступ/деплой — только через хелперы `../tools/rpi_{run,put,put_dir}.py`.
 - Единственный боевой сервис радио — `radio-browser.service` (порт 8082).
 - Тесты: `.venv\Scripts\python.exe -m pytest tests -q` (как запускать и что покрыто —

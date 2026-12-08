@@ -207,8 +207,8 @@ journalctl --user -u radio-browser.service -f   # логи 8082
 | `RPI_IP` / `RPI_USER` / `RPI_PASS` | env / локальные заметки | данные вашего Pi (дефолт хелперов — `192.168.1.180`) | `tools/rpi_*.py` |
 | `RECO_API_TOKEN` (опц.) | env на Pi | задаёт движок reco-api | `playlist_handler._reco` |
 
-- Локальный хендбук `<notes-file>` (IP/хосты/секреты) **никогда не коммитится** и держится в `.gitignore`.
-- Перед коммитом/пушем: `D:\AI\.opencode\scripts\secret_scan.ps1` (вне репо) → 0 находок.
+- Локальный хендбук `<notes-file>` **никогда не коммитится** и держится в `.gitignore`.
+- Перед коммитом/пушем: локальный сканер секретов (`secret_scan`, вне репо) → 0 находок.
 
 ### SSH host key music-сервера (TOFU)
 
@@ -276,4 +276,4 @@ awk '/^rchar|^wchar/{printf "%s %s ", $1, $2}' /proc/$PID/io; echo
   `rpi_put_dir` может оборваться
   на середине (залить остаток точечно `rpi_put.py`). Подождать/повторить.
 - LF→CRLF предупреждения git при коммите — безвредны.
-- Перед коммитом/пушем — `D:\AI\.opencode\scripts\secret_scan.ps1` (обязательно).
+- Перед коммитом/пушем — локальный сканер секретов (`secret_scan`), обязательно.

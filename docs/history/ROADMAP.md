@@ -54,4 +54,4 @@
 3. Меняй код, гоняй `.venv\Scripts\python.exe -m pytest tests -q` ([TESTING.md](../operations/TESTING.md)).
 4. Деплой с откатом: снапшот → заливка → рестарт `radio-browser.service` → проверка 200
    ([OPERATIONS.md](../operations/OPERATIONS.md)).
-5. Перед коммитом/пушем — `D:\AI\.opencode\scripts\secret_scan.ps1`.
+5. Перед коммитом/пушем — локальный сканер секретов (`secret_scan`).

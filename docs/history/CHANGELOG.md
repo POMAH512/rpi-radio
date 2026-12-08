@@ -1,7 +1,7 @@
 # История изменений (`radio`)
 
 Хронология развития (свежее — ниже). Полный список коммитов: `git log --oneline`.
-Репозиторий: `github.com/POMAH512/rpi-radio` (private).
+Репозиторий: `github.com/POMAH512/rpi-radio`.
 Числа тестов ниже — исторические срезы на дату записи; актуальный прогон — в
 [`../operations/TESTING.md`](../operations/TESTING.md).
 

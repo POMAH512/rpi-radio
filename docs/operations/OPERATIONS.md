@@ -202,7 +202,7 @@ journalctl --user -u radio-browser.service -f   # логи 8082
 |---|---|---|---|
 | Данные сервера музыки (`music_server.host/user/key`, опц. `password`) | `/home/pi/radio/config.yaml` | серверные данные; пароль — env `RADIO_SERVER_PASSWORD` | `radio.server_client` (SFTP) |
 | SSH-ключ к серверу музыки | `/home/pi/.ssh/id_ed25519_music` | `ssh-keygen -t ed25519`; публичную часть добавить в `authorized_keys` сервера (метка `pi-music-fetch`) | `server_client` |
-| Ключ туннеля наружу | `/home/pi/.ssh/radiotun` | выдаёт владелец релея | `radio-tunnel.service` |
+| Ключ туннеля наружу | `/home/pi/.ssh/<tunnel-key>` | выдаётся владельцем релея | `radio-tunnel.service` |
 | Basic-auth релея (внешний 8082) | конфиг релея (вне репо) | задаёт владелец релея | релей (Caddy) |
 | `RPI_IP` / `RPI_USER` / `RPI_PASS` | env / локальные заметки | данные вашего Pi (дефолт хелперов — `192.168.1.180`) | `tools/rpi_*.py` |
 | `RECO_API_TOKEN` (опц.) | env на Pi | задаёт движок reco-api | `playlist_handler._reco` |
@@ -261,8 +261,8 @@ awk '/^rchar|^wchar/{printf "%s %s ", $1, $2}' /proc/$PID/io; echo
 
 ## Грабли
 
-- **Docker на Pi не трогать**: `flat_finder_bot/parser/torrent`, `hiddify`. Никаких `docker`,
-  rebuild, compose.
+- **Docker на хосте не трогать**: рядом работают другие сервисы в контейнерах. Никаких
+  `docker`, rebuild, compose.
 - **PowerShell и кавычки**: не гонять сложные команды через `ssh "..."` — только хелперы.
 - **Туннель наружу «тормозит» → IPQoS (10.11.2026).** Симптом: из дома по LAN всё
   летает (42 МБ за 2.7 с), а через сайт треки не играют/висят; в `ss -tin` на сокете к
@@ -271,8 +271,9 @@ awk '/^rchar|^wchar/{printf "%s %s ", $1, $2}' /proc/$PID/io; echo
   в `radio-tunnel.service` добавлено `-o IPQoS=0 -o Compression=no`; после рестарта
   `cwnd:292`, ретрансмиссий 104 байта, туннель тянет ~92 Мбит/с. Бэкап юнита —
   `radio-tunnel.service.bak-20261110`. Тот же класс проблемы возможен у любого SSH-туннеля
-  (в т.ч. `customer-relay-ccsq`).
-- **Торрент на Pi** насыщает сеть → SSH‑дропы (ConnectionReset), `rpi_put_dir` может оборваться
+  на этом хосте.
+- **Другие сетевые нагрузки на хосте** насыщают канал → SSH‑дропы (ConnectionReset),
+  `rpi_put_dir` может оборваться
   на середине (залить остаток точечно `rpi_put.py`). Подождать/повторить.
 - LF→CRLF предупреждения git при коммите — безвредны.
 - Перед коммитом/пушем — `D:\AI\.opencode\scripts\secret_scan.ps1` (обязательно).

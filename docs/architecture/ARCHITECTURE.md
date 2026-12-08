@@ -56,7 +56,7 @@ src/radio/
 Basic‑auth).
 
 System (root): `radio-music-copy.timer` — ночное копирование `library/` на SSD в 03:00
-(см. <notes-file> §«Шара Music»).
+(см. `docs/operations/OPERATIONS.md`, раздел про Samba).
 
 ## Хранилища и состояния
 

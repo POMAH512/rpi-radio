@@ -27,4 +27,3 @@ Raspberry Pi 3 + AIY Voice Kit и в этом репозитории не хра
 - Тесты: `.venv\Scripts\python.exe -m pytest tests -q` (как запускать и что покрыто —
   [operations/TESTING.md](operations/TESTING.md)).
 - Перед пушем — локальный сканер секретов (`secret_scan`).
-- Секреты — в `config.yaml`/env, в git не коммитить.

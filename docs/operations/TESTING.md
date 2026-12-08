@@ -11,7 +11,7 @@ cd D:\python\Ai\rpi-radio
 Dev‑окружение: `radio\.venv` (Python 3.12), зависимости — `requirements.txt` (+ `requirements-dev.txt`).
 `pyproject.toml` в корне (`[tool.pytest.ini_options]`: `pythonpath=src`, `testpaths=tests`,
 `addopts=-q`). Модули — чистый Python;
-сеть/SFTP мокаются, реальный Pi/сервер не нужен. Тесты покрывают **браузерный канал 8082**;
+сеть/SFTP подменяются заглушками, реальный Pi/сервер не нужен. Тесты покрывают **браузерный канал 8082**;
 кода старого канала 8081 в репозитории больше нет (вынесен в отдельный проект RPi3).
 
 ## Фикстуры (`tests/conftest.py`)

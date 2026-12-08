@@ -71,7 +71,7 @@ System (root): `radio-music-copy.timer` — ночное копирование 
   bin/                         snapshot-src.sh, restore-src.sh
   deploy/                      bin/, systemd/, samba/
   backups/                     tar-снапшоты src (хранятся последние 5)
-  config.yaml                  рабочий конфиг с секретами (НЕ в git)
+  config.yaml                  рабочий конфиг
 ```
 
 `wave_store` хранит по волне: `sig` (sha256 содержимого `playlist.txt`), `titles` (манифест),

@@ -1,17 +1,17 @@
-# SPEC — контракты модулей браузерного канала радио (8082)
+# SPEC - контракты модулей браузерного канала радио (8082)
 
-Единый источник правды по публичным интерфейсам живых модулей `src/radio/*`. Проект сейчас —
+Единый источник правды по публичным интерфейсам живых модулей `src/radio/*`. Проект сейчас -
 **браузерный канал 8082**; старый канал 8081 (MPD/BT/расписание/погода/TTS/объявления) вынесен
 в отдельный проект для Raspberry Pi 3 и в этом репозитории не хранится (см.
 [ARCHITECTURE.md](ARCHITECTURE.md) §«Архив 8081»).
 
 ## Общие правила
 - Python 3.11+, только stdlib + зависимости из `pyproject.toml` (`[project].dependencies`);
-  `requirements.txt` — синхронизированное зеркало для venv на Pi.
-- Никаких хардкодов путей/секретов — всё через `Config`/`BrowserConfig`.
+  `requirements.txt` - синхронизированное зеркало для venv на Pi.
+- Никаких хардкодов путей/секретов - всё через `Config`/`BrowserConfig`.
 - Модули тестируемы офлайн: сетевые вызовы (paramiko/urllib) подменяются заглушками, реальный
   Pi/сервер не нужен.
-- Публичные функции/классы — с type hints и кратким docstring.
+- Публичные функции/классы - с type hints и кратким docstring.
 - Плейлисты/stateful-запросы идентифицируют устройство заголовком `X-Client-Id` (`sid`); пусто →
   `public` (легаси-канал).
 
@@ -41,10 +41,10 @@ class MusicServer:
     def delete(self, name: str) -> None
 ```
 
-- `download` качает в `.<name>.part` и делает `os.replace` — атомарно (сбой/рестарт не оставит
+- `download` качает в `.<name>.part` и делает `os.replace` - атомарно (сбой/рестарт не оставит
   битый `.ogg`, который иначе попал бы в `known.txt`).
-- Пароль (`password`) — только если ключа нет; в норме — ключ.
-- Адрес/логин/ключ — из `music_server.*` (`config.yaml`).
+- Пароль (`password`) - только если ключа нет; в норме - ключ.
+- Адрес/логин/ключ - из `music_server.*` (`config.yaml`).
 
 ---
 
@@ -81,19 +81,19 @@ def asset_ver(static_folder: str, name: str) -> str   # ?v=<sha256[:12]> cache-b
 
 ## wave_store.py
 
-Чистая логика волны/pending над `dict` (без файлов/локов — хранилище накладывает
-`browser/state.py`). «Волна» — это манифест `playlist.txt`: `sig` + `titles` + `cursor`.
+Чистая логика волны/pending над `dict` (без файлов/локов - хранилище накладывает
+`browser/state.py`). «Волна» - это манифест `playlist.txt`: `sig` + `titles` + `cursor`.
 
 ```python
 def wave_read(data: dict) -> tuple[str, list[str], int, float | None]   # (sig, titles, cursor, stall_since)
-def wave_set(data: dict, sig: str, titles: list[str]) -> bool           # True — новая волна (sig сменился)
+def wave_set(data: dict, sig: str, titles: list[str]) -> bool           # True - новая волна (sig сменился)
 def wave_advance(data: dict, n: int = 1) -> None
 def wave_stall(data: dict, ts: float | None) -> None
 def pending_set(data: dict, pending: bool, ttl: float | None = None) -> None
 def pending_get(data: dict) -> bool
 ```
 
-Смена `sig` сбрасывает `cursor`/`stall` — это новая волна.
+Смена `sig` сбрасывает `cursor`/`stall` - это новая волна.
 
 ---
 
@@ -101,7 +101,7 @@ def pending_get(data: dict) -> bool
 
 Общий алгоритм фетчера волны: чтение манифеста, сопоставление «сервер/Библиотека», ожидание
 волны, добор в порядке манифеста, забор файлов (+парная обложка) и выкладку `known.txt`.
-Различия каналов/сессий — в хуках подкласса.
+Различия каналов/сессий - в хуках подкласса.
 
 ```python
 class WaveFetcher:
@@ -125,13 +125,13 @@ class WaveFetcher:
   ошибки сервера («НЕ НАЙДЕНО»/🚫) считает пустой волной.
 - `_sync_known` выкладывает базовые имена `.ogg` (без расширения) и **не выкладывает** имена,
   нормализующиеся в пустую строку (иначе серверный `is_known` сочтёт «известным» ВСЁ).
-- `is_error_manifest(text) -> bool` — распознать ветку ошибки в `playlist.txt`.
+- `is_error_manifest(text) -> bool` - распознать ветку ошибки в `playlist.txt`.
 
 ---
 
 ## titles.py
 
-Работа с названиями. `normalize_title` — ключ сопоставления, идентичный на стороне Pi и в патче
+Работа с названиями. `normalize_title` - ключ сопоставления, идентичный на стороне Pi и в патче
 сервера (менять только синхронно).
 
 ```python
@@ -143,14 +143,14 @@ def clean_display(name: str) -> str
 ```
 
 - `normalize_title`: lower → **консервативно** снять скобочные группы `(...)`/`[...]`/`{...}`
-  (группа выбрасывается целиком, только если содержимое — целиком шум/дата/длительность, иначе
+  (группа выбрасывается целиком, только если содержимое - целиком шум/дата/длительность, иначе
   текст внутри сохраняется) → обрезать хвост после `•`/`@` → оставить только буквы+цифры+пробелы →
   выбросить токены-шум (годы `19xx/20xx`, `hd/hq/4k/ft/re/rec/mv`, слова `клип/премьера/official/live/…`)
   → непустой фолбэк.
-- `search_query` — чистый поисковый запрос-сид: буквы/цифры/пробелы, регистр сохранён, шум не срезается.
-- `library_match_one` — один файл: exact → substring (для длинных запросов) → обратное вхождение.
-- `match_library` — список совпадений (token-match; шире).
-- `clean_display` — **только показ**: снимает YouTube-шум; файлы/теги не трогает.
+- `search_query` - чистый поисковый запрос-сид: буквы/цифры/пробелы, регистр сохранён, шум не срезается.
+- `library_match_one` - один файл: exact → substring (для длинных запросов) → обратное вхождение.
+- `match_library` - список совпадений (token-match; шире).
+- `clean_display` - **только показ**: снимает YouTube-шум; файлы/теги не трогает.
 
 ---
 
@@ -172,7 +172,7 @@ def genres_payload() -> list[dict]
 
 ## playlist_handler.py
 
-Локальный обработчик запросов на плейлист Библиотеки. Выбор реализации —
+Локальный обработчик запросов на плейлист Библиотеки. Выбор реализации -
 `browser.playlist_handler` (`"stub"` или `"reco"`); неизвестное имя → `"stub"`.
 
 ```python
@@ -195,7 +195,7 @@ def handle(
 ```
 
 - `"stub"`: «Запрос принят» + `count` случайных треков РПи (детерминированно по `sid`+`query`;
-  `rng` — для тестов).
+  `rng` - для тестов).
 - `"reco"`: разбирает запрос через `query_parser.parse_intent`, затем POST `{query, top, minutes}`
   + фильтры (`year_lo/hi`, `bpm_lo/hi`, `target_bpm`, `tol`, `exclude_genre/artist`) на reco-api;
   `max_count` ограничивает сверху число треков из текста запроса.
@@ -208,8 +208,8 @@ def handle(
 
 ## query_parser.py
 
-LLM‑фронтенд запроса: превращает свободную фразу в структурированный `Intent`. Гибрид «быстрые
-правила + локальная LLM», при сбое LLM — тихий фолбэк на правила (правила самодостаточны).
+LLM-фронтенд запроса: превращает свободную фразу в структурированный `Intent`. Гибрид «быстрые
+правила + локальная LLM», при сбое LLM - тихий фолбэк на правила (правила самодостаточны).
 
 ```python
 RULES, LLM = ...
@@ -245,9 +245,9 @@ def parse_intent(
 ```
 
 - LLM отдаёт строго `{count, minutes, query}` (JSON schema; `llama-server` `/completion` с
-  `json_schema`). Фильтры (год/BPM/жанр/исключения) — **только из правил** (LLM их не выдумывает).
-- Гарды мерджа: `count` от LLM принимается лишь при счётном слове в исходнике и `>1`; `minutes` —
-  лишь при явном признаке длительности; `query` от LLM — лишь если не сменился алфавит и не
+  `json_schema`). Фильтры (год/BPM/жанр/исключения) - **только из правил** (LLM их не выдумывает).
+- Гарды мерджа: `count` от LLM принимается лишь при счётном слове в исходнике и `>1`; `minutes` -
+  лишь при явном признаке длительности; `query` от LLM - лишь если не сменился алфавит и не
   потеряны смысловые слова, иначе берётся чистый запрос правил.
 - Запуск рантайма: юнит `query-llm.service` (`deploy/llm/install-llm.sh`), смоук `smoke-llm.sh`.
 
@@ -316,7 +316,7 @@ def set_pending(cfg, pending, ttl=None, sid="public") -> None
 def is_pending(cfg, sid="public") -> bool
 ```
 
-`download_health.json` — **глобальное** (свойство сервера, не сессии); `sid` в сигнатуре — для
+`download_health.json` - **глобальное** (свойство сервера, не сессии); `sid` в сигнатуре - для
 совместимости. Есть self-heal из старых per-session записей.
 
 ---
@@ -359,9 +359,9 @@ def resolve_file(path: str) -> tuple[str, str]
 
 ## browser/fetcher.py
 
-Наполнение браузерной очереди из своего канала сервера. `BrowserFetcher` — менеджер:
-держит по одному `_BrowserWaveFetcher` (подкласс `WaveFetcher`) на сессию; очередь/курсор — в
-`browser.state`, канал — `<channels_root>/<sid>` (или `browser.remote_dir`). Файлы качаются в
+Наполнение браузерной очереди из своего канала сервера. `BrowserFetcher` - менеджер:
+держит по одному `_BrowserWaveFetcher` (подкласс `WaveFetcher`) на сессию; очередь/курсор - в
+`browser.state`, канал - `<channels_root>/<sid>` (или `browser.remote_dir`). Файлы качаются в
 **общую** `library/`. Политики фетчера вынесены в `browser/fetcher_policies.py` и смешиваются в
 `_BrowserWaveFetcher` (`LocalWavePolicy, AutoplayPolicy, WaveFetcher`); состояние остаётся в
 экземпляре. Оттуда же реэкспортируются `merged_audio_names`/`select_local_wave_titles`
@@ -385,12 +385,12 @@ class LocalWavePolicy:     # _fallback_fill / _ensure_local_wave / _fill_from_li
 ```
 
 - **Самопродление**: когда на сервере не осталось незабранных `.ogg` и пройден текущий манифест
-  (`remaining <= server_refill_at`), шлёт `request.txt` с сидом. Сид — первый трек очереди, а
-  если очередь пуста — последний запомненный трек (`state.set_seed`). Приход волны снимает
+  (`remaining <= server_refill_at`), шлёт `request.txt` с сидом. Сид - первый трек очереди, а
+  если очередь пуста - последний запомненный трек (`state.set_seed`). Приход волны снимает
   внутренние гейты (`_pending_until`, `_last_request_at`).
 - **Fallback в Библиотеку** (`fallback_to_library`): если сервер не отдал волну (bot-check),
   после окна `wave_stall_seconds` очередь добирается случайными локальными треками.
-- В мультиюзере `public` пропускается; пустые сессии — тоже (SFTP зря не открывается); GC раз в
+- В мультиюзере `public` пропускается; пустые сессии - тоже (SFTP зря не открывается); GC раз в
   час.
 
 ---
@@ -413,11 +413,11 @@ Flask-приложение 8082 (`create_app(cfg, bcfg, server_cfg, server_facto
 
 ### browser/routes/*
 
-Роуты — фабрики блюпринтов (`create_*_bp(ctx)`):
-- `routes/files.py` — `GET /`, `/api/browser/radio`, `/stream|cover|track|trackcover`;
-- `routes/library.py` — `/api/browser/library`, `/library/delete`, `/export-zip`;
-- `routes/queue.py` — `/api/browser/queue`, `/play|advance|remove`;
-- `routes/order.py` — `/api/browser/order`, `/playlist`, `/playlist/remove`, `/playlist/order`.
+Роуты - фабрики блюпринтов (`create_*_bp(ctx)`):
+- `routes/files.py` - `GET /`, `/api/browser/radio`, `/stream|cover|track|trackcover`;
+- `routes/library.py` - `/api/browser/library`, `/library/delete`, `/export-zip`;
+- `routes/queue.py` - `/api/browser/queue`, `/play|advance|remove`;
+- `routes/order.py` - `/api/browser/order`, `/playlist`, `/playlist/remove`, `/playlist/order`.
 
 Маршруты:
 - `GET /`, `GET /api/browser/radio`, `GET /api/browser/queue`, `GET /api/browser/library`;
@@ -425,16 +425,16 @@ Flask-приложение 8082 (`create_app(cfg, bcfg, server_cfg, server_facto
 - `GET /api/browser/track/<source>/<path:rel>` (Range; `source`=internal|disk),
   `GET /api/browser/trackcover/<source>/<path:rel>` (без состояния);
 - `GET /api/browser/playlist`; `POST /api/browser/playlist/remove`,
-  `POST /api/browser/playlist/order {query, count?}` — пустой ответ/сбой движка не стирает
+  `POST /api/browser/playlist/order {query, count?}` - пустой ответ/сбой движка не стирает
   текущий плейлист;
-- `POST /api/browser/export-zip` — подборка одним ZIP. Принимает только JSON и только
-  same-origin (`403` — чужой Origin). Поле `format`: `mp3` (дефолт; веб-UI его не шлёт) —
+- `POST /api/browser/export-zip` - подборка одним ZIP. Принимает только JSON и только
+  same-origin (`403` - чужой Origin). Поле `format`: `mp3` (дефолт; веб-UI его не шлёт) -
   не-mp3 треки перекодируются в MP3 (ffmpeg/libmp3lame, `-id3v2_version 3`, V0, парная `.jpg`
-  как `attached_pic`), mp3 копируются как есть; `original` — исходные файлы. Нет ffmpeg/сбой
-  транскода → трек пропускается (счётчик в `X-Skipped-Tracks`), запрос не срывается. `507` —
-  мало места (pre-flight), `400` — нет валидных файлов, `500` — прочая ошибка сборки. В ZIP
-  кладётся UTF-8 `.m3u8`. Файлово-ffmpeg-механика — в `browser/export.py`;
+  как `attached_pic`), mp3 копируются как есть; `original` - исходные файлы. Нет ffmpeg/сбой
+  транскода → трек пропускается (счётчик в `X-Skipped-Tracks`), запрос не срывается. `507` -
+  мало места (pre-flight), `400` - нет валидных файлов, `500` - прочая ошибка сборки. В ZIP
+  кладётся UTF-8 `.m3u8`. Файлово-ffmpeg-механика - в `browser/export.py`;
 - `POST /api/browser/play|advance|remove|order`, `POST /api/browser/library/delete`.
 
-`_song_view(name)` отдаёт `cover: true/false` (клиент строит URL сам); `_asset_ver` — cache-busting
+`_song_view(name)` отдаёт `cover: true/false` (клиент строит URL сам); `_asset_ver` - cache-busting
 `?v=<sha256[:12]>`.

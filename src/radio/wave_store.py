@@ -2,7 +2,7 @@
 
 Общая логика для двух хранилищ: ``radio.wavestate`` (8081, файл
 ``wave_state.json``) и ``radio.browser.state`` (8082, по файлу на сессию).
-Модуль НЕ трогает диск и локи — только читает/меняет переданный словарь
+Модуль НЕ трогает диск и локи - только читает/меняет переданный словарь
 (``sig``/``titles``/``cursor``/``stall_since``/``pending``/``until``), поэтому
 оба хранилища остаются тонкими обёртками над своим файлом.
 """
@@ -29,10 +29,10 @@ def wave_read(data: dict) -> tuple[str, list[str], int, float | None]:
 
 
 def wave_set(data: dict, sig: str, titles: list[str]) -> bool:
-    """Зафиксировать манифест волны. ``True`` — это новая волна (``sig`` изменился).
+    """Зафиксировать манифест волны. ``True`` - это новая волна (``sig`` изменился).
 
     Пустой ``titles`` игнорируем (манифест мог быть временно удалён другим
-    клиентом) — текущую волну не стираем. При новой волне курсор и ``stall``
+    клиентом) - текущую волну не стираем. При новой волне курсор и ``stall``
     сбрасываются.
     """
     titles = [str(t) for t in titles if str(t).strip()]
@@ -67,7 +67,7 @@ def wave_stall(data: dict, ts: float | None) -> None:
 
 
 def pending_set(data: dict, pending: bool, ttl: float | None = None) -> None:
-    """Выставить/снять флаг «грузится волна» (``ttl`` — авто-снятие, сек)."""
+    """Выставить/снять флаг «грузится волна» (``ttl`` - авто-снятие, сек)."""
     data["pending"] = bool(pending)
     if pending and ttl:
         data["until"] = time.time() + float(ttl)

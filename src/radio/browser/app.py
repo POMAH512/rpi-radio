@@ -22,7 +22,7 @@ _WATCHDOG_POLL = 5.0
 def _watchdog_timeout() -> float:
     """Лимит тишины фетчера (сек).
 
-    Override — env ``RADIO_WATCHDOG_SECONDS`` (``0`` отключает watchdog). Пустое/
+    Override - env ``RADIO_WATCHDOG_SECONDS`` (``0`` отключает watchdog). Пустое/
     нечисловое значение → :data:`DEFAULT_WATCHDOG_SECONDS`; отрицательное → тоже
     дефолт (защита от опечатки в юните).
     """
@@ -40,7 +40,7 @@ def _sd_notify(message: str) -> bool:
     """Best-effort ``sd_notify`` (``READY=1``/``WATCHDOG=1``) в systemd.
 
     Без ``NOTIFY_SOCKET`` (запуск вручную) тихо ничего не делает. Абстрактный
-    сокет systemd начинается с ``@`` — в пути это NUL вместо ведущего байта.
+    сокет systemd начинается с ``@`` - в пути это NUL вместо ведущего байта.
     """
     addr = os.environ.get("NOTIFY_SOCKET", "")
     if not addr:
@@ -82,7 +82,7 @@ def _heartbeat(watchdog: Watchdog):
 def _watchdog_loop(watchdog: Watchdog, stop: threading.Event) -> None:
     """Фоновый сторож: протух heartbeat → дамп стека и аварийный ``os._exit(1)``.
 
-    ``os._exit`` минует обработчики/финализаторы — это намеренно: зависшие
+    ``os._exit`` минует обработчики/финализаторы - это намеренно: зависшие
     потоки могут блокировать корректное завершение, а systemd всё равно
     перезапустит сервис (``Restart=on-failure``).
     """
@@ -103,7 +103,7 @@ def main() -> None:
     watchdog = Watchdog(timeout)
 
     fetcher = BrowserFetcher(cfg, bcfg, server_cfg)
-    # Поток фетчера — НЕ демон: зависший фетчер не должен «тихо» умереть вместе с
+    # Поток фетчера - НЕ демон: зависший фетчер не должен «тихо» умереть вместе с
     # main-потоком/интерпретатором. Ошибку делает видимой watchdog (см. ниже).
     th = threading.Thread(
         target=fetcher.run_forever,

@@ -24,9 +24,9 @@ COVER_EXT = ".jpg"
 
 #: Сколько секунд живёт TTL-кэш рекурсивного листинга/индекса SSD-архива.
 SSD_INDEX_TTL = 300.0
-#: root -> (timestamp, ['/'-relpaths]) — рекурсивный листинг аудио SSD.
+#: root -> (timestamp, ['/'-relpaths]) - рекурсивный листинг аудио SSD.
 _LISTING_CACHE: dict[str, tuple[float, list[str]]] = {}
-#: root -> (timestamp, {basename.lower(): '/'-relpath}) — индекс вложенных SSD-треков.
+#: root -> (timestamp, {basename.lower(): '/'-relpath}) - индекс вложенных SSD-треков.
 _INDEX_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -49,7 +49,7 @@ def audio_files_in(root: str) -> list[str]:
     """Отсортированные имена аудио-файлов в каталоге ``root`` (только файлы).
 
     Обобщение :func:`library_files` на любой корень (внутренняя библиотека или
-    архив на SSD) — используется обработчиком плейлистов и генератором.
+    архив на SSD) - используется обработчиком плейлистов и генератором.
     """
     if not os.path.isdir(root):
         return []
@@ -122,7 +122,7 @@ def make_entry(source: str, root: str, name: str) -> dict:
 
     Формат совпадает с ``library_playlist.json`` (генератор
     ``tools/build_library_playlist.py``): ``id`` = ``<source>:<file>``,
-    ``cover`` — есть ли парная ``.jpg``. ``duration`` пока неизвестна (``None``).
+    ``cover`` - есть ли парная ``.jpg``. ``duration`` пока неизвестна (``None``).
     """
     base = basename_no_ext(name)
     artist = base.split(" - ", 1)[0] if " - " in base else ""
@@ -138,7 +138,7 @@ def make_entry(source: str, root: str, name: str) -> dict:
 
 
 def library_ogg_names(library: str) -> list[str]:
-    """Отсортированные базовые имена ``.ogg`` (без расширения) — для ``known.txt``."""
+    """Отсортированные базовые имена ``.ogg`` (без расширения) - для ``known.txt``."""
     if not os.path.isdir(library):
         return []
     return sorted(
@@ -153,9 +153,9 @@ def resolve_in(root: str, rel, exts=AUDIO_EXTS) -> str | None:
 
     Обобщение :func:`library_path` на любой корень: отклоняем пустое, абсолютное,
     с ``..``, не-аудио (по умолчанию) и всё, что выходит за пределы ``root``
-    (защита от path traversal). ``None`` — невалидно.
+    (защита от path traversal). ``None`` - невалидно.
 
-    ``exts`` — допустимые расширения (по умолчанию :data:`AUDIO_EXTS`); например,
+    ``exts`` - допустимые расширения (по умолчанию :data:`AUDIO_EXTS`); например,
     для парной обложки можно передать ``(COVER_EXT,)``.
     """
     name = str(rel or "").strip().replace("\\", "/")
@@ -181,7 +181,7 @@ def library_path(library: str, rel) -> str | None:
 def resolve_across(roots, rel) -> tuple[str, str] | None:
     """Разрешить ``rel`` по roots по порядку → ``(abs, root)`` либо ``None``.
 
-    ``roots`` — итерируемое корней, САМЫЙ ПРИОРИТЕТНЫЙ первым. Возвращаем первый
+    ``roots`` - итерируемое корней, САМЫЙ ПРИОРИТЕТНЫЙ первым. Возвращаем первый
     существующий аудиофайл; traversal-безопасность делегируем :func:`resolve_in`.
     Пустые/``None`` корни пропускаем.
     """
@@ -201,16 +201,16 @@ def resolve_track(
 
     Поддерживаются и relpath с ``/`` (в т.ч. вложенные), и «голые» basename: для
     последних вложенный SSD-трек находится через TTL-кэш basename-индекса
-    (:func:`_ssd_basename_index`). Traversal-защита — из :func:`resolve_in`.
+    (:func:`_ssd_basename_index`). Traversal-защита - из :func:`resolve_in`.
 
     :returns: ``(abs_path, source)``, где ``source`` ∈ ``{"disk", "internal"}``
-        (``disk`` — SSD-архив, ``internal`` — SD-Библиотека); ``None`` — не найден.
+        (``disk`` - SSD-архив, ``internal`` - SD-Библиотека); ``None`` - не найден.
     """
     name = str(rel or "").strip().replace("\\", "/")
     if not name or name.startswith("/") or ".." in name.split("/"):
         return None
 
-    # 1) SSD как явный relpath (в т.ч. с '/' — вложенные подпапки).
+    # 1) SSD как явный relpath (в т.ч. с '/' - вложенные подпапки).
     hit = resolve_across([archive_root], name)
     if hit is not None:
         return hit[0], "disk"
@@ -241,7 +241,7 @@ def cover_exists(library: str, audio_name: str) -> bool:
 
 
 def cover_url(file: str, library: str, prefix: str) -> str | None:
-    """URL обложки для трека (``prefix`` — например ``/api/cover/``).
+    """URL обложки для трека (``prefix`` - например ``/api/cover/``).
 
     ``None``, если парной ``.jpg`` нет (нет файла или имя пустое).
     """

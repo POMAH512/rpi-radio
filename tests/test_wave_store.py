@@ -15,7 +15,7 @@ def test_wave_set_and_identity():
     assert d["titles"] == ["A", "B"] and d["cursor"] == 0
     assert ws.wave_set(d, "s1", ["A", "B"]) is False   # тот же манифест
     assert ws.wave_set(d, "s2", ["C"]) is True          # новая волна
-    assert ws.wave_set(d, "s3", []) is False            # пустой манифест — не стираем
+    assert ws.wave_set(d, "s3", []) is False            # пустой манифест - не стираем
 
 
 def test_wave_set_resets_cursor_and_stall():

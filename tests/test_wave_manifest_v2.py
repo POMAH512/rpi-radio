@@ -1,10 +1,10 @@
 """Контракт v2 манифеста волны: подсказки «пункт уже на диске», антиповтор, сид.
 
 Сервер (`youtubot`) при ``known.txt`` с первой строкой ``#v2`` отвечает
-манифестом-ПЛЕЙЛИСТОМ: пункт — ``название<TAB>video_id<TAB>длительность``, а
-для уже имеющихся у клиента треков добавляется 4-е поле — норма ЛОКАЛЬНОГО
+манифестом-ПЛЕЙЛИСТОМ: пункт - ``название<TAB>video_id<TAB>длительность``, а
+для уже имеющихся у клиента треков добавляется 4-е поле - норма ЛОКАЛЬНОГО
 файла. По этой подсказке клиент играет трек с диска (SD-стейджинг или
-SSD-архив) и не качает его с сервера. Порядок манифеста — порядок плейлиста.
+SSD-архив) и не качает его с сервера. Порядок манифеста - порядок плейлиста.
 
 Здесь проверяются: разбор манифеста (v2 и легаси v1), выкладка ``known.txt``
 с маркером/``id``, игра с SSD по подсказке, антиповтор, сид новой волны
@@ -84,7 +84,7 @@ class FakeServer:
 
 
 def _bcfg(archive_dir: str = "") -> BrowserConfig:
-    """BrowserConfig канала; ``archive_dir`` — второй корень («SSD»)."""
+    """BrowserConfig канала; ``archive_dir`` - второй корень («SSD»)."""
     if archive_dir:
         return BrowserConfig(remote_dir="/tmp/chan", archive_dir=archive_dir)
     return BrowserConfig(remote_dir="/tmp/chan")
@@ -118,7 +118,7 @@ def test_read_manifest_v2_fields(cfg):
     want_local = titles_mod.normalize_title(title_local)
     assert titles_list == [title_new, title_local]      # порядок манифеста сохранён
     assert ids == {titles_mod.normalize_title(title_new): "VID1", want_local: "VID2"}
-    assert hints == {want_local: hint}                  # подсказка — норма файла
+    assert hints == {want_local: hint}                  # подсказка - норма файла
     assert sig and sig == sig.strip()                   # хэш содержимого
 
 
@@ -137,19 +137,19 @@ def test_read_manifest_legacy_single_column(cfg):
 # --- 2. known.txt v2 -------------------------------------------------------
 
 def test_sync_known_writes_v2_marker_and_ids(cfg):
-    """``known.txt``: первой строкой ``#v2``, для известного id — ``id|норма``."""
+    """``known.txt``: первой строкой ``#v2``, для известного id - ``id|норма``."""
     (Path(cfg.paths.library) / "Alpha Track.ogg").write_bytes(b"x")
     (Path(cfg.paths.library) / "Beta Track.ogg").write_bytes(b"x")
     known_ids.record(cfg, "Alpha Track.ogg", "vidA")
     server = FakeServer(files={}, manifest="")
     f, _fe = _fetcher(cfg, _bcfg(), server)
 
-    f.tick()                                            # known.txt — раз за такт
+    f.tick()                                            # known.txt - раз за такт
 
     lines = (server.texts.get("known.txt") or "").splitlines()
     assert lines[0] == "#v2"                            # маркер присутствует ВСЕГДА
     assert "vidA|alpha track" in lines                  # id|норма
-    assert "beta track" in lines                        # без id — просто норма
+    assert "beta track" in lines                        # без id - просто норма
     assert "Beta Track" not in lines                    # показное имя не уходит
 
 
@@ -162,7 +162,7 @@ def test_hint_plays_from_ssd_without_download(cfg, tmp_path):
     local_name = "АК-47 - Александр.flac"
     (arc / local_name).write_bytes(b"x")
     hint = titles_mod.normalize_title("АК-47 - Александр")
-    # Название в миксе — локализованное (английское): строкой не свести,
+    # Название в миксе - локализованное (английское): строкой не свести,
     # поэтому сервер и прислал подсказку-норму нашего файла (совпал по id).
     known_ids.record(cfg, local_name, "JVCGfAcSXNc")
     server = FakeServer(files={}, manifest=f"AK-47 Alexander\tJVCGfAcSXNc\t215\t{hint}\n")
@@ -199,7 +199,7 @@ def test_repeat_guard_skips_recent_item(cfg):
 
 
 def test_repeat_guard_disabled_puts_item_back(cfg):
-    """``repeat_guard_minutes: 0`` — антиповтор выключен, пункт снова играется."""
+    """``repeat_guard_minutes: 0`` - антиповтор выключен, пункт снова играется."""
     state.note_played(cfg, "Old Track.ogg")
     (Path(cfg.paths.library) / "Old Track.ogg").write_bytes(b"x")
     bcfg = dataclasses.replace(_bcfg(), repeat_guard_minutes=0)
@@ -235,7 +235,7 @@ def test_tail_seed_is_last_manifest_item(cfg, tmp_path):
         "Второй трек.flac",
     ]
     assert state.remaining(cfg) == []
-    # Сид — последний пункт манифеста; у него есть подсказка, поэтому в запрос
+    # Сид - последний пункт манифеста; у него есть подсказка, поэтому в запрос
     # уходит настоящее имя файла, а не локализованное название из микса.
     assert server.requests == ["Второй трек"]
 
@@ -282,7 +282,7 @@ def test_junk_hint_rejected(cfg):
     """Подсказка-мусор (норма ``3``) отклоняется: чужой файл не играет.
 
     Сервер находит подсказку вхождением нормы в название, и короткая норма
-    ``3`` «подходит» любому треку с цифрой 3 («ГОРОД 312 — Фонари»).
+    ``3`` «подходит» любому треку с цифрой 3 («ГОРОД 312 - Фонари»).
     """
     (Path(cfg.paths.library) / "3.ogg").write_bytes(b"x")
     server = FakeServer(files={}, manifest="ГОРОД 312 - Фонари\tidF\t3:31\t3\n")
@@ -339,7 +339,7 @@ def test_snapshot_skips_non_idempotent_norm(cfg):
     """Норма, которая МЕНЯЕТСЯ при повторной нормализации, не выкладывается.
 
     Канон не идемпотентен, а сервер нормализует строки ``known.txt`` повторно:
-    ``music (2).mp3`` → ``music 2`` → (на сервере) ``2`` — норма, «входящая» в
+    ``music (2).mp3`` → ``music 2`` → (на сервере) ``2`` - норма, «входящая» в
     любое название с цифрой 2 (живой случай 11.11.2026, подсказки ``2``).
     """
     lines = known_ids.snapshot_lines(cfg, ["music (2).mp3", "music (10).mp3"])
@@ -354,7 +354,7 @@ def test_snapshot_skips_non_idempotent_norm(cfg):
 def test_order_pushes_known_before_request(cfg):
     """Заказ сперва выкладывает ``known.txt`` (с ``#v2``), потом ``request.txt``.
 
-    Иначе сервер читает канал без маркера и отвечает манифестом v1 — только
+    Иначе сервер читает канал без маркера и отвечает манифестом v1 - только
     скачанными именами (живой случай 11.11.2026: первая волна пришла v1).
     """
     from radio.browser.webapp import create_app

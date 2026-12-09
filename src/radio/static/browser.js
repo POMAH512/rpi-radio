@@ -1,7 +1,7 @@
 /* ====================================================
-   Домашнее Радио — БРАУЗЕРНЫЙ КАНАЛ (порт 8082).
-   Отдельный фронтенд: звук выводит <audio> клиента, очереди/волна — свои
-   (серверный канал /api/browser/*). Разметка и стили — как на 8081.
+   Домашнее Радио - БРАУЗЕРНЫЙ КАНАЛ (порт 8082).
+   Отдельный фронтенд: звук выводит <audio> клиента, очереди/волна - свои
+   (серверный канал /api/browser/*). Разметка и стили - как на 8081.
    Без сборки и внешних зависимостей.
    ==================================================== */
 
@@ -19,7 +19,7 @@
   const $ = (id) => document.getElementById(id);
 
   /* Идентификатор устройства: своя очередь/волна у каждого браузера.
-     Генерируем один раз и храним в localStorage. "public" не используем —
+     Генерируем один раз и храним в localStorage. "public" не используем -
      это легаси-канал без сессии. */
   function deviceSid() {
     let sid = null;
@@ -50,7 +50,7 @@
     return headers;
   }
 
-  // Ключ трека — relpath внутри своего корня (может содержать "/"): кодируем
+  // Ключ трека - relpath внутри своего корня (может содержать "/"): кодируем
   // посегментно, иначе один %2F ломает маршрут <path:rel> на сервере.
   function encodeKey(id) {
     return String(id || "").split("/").map(encodeURIComponent).join("/");
@@ -142,7 +142,7 @@
             .catch((err) => toast(err.message || "Не удалось сохранить подборку", "error"));
           return;
         }
-      } catch (_e) { /* не наша форма — обычная отправка */ }
+      } catch (_e) { /* не наша форма - обычная отправка */ }
       return nativeSubmit.call(this);
     };
   })();
@@ -211,7 +211,7 @@
         const idx = this._ordersLocal.findIndex((q) => q.id === this._currentId);
         // «Назад» доступен только если есть КУДА возвращаться: трек из истории,
         // который всё ещё лежит в буфере, либо предыдущий пункт очереди. Иначе
-        // (единственный трек в буфере) кнопка выключена — см. _goPrev.
+        // (единственный трек в буфере) кнопка выключена - см. _goPrev.
         const ids = new Set(this._ordersLocal.map((q) => q.id));
         const hist = this._history.some((h) => ids.has(h.id));
         n.has_next = this._future.length > 0 || (idx >= 0 && idx < this._ordersLocal.length - 1);
@@ -239,7 +239,7 @@
 
     /* Плейлист библиотеки (SSD/РПи). Играем прямо из <audio> по статичному
        url из /api/browser/playlist. НИКАКИХ обращений к /api/browser/play,
-       advance, remove — очередь волны/сид не трогаются вообще. */
+       advance, remove - очередь волны/сид не трогаются вообще. */
     playPlaylist(item, subtitle) {
       if (!item || !item.url) return;
       this._source = "playlist";
@@ -347,10 +347,10 @@
     },
 
     // Ошибка декодирования/загрузки трека: пропускаем его, но не больше трёх
-    // подряд (иначе битый плейлист крутится вечно). Для плейлиста — «следующий»
-    // внутри него, для очереди радио — следующий пункт.
+    // подряд (иначе битый плейлист крутится вечно). Для плейлиста - «следующий»
+    // внутри него, для очереди радио - следующий пункт.
     _recoverAudioError() {
-      if (!this._audio || !this._audio.error) return;   // сброс src/abort — не ошибка
+      if (!this._audio || !this._audio.error) return;   // сброс src/abort - не ошибка
       if (!this._audio.getAttribute("src")) return;
       this._sendClientLog();
       this._errors = (this._errors || 0) + 1;
@@ -359,7 +359,7 @@
         toast("Не удалось воспроизвести трек", "error");
         return;
       }
-      toast("Трек не воспроизводится — пропускаю", "error");
+      toast("Трек не воспроизводится - пропускаю", "error");
       if (this._source === "playlist" && window.RadioLibraryPlayer) {
         window.RadioLibraryPlayer.next();
         return;
@@ -414,7 +414,7 @@
         try { await this._audio.play(); } catch (_e) {}
         return;
       }
-      // ничего не выбрано — стартуем с фронта своей очереди
+      // ничего не выбрано - стартуем с фронта своей очереди
       if (!this._ordersLocal.length) {
         try { await loadOrders({ silent: true }); } catch (_e) {}
       }
@@ -442,8 +442,8 @@
       loadOrders({ silent: true }).catch(() => {});
     },
 
-    // «Вперёд»: сначала — трек, от которого вернулись «назад», иначе следующий
-    // в очереди с сервера (как у станций — переключение, а не перемотка).
+    // «Вперёд»: сначала - трек, от которого вернулись «назад», иначе следующий
+    // в очереди с сервера (как у станций - переключение, а не перемотка).
     async _goNext() {
       if (this._future.length) {
         const item = this._future.pop();
@@ -460,7 +460,7 @@
 
     // «Назад»: только к треку, который РЕАЛЬНО есть в текущем буфере.
     // Очередь радио расходуется вперёд (advance), а «история» могла ссылаться на
-    // трек, которого в буфере уже нет (его забрали/удалили снаружи) — возврат в
+    // трек, которого в буфере уже нет (его забрали/удалили снаружи) - возврат в
     // него ломал play. Одиночный трек в буфере → «назад» ничего не делает и НЕ
     // перематывает текущий в начало (для перемотки есть полоса прогресса).
     _goPrev() {
@@ -484,9 +484,9 @@
       }
     },
 
-    // Autoplay-возобновление: приехали треки — играем фронт.
+    // Autoplay-возобновление: приехали треки - играем фронт.
     maybeResume() {
-      // Треки пришли, пока играла АВТОМАТИЧЕСКАЯ заглушка — возвращаемся к очереди.
+      // Треки пришли, пока играла АВТОМАТИЧЕСКАЯ заглушка - возвращаемся к очереди.
       // Осознанный выбор станции пользователем сюда не попадает: _fallbackActive
       // выставляется только при playStation(station, true).
       if (this._fallbackActive && this._source === "radio" && this._ordersLocal.length) {
@@ -553,7 +553,7 @@
 
   /* ---------- Плеер «сейчас играет» ---------- */
 
-  // Светлая ли обложка — для адаптации текста к фону. Считаем один раз при
+  // Светлая ли обложка - для адаптации текста к фону. Считаем один раз при
   // смене обложки: рисуем в canvas 16x16 и берём среднюю яркость (0..255).
   let lastCoverUrl = null;
   function applyCoverTone(url) {
@@ -570,7 +570,7 @@
         let sum = 0;
         for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
         document.body.classList.toggle("cover-light", sum / (d.length / 4) >= 150);
-      } catch (_e) { /* canvas недоступен — оставляем тёмную тему */ }
+      } catch (_e) { /* canvas недоступен - оставляем тёмную тему */ }
     };
     img.src = url;
   }
@@ -578,7 +578,7 @@
   /* Кнопки режимов плейлиста (перемешать/повтор) показываем, когда активна
      вкладка «Библиотека» (сразу при входе) ИЛИ играет персональный плейлист
      Библиотеки (source "playlist"). Вне Библиотеки и в остановленном
-     состоянии (радио, «Мой плейлист») — скрыты. */
+     состоянии (радио, «Мой плейлист») - скрыты. */
   function updatePlaylistModes() {
     const now = state.now || {};
     const lp = window.RadioLibraryPlayer;
@@ -661,11 +661,11 @@
 
   /* Медиасессия (экран блокировки / системный плеер телефона). Доступна
      только в secure context (https или localhost); по http на LAN браузер
-     API не даёт — поэтому всё под guard и молча ничего не делает. */
+     API не даёт - поэтому всё под guard и молча ничего не делает. */
 
   let mediaHandlersBound = false;
 
-  // Обработчики медиакнопок: play/pause/stop — один раз; «вперёд/назад» —
+  // Обработчики медиакнопок: play/pause/stop - один раз; «вперёд/назад» -
   // динамически (setNavHandlers), чтобы ОС скрывала их, когда переключать нечего.
   function bindMediaSessionHandlers() {
     if (!("mediaSession" in navigator) || mediaHandlersBound) return;
@@ -675,7 +675,7 @@
     ms.setActionHandler("play", call("play"));
     ms.setActionHandler("pause", call("pause"));
     ms.setActionHandler("stop", call("stop"));
-    // 10-секундную перемотку НЕ поддерживаем — явно отключаем, чтобы ОС не
+    // 10-секундную перемотку НЕ поддерживаем - явно отключаем, чтобы ОС не
     // показывала её «запасным» действием, когда нет next/prev.
     ms.setActionHandler("seekbackward", null);
     ms.setActionHandler("seekforward", null);
@@ -683,7 +683,7 @@
   }
 
   // Вперёд/назад = переключение (станция/трек), без 10-секундной перемотки.
-  // ВАЖНО: обработчики ставим ВСЕГДА (никогда не null) — иначе Opera вместо
+  // ВАЖНО: обработчики ставим ВСЕГДА (никогда не null) - иначе Opera вместо
   // next/prev показывает «запасную» 10-секундную перемотку. Когда переключать
   // нечего, действие просто ничего не делает.
   function setNavHandlers() {
@@ -809,7 +809,7 @@
       const isPlaylist = (source === "playlist");
       const isWave = item.state === "wave";
       // Плейлист библиотеки: свайп вправо убирает строку из JSON (и disk, и
-      // internal) — ровно как в «Моём плейлисте». Файл на SSD/в library при
+      // internal) - ровно как в «Моём плейлисте». Файл на SSD/в library при
       // этом НЕ трогаем. Физического удаления из плейлиста нет.
       const swipeRemove = isPlaylist;
 
@@ -905,7 +905,7 @@
             }
             swipeDistance = dx;
             if (dx > 0) {
-              // Ведение вправо — подложка открывается на ширину сдвига.
+              // Ведение вправо - подложка открывается на ширину сдвига.
               const threshold = btn.offsetWidth * 0.5;
               let translateVal = dx;
               if (dx > threshold) translateVal = threshold + (dx - threshold) * 0.35;
@@ -913,7 +913,7 @@
               btn.style.transition = "none";
               btn.style.transform = `translateX(${translateVal}px)`;
             } else {
-              // Свайп влево/без сдвига — не показываем.
+              // Свайп влево/без сдвига - не показываем.
               li.style.setProperty("--swipe-x", "0px");
               btn.style.transition = "none";
               btn.style.transform = "translateX(0)";
@@ -941,7 +941,7 @@
               setTimeout(() => { isSwiping = false; }, 50);
               setTimeout(() => { state.activeGesture = false; }, 300);
             } else {
-              // Недотянутый свайп — тот же общий откáт, что и для запрещённого трека.
+              // Недотянутый свайп - тот же общий откáт, что и для запрещённого трека.
               resetSwipe();
             }
           } else {
@@ -1001,9 +1001,9 @@
 
   // Пассивный статус загрузки YouTube/сервера в шапке «Моего плейлиста».
   // Компактный значок-иконка: цвет и тинт кодируют состояние, а смысл и
-  // подробности («загрузка N мин назад») — в title/aria-label. Видимого текста
+  // подробности («загрузка N мин назад») - в title/aria-label. Видимого текста
   // нет. Обновляется на каждом loadOrders (в т.ч. тихом опросе). DOM трогаем
-  // только при реальной смене состояния/подписи — чтобы не было мерцания.
+  // только при реальной смене состояния/подписи - чтобы не было мерцания.
   function updateDownloadStatus(download) {
     const el = $("download-status");
     if (!el) return;
@@ -1015,8 +1015,8 @@
       label = rel ? `Ютуб: качает · загрузка ${rel}` : "Ютуб: качает";
     } else if (st === "down") {
       label = rel
-        ? `Ютуб недоступен — играет из своей библиотеки · загрузка ${rel}`
-        : "Ютуб недоступен — играет из своей библиотеки";
+        ? `Ютуб недоступен - играет из своей библиотеки · загрузка ${rel}`
+        : "Ютуб недоступен - играет из своей библиотеки";
     } else {
       label = "Статус загрузки: нет данных";
     }
@@ -1042,7 +1042,7 @@
       const rawItems = data.items || [];
       const pending = !!data.pending;
       const fallback = data.fallback || null;
-      // Статус загрузки с YouTube/сервера — обновляем и при тихом опросе
+      // Статус загрузки с YouTube/сервера - обновляем и при тихом опросе
       // (до раннего выхода по неизменной подписи списка).
       updateDownloadStatus(data.download || null);
 
@@ -1055,7 +1055,7 @@
       const signature = `${pending}|` + rawItems.map(item => `${item.id}_${item.removable !== false}_${item.title === isPlayingTitle}`).join("|");
       if (silent && state.signatures.orders === signature) {
         updateOrdersWave(pending);
-        // Пока играет плейлист библиотеки — НЕ возобновляем волну/заглушку.
+        // Пока играет плейлист библиотеки - НЕ возобновляем волну/заглушку.
         if (player._source !== "playlist") player.maybeResume();
         player._refreshNav();
         return;
@@ -1069,7 +1069,7 @@
         const text = $("orders-empty-text");
         const hint = $("orders-empty-hint");
         if (text) text.textContent = pending ? "Загружаю волну…" : "Список пуст";
-        if (hint) hint.textContent = pending ? "Скоро приедут треки новой волны" : "Закажите композицию выше — она встанет в очередь";
+        if (hint) hint.textContent = pending ? "Скоро приедут треки новой волны" : "Закажите композицию выше - она встанет в очередь";
         empty.classList.remove("hidden");
         wrap.classList.add("hidden");
       } else {
@@ -1086,7 +1086,7 @@
         return;
       }
 
-      // Заглушка: очередь пуста, а есть fallback-станция — играем её (если слушаем).
+      // Заглушка: очередь пуста, а есть fallback-станция - играем её (если слушаем).
       if (!local.length && fallback && player._wantPlay && !player._fallbackActive) {
         player.playStation(fallback, true).catch(() => {});
       } else {
@@ -1192,8 +1192,8 @@
       spinner.classList.remove("hidden");
       try {
         const res = await apiPost("/api/browser/order", { query });
-        if (res && res.local) toast("Сервер занят — ставлю волну из библиотеки, заказ ждёт очереди", "warning");
-        else if (res && res.busy) toast("Сервер занят — заказ поставлен в очередь, волна придёт позже", "warning");
+        if (res && res.local) toast("Сервер занят - ставлю волну из библиотеки, заказ ждёт очереди", "warning");
+        else if (res && res.busy) toast("Сервер занят - заказ поставлен в очередь, волна придёт позже", "warning");
         else toast("Заказ отправлен", "success");
         input.value = "";
         loadOrders();
@@ -1219,7 +1219,7 @@
 
   /* ---------- Прогресс/перемотка трека ---------- */
 
-  // Обновить ползунок и подписи времени из текущего <audio>. force=true —
+  // Обновить ползунок и подписи времени из текущего <audio>. force=true -
   // принудительно двигать ползунок (когда не идёт перетаскивание).
   function syncProgress(force) {
     const audio = player._audio;
@@ -1291,7 +1291,7 @@
 
   // Небольшой публичный фасад: отдельный модуль «Библиотеки» играет через общий
   // <audio>, читает «сейчас играет» и переиспользует рендер списка с жестами.
-  // Никаких сетевых вызовов play/advance/remove здесь нет — изоляция от волны.
+  // Никаких сетевых вызовов play/advance/remove здесь нет - изоляция от волны.
   window.RadioBrowser = {
     player,
     apiGet,

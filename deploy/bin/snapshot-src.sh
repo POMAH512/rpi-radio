@@ -4,7 +4,7 @@
 #   snapshot-src.sh
 #
 # Хранит последние 5 снапшотов в /home/pi/radio/backups и печатает путь нового.
-# Откат — restore-src.sh <archive.tar.gz>.
+# Откат - restore-src.sh <archive.tar.gz>.
 set -e
 
 BASE=/home/pi/radio

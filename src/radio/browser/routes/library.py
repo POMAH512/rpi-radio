@@ -40,10 +40,10 @@ def create_library_bp(ctx) -> Blueprint:
 
     @bp.post("/api/browser/library/delete")
     def api_library_delete():
-        """Удалить физические файлы Библиотеки — только JSON + ``confirm: true``.
+        """Удалить физические файлы Библиотеки - только JSON + ``confirm: true``.
 
         Разрушающий роут: form-тело не принимается, Origin/Referer обязан
-        указывать на наш хост, а тело — явно подтверждать удаление.
+        указывать на наш хост, а тело - явно подтверждать удаление.
         """
         if not ctx.origin_ok():
             return jsonify({"ok": False, "error": "Запрос с чужого Origin"}), 403
@@ -78,7 +78,7 @@ def create_library_bp(ctx) -> Blueprint:
                     os.remove(cover)
                 except OSError:
                     pass
-            # Каталог — единая правда «что и где»: удалённый файл не должен
+            # Каталог - единая правда «что и где»: удалённый файл не должен
             # остаться в индексе (иначе очередь и known.txt врут).
             media_index.remove(ctx.cfg, str(rel).replace(os.sep, "/"))
             deleted.append(str(rel))
@@ -99,8 +99,8 @@ def create_library_bp(ctx) -> Blueprint:
         копируются как есть, остальные перекодируются ffmpeg в MP3 (libmp3lame,
         теги, парная обложка). Сбой/отсутствие ffmpeg -> трек пропускается, запрос
         не срывается. В архив попадают только реально существующие аудиофайлы
-        источника; имена — ``Исполнитель - Название.ext`` (+ ``.m3u8``). Файлы
-        РПи/битые/выходящие за корень — пропускаются.
+        источника; имена - ``Исполнитель - Название.ext`` (+ ``.m3u8``). Файлы
+        РПи/битые/выходящие за корень - пропускаются.
         """
         if not ctx.origin_ok():
             return jsonify({"ok": False, "error": "Запрос с чужого Origin"}), 403
@@ -139,7 +139,7 @@ def create_library_bp(ctx) -> Blueprint:
         used: set = set()
         plan: list = []       # {src, arcname, src_ext}
         skipped = 0           # пропущенные треки (нет ffmpeg/сбой транскода)
-        needed = 0            # оценка размера (исходники >= mp3 — консервативно)
+        needed = 0            # оценка размера (исходники >= mp3 - консервативно)
         for it in files:
             if not isinstance(it, dict):
                 continue
@@ -186,11 +186,11 @@ def create_library_bp(ctx) -> Blueprint:
         if needed is not None and free is not None and needed + _EXPORT_FREE_MARGIN > free:
             return jsonify({
                 "ok": False,
-                "error": "Подборка слишком большая для сохранения — уменьшите список треков",
+                "error": "Подборка слишком большая для сохранения - уменьшите список треков",
             }), 507
 
         tmp_path = None
-        tmp_mp3: set = set()   # временные .mp3 — чистим на любой ошибке
+        tmp_mp3: set = set()   # временные .mp3 - чистим на любой ошибке
         names: list = []
         try:
             tmp = tempfile.NamedTemporaryFile(
@@ -235,9 +235,9 @@ def create_library_bp(ctx) -> Blueprint:
             logger.warning("export-zip: %s", exc)
             return jsonify({
                 "ok": False,
-                "error": "Подборка слишком большая для сохранения — уменьшите список треков",
+                "error": "Подборка слишком большая для сохранения - уменьшите список треков",
             }), 507
-        except Exception as exc:  # noqa: BLE001 — не отдаём HTML-500 наружу
+        except Exception as exc:  # noqa: BLE001 - не отдаём HTML-500 наружу
             if tmp_path:
                 _remove_file(tmp_path)
             for p in tmp_mp3:

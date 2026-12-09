@@ -3,17 +3,17 @@
 :mod:`radio.browser.state` больше не знает, ГДЕ лежит состояние сессии: он
 спрашивает бэкенд. Контракт минимальный::
 
-    backend.load(sid) -> dict   # {} — сессии нет / файл битый (не исключение)
+    backend.load(sid) -> dict   # {} - сессии нет / файл битый (не исключение)
     backend.save(sid, data)     # полностью заменить состояние сессии
     backend.lock                # RLock на read-modify-write последовательности
 
 Реализации:
 
-* :class:`JsonBackend` — боевая. Один файл на сессию: ``public`` → легаси
+* :class:`JsonBackend` - боевая. Один файл на сессию: ``public`` → легаси
   ``<data>/browser_state.json``, остальные → ``<data>/browser_sessions/<sid>.json``;
-  запись атомарная (``.tmp`` + ``os.replace``), JSON — ``ensure_ascii=False``,
+  запись атомарная (``.tmp`` + ``os.replace``), JSON - ``ensure_ascii=False``,
   как раньше (формат файла не меняется).
-* :class:`InMemoryBackend` — для тестов: ``dict`` в памяти процесса, диск не
+* :class:`InMemoryBackend` - для тестов: ``dict`` в памяти процесса, диск не
   трогается вообще.
 
 Пути и санитизация id вынесены сюда из ``state.py`` без изменения поведения:
@@ -38,7 +38,7 @@ _NAME = "browser_state.json"
 _SESSIONS_DIR = "browser_sessions"
 
 #: Один общий лок для всех файловых операций: как прежний ``state._LOCK``
-#: (был ``Lock``, стал ``RLock`` — вложенных захватов в коде нет, поведение то же).
+#: (был ``Lock``, стал ``RLock`` - вложенных захватов в коде нет, поведение то же).
 FILE_LOCK = threading.RLock()
 
 
@@ -57,7 +57,7 @@ def sessions_dir(cfg: Config) -> str:
 
 
 def session_path(cfg: Config, sid: str = "public") -> str:
-    """Путь файла состояния сессии (``public`` — легаси-файл в корне ``data``)."""
+    """Путь файла состояния сессии (``public`` - легаси-файл в корне ``data``)."""
     safe = safe_sid(sid)
     if safe == "public":
         return os.path.join(cfg.paths.data, _NAME)
@@ -68,7 +68,7 @@ class SessionBackend:
     """Контракт хранилища состояния сессий.
 
     Наследники обязаны дать ``load``/``save`` и собственный ``lock``.
-    ``load`` НИКОГДА не бросает из-за отсутствия/порчи данных — пустой ``dict``
+    ``load`` НИКОГДА не бросает из-за отсутствия/порчи данных - пустой ``dict``
     означает «состояния нет». ``save`` заменяет состояние целиком.
     """
 
@@ -76,7 +76,7 @@ class SessionBackend:
     lock: threading.RLock
 
     def load(self, sid: str = "public") -> dict:
-        """Состояние сессии ``sid`` (``{}`` — нет данных)."""
+        """Состояние сессии ``sid`` (``{}`` - нет данных)."""
         raise NotImplementedError
 
     def save(self, sid: str, data: dict) -> None:
@@ -124,9 +124,9 @@ class InMemoryBackend(SessionBackend):
     """Состояние в памяти процесса: ``dict[sid, dict]``, без файловой системы.
 
     ``load`` отдаёт ХРАНИМЫЙ словарь (как файловый бэкенд отдаёт свежий объект
-    после разбора JSON — мутировать его можно, ``save`` фиксирует результат).
+    после разбора JSON - мутировать его можно, ``save`` фиксирует результат).
     ``sid`` санитизируется так же, как в :class:`JsonBackend`, поэтому
-    ``"weird/id"`` и ``"weirdid"`` — одна и та же сессия.
+    ``"weird/id"`` и ``"weirdid"`` - одна и та же сессия.
     """
 
     def __init__(self) -> None:

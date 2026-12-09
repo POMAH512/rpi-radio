@@ -1,12 +1,12 @@
 """Локальный обработчик запросов на плейлист библиотеки (8082).
 
-На вход — текстовый запрос пользователя; на выход — плейлист, собранный
+На вход - текстовый запрос пользователя; на выход - плейлист, собранный
 алгоритмом из доступных файлов РПи (``library/``) и SSD (``archive``).
 
 Сейчас реализована заглушка ``"stub"``: подтверждает приём запроса
 (``message="Запрос принят"``) и отдаёт ``count`` случайных треков с РПи.
 Будущие генераторы («под настроение» и т.п.) подключаются через
-:func:`get_handler` / конфиг ``browser.playlist_handler`` — интерфейс
+:func:`get_handler` / конфиг ``browser.playlist_handler`` - интерфейс
 :func:`handle` при этом не меняется.
 """
 
@@ -29,7 +29,7 @@ RECO = "reco"
 
 #: Базовый URL движка reco-api (порт 8090 на самом Pi).
 RECO_API_URL = os.environ.get("RECO_API_URL", "http://127.0.0.1:8090").rstrip("/")
-#: Необязательный токен: если движок его требует — передаём заголовком.
+#: Необязательный токен: если движок его требует - передаём заголовком.
 RECO_API_TOKEN = os.environ.get("RECO_API_TOKEN", "").strip()
 #: Сколько секунд ждать ответ движка (первый запрос греет CLAP).
 RECO_TIMEOUT = float(os.environ.get("RECO_TIMEOUT", "180"))
@@ -104,7 +104,7 @@ def _reco(
     payload_obj: dict = {"query": clean, "top": top, "minutes": minutes}
     if intent.genre:
         # Жанровый запрос: reco ограничивает пул genre_top до ранжирования.
-        # strict — только сам жанр; soft — жанр + смежные (funk/soul/blues).
+        # strict - только сам жанр; soft - жанр + смежные (funk/soul/blues).
         payload_obj["genre"] = intent.genre
         payload_obj["genre_mode"] = (
             "soft"
@@ -165,9 +165,9 @@ def handle(
     """Сгенерировать плейлист под запрос ``query``.
 
     Возвращает ``{"accepted": bool, "message": str, "tracks": list[dict]}``.
-    ``rng`` — необязательный ``random.Random`` (для тестов/детерминизма).
-    ``max_count`` — необязательный верхний предел для числа треков, заданного
-    текстом запроса (``None`` — поведение как раньше).
+    ``rng`` - необязательный ``random.Random`` (для тестов/детерминизма).
+    ``max_count`` - необязательный верхний предел для числа треков, заданного
+    текстом запроса (``None`` - поведение как раньше).
     """
     return get_handler(handler)(
         query, library, archive, count, sid, rng, max_count=max_count,

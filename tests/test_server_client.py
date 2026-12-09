@@ -269,7 +269,7 @@ def test_download_uses_part_then_atomic_replace(tmp_path, fake_ssh):
 
 
 def test_download_failure_leaves_no_final_file(tmp_path, fake_ssh):
-    """Если sftp.get падает — финальный .ogg не появляется (в очередь не попадёт)."""
+    """Если sftp.get падает - финальный .ogg не появляется (в очередь не попадёт)."""
     cfg = _cfg(tmp_path)
     fake_ssh.sftp.files["song.ogg"] = b"OGGDATA"
     dest = tmp_path / "library"
@@ -286,7 +286,7 @@ def test_download_failure_leaves_no_final_file(tmp_path, fake_ssh):
 
 
 def test_password_used_only_as_fallback(tmp_path, monkeypatch):
-    """Если ключ отклонён — повторный connect идёт по паролю."""
+    """Если ключ отклонён - повторный connect идёт по паролю."""
     ssh = FakeSSH()
     attempts: list[dict] = []
 

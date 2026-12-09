@@ -86,12 +86,12 @@ def test_check_watchdog_triggers_exit_only_when_stale(monkeypatch):
     dumps: list[int] = []
     monkeypatch.setattr(fetcher_mod.faulthandler, "dump_traceback", lambda: dumps.append(1))
 
-    # Живой — выхода нет, дампа нет.
+    # Живой - выхода нет, дампа нет.
     assert check_watchdog(wd, exit_func=exits.append) is False
     assert exits == []
     assert dumps == []
 
-    # Протух — ровно один аварийный выход (код 1) и дамп стека.
+    # Протух - ровно один аварийный выход (код 1) и дамп стека.
     clk.advance(30.0)
     assert check_watchdog(wd, exit_func=exits.append) is True
     assert exits == [1]
@@ -112,7 +112,7 @@ def test_run_forever_calls_heartbeat_each_tick(cfg, monkeypatch):
 
     monkeypatch.setattr(fetcher_mod.time, "sleep", fake_sleep)
 
-    # heartbeat вызывается В НАЧАЛЕ итерации — до соответствующего tick.
+    # heartbeat вызывается В НАЧАЛЕ итерации - до соответствующего tick.
     f.run_forever(heartbeat=lambda: beats.append(len(ticks)))
 
     assert len(ticks) == 3
@@ -150,7 +150,7 @@ def test_tick_runs_gc_in_single_user(cfg, monkeypatch):
 
     f.tick()
 
-    # Раньше single-user возвращался ПОСЛЕ tick и до gc — теперь gc идёт всегда.
+    # Раньше single-user возвращался ПОСЛЕ tick и до gc - теперь gc идёт всегда.
     assert calls == ["tick", "gc"]
 
 

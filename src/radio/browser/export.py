@@ -63,7 +63,7 @@ def _export_temp_dir(bcfg) -> str:
 
     Приоритет: ``browser.export_temp_dir`` из конфига → подкаталог ``export_tmp``
     рядом с ``playlist_path`` (обычно ``/home/pi/radio/data/export_tmp``). При
-    невозможности создать каталог — откат на системный temp. Каталог создаётся
+    невозможности создать каталог - откат на системный temp. Каталог создаётся
     идемпотентно.
     """
     want = str(getattr(bcfg, "export_temp_dir", "") or "").strip()
@@ -109,7 +109,7 @@ def _mp3_quality_args(quality) -> list[str]:
 
 
 def _ffmpeg_bin(bcfg) -> str | None:
-    """Путь к ``ffmpeg``: из ``bcfg.ffmpeg_path`` или из PATH; ``None`` — нет."""
+    """Путь к ``ffmpeg``: из ``bcfg.ffmpeg_path`` или из PATH; ``None`` - нет."""
     want = str(getattr(bcfg, "ffmpeg_path", "") or "").strip()
     if want:
         return want
@@ -119,7 +119,7 @@ def _ffmpeg_bin(bcfg) -> str | None:
 def _ffmpeg_prefix(ffmpeg: str) -> list[str]:
     """Команда ffmpeg с пониженным приоритетом (не задушить радиопоток).
 
-    Понижаем через ``nice``/``ionice``, если оба есть; иначе — голый ffmpeg
+    Понижаем через ``nice``/``ionice``, если оба есть; иначе - голый ffmpeg
     (мягкая деградация: лучше медленнее, чем совсем никак).
     """
     if shutil.which("nice") and shutil.which("ionice"):
@@ -132,8 +132,8 @@ def _transcode_to_mp3(
 ) -> str | None:
     """Перекодировать ``src_path`` в MP3 во временный файл ``temp_dir``.
 
-    Теги (``artist``/``title``, ID3v2.3) и парная обложка (``<base>.jpg``) — если
-    есть. Возвращает путь к готовому ``.mp3`` либо ``None`` (нет ffmpeg/сбой) —
+    Теги (``artist``/``title``, ID3v2.3) и парная обложка (``<base>.jpg``) - если
+    есть. Возвращает путь к готовому ``.mp3`` либо ``None`` (нет ffmpeg/сбой) -
     вызывающий просто пропускает трек. Огрызки удаляются.
     """
     try:

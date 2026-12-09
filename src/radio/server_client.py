@@ -1,12 +1,12 @@
 """SFTP-клиент к внешнему серверу музыки (paramiko).
 
 Обмен только файлами в ``cfg.music_server.remote_dir``. Запросы (``request.txt``)
-с текстом поискового запроса кладёт веб-форма/Telegram, а наш фетчер — только
+с текстом поискового запроса кладёт веб-форма/Telegram, а наш фетчер - только
 «забиратель»: он обнаруживает появившиеся ``.ogg`` (+ парные ``.jpg``), скачивает
 их и **сам** удаляет забранное на сервере (сервер не чистит).
 
-Класс :class:`MusicServer` — контекстный менеджер: соединение устанавливается в
-``__enter__`` и гарантированно закрывается в ``__exit__``. Аутентификация — по ключу
+Класс :class:`MusicServer` - контекстный менеджер: соединение устанавливается в
+``__enter__`` и гарантированно закрывается в ``__exit__``. Аутентификация - по ключу
 ``cfg.music_server.key``; пароль используется только если ключ не сработал.
 """
 
@@ -41,7 +41,7 @@ class MusicServer:
         """Создать клиент со строгой проверкой host key (``RejectPolicy``).
 
         Системные ``known_hosts`` загружаются всегда; дополнительный файл из
-        ``music_server.known_hosts`` — если он существует. Незнакомый ключ
+        ``music_server.known_hosts`` - если он существует. Незнакомый ключ
         сервера означает отказ (TOFU: ключ добавляется вручную, см.
         ``docs/operations/OPERATIONS.md``).
         """
@@ -58,7 +58,7 @@ class MusicServer:
         return ssh
 
     def connect(self) -> "MusicServer":
-        """Установить SSH/SFTP-соединение (строго по ключу, пароль — фолбэк)."""
+        """Установить SSH/SFTP-соединение (строго по ключу, пароль - фолбэк)."""
         ssh = self._prepare_ssh()
 
         password = self._cfg.password or None
@@ -106,7 +106,7 @@ class MusicServer:
             raise ConnectionError(
                 f"Не удалось подключиться к music server {self._cfg.host}:{self._cfg.port} "
                 f"(проверьте known_hosts: {self._cfg.known_hosts}; "
-                f"TOFU — ssh-keyscan -p {self._cfg.port} {self._cfg.host} >> known_hosts)"
+                f"TOFU - ssh-keyscan -p {self._cfg.port} {self._cfg.host} >> known_hosts)"
             ) from last_err
 
         transport = ssh.get_transport()
@@ -118,7 +118,7 @@ class MusicServer:
         chan = transport.open_session(timeout=OP_TIMEOUT)
         try:
             chan.settimeout(OP_TIMEOUT)
-        except Exception:  # канал может не поддерживать settimeout — не критично
+        except Exception:  # канал может не поддерживать settimeout - не критично
             log.debug("music server: cannot set sftp channel timeout", exc_info=True)
         chan.invoke_subsystem("sftp")
         sftp = paramiko.SFTPClient(chan)
@@ -164,7 +164,7 @@ class MusicServer:
 
         Нужно перед записью ``request.txt``/``known.txt`` в только что
         заведённый per-user канал. Если каталог уже есть (или создать не
-        удалось) — молча продолжаем: реальные операции сами сообщат об ошибке.
+        удалось) - молча продолжаем: реальные операции сами сообщат об ошибке.
         """
         remote = str(self._cfg.remote_dir or "")
         if not remote:
@@ -187,7 +187,7 @@ class MusicServer:
         """Записать текстовый поисковый запрос в remote ``request.txt``.
 
         ``request.txt`` содержит именно текст запроса; пустой/пробельный запрос
-        сервер отбрасывает, поэтому такой вызов считается ошибкой — возбуждаем
+        сервер отбрасывает, поэтому такой вызов считается ошибкой - возбуждаем
         :class:`ValueError`, ничего не отправляя.
         """
         text = (text or "").strip()
@@ -205,7 +205,7 @@ class MusicServer:
     def put_text(self, name: str, text: str) -> None:
         """Записать произвольный текстовый файл ``name`` в обменную папку.
 
-        Используется для служебных файлов (например ``known.txt`` — список уже
+        Используется для служебных файлов (например ``known.txt`` - список уже
         имеющихся треков, чтобы сервер не качал их повторно).
         """
         sftp = self._require_sftp()
@@ -219,7 +219,7 @@ class MusicServer:
         log.info("music server: text file written: %s (%d bytes)", remote, len(payload))
 
     def read_text(self, name: str) -> str | None:
-        """Прочитать текстовый файл ``name`` (``None`` — если его нет)."""
+        """Прочитать текстовый файл ``name`` (``None`` - если его нет)."""
         sftp = self._require_sftp()
         try:
             fh = sftp.open(self._remote(name), "rb")

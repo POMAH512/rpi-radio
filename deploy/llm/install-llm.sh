@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Установка локального LLM-сервера разбора запросов на Raspberry Pi 5.
-# Идемпотентно: собирает llama.cpp (llama-server из исходников — prebuilt под
+# Идемпотентно: собирает llama.cpp (llama-server из исходников - prebuilt под
 # bookworm не подходит из-за glibc 2.39 vs 2.36), качает модель Qwen2.5-1.5B-Instruct
 # Q4_K_M, ставит user-юнит query-llm.service на 127.0.0.1:8091 и ждёт /health.
 # Запуск (с ПК): python ../tools/rpi_run.py install-llm.sh 3600

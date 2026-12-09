@@ -7,17 +7,17 @@ Description=Radio browser channel (HTTP player on port 8082, own queue/channel)
 Type=notify
 # Тишина дольше лимита => systemd шлёт SIGABRT => Restart=on-failure перезапускает.
 # Значение согласовано с in-process watchdog (RADIO_WATCHDOG_SECONDS ниже): оба
-# сработают на зависшем фетчере; кто первый — не важно, итог один — рестарт.
+# сработают на зависшем фетчере; кто первый - не важно, итог один - рестарт.
 WatchdogSec=300
 WorkingDirectory=/home/pi/radio/src
 Environment=PYTHONPATH=/home/pi/radio/src
 Environment=PYTHONUNBUFFERED=1
 # In-process watchdog (faulthandler dump + os._exit(1)); 0 отключает сторонy Python.
 Environment=RADIO_WATCHDOG_SECONDS=300
-# Разбор запроса — только правилами (без локальной LLM): правила самодостаточны,
+# Разбор запроса - только правилами (без локальной LLM): правила самодостаточны,
 # экономит ~2 ГБ RAM и снимает swap-давление на Pi5. Рантайм query-llm.service не нужен.
 Environment=QUERY_PARSER=rules
-# config — общий /home/pi/radio/config.yaml (секция browser); SSH/ключ берутся из music_server
+# config - общий /home/pi/radio/config.yaml (секция browser); SSH/ключ берутся из music_server
 ExecStart=/home/pi/radio/.venv/bin/python -m radio.browser.app
 Restart=on-failure
 RestartSec=5

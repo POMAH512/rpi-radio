@@ -1,4 +1,4 @@
-"""Тесты ``radio.playlist_handler`` — локальный обработчик запросов (заглушка/движок)."""
+"""Тесты ``radio.playlist_handler`` - локальный обработчик запросов (заглушка/движок)."""
 
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 
 Список намеренно небольшой («как в приложении», без тысяч станций). Потоки
 проверены воспроизведением через MPD на самом Raspberry Pi. Если станция
-перестала играть — поправьте URL здесь и перезапустите `radio.service`.
+перестала играть - поправьте URL здесь и перезапустите `radio.service`.
 
 Источники: Radio Record (https://www.radiorecord.ru), открытые потоки
 hostingradio.ru / streamr.ru.
@@ -96,7 +96,7 @@ def neighbour(station_id: str, step: int) -> Station | None:
     """Соседняя станция в ПЛОСКОМ порядке каталога (жанр за жанром), с зацикливанием.
 
     Если ``station_id`` неизвестен (напр. поток вне каталога), ``step > 0`` даёт
-    первую станцию, ``step < 0`` — последнюю.
+    первую станцию, ``step < 0`` - последнюю.
     """
     if not STATIONS:
         return None
@@ -109,7 +109,7 @@ def neighbour(station_id: str, step: int) -> Station | None:
 
 
 def genres_payload() -> list[dict]:
-    """Данные для /api/radio: жанры в порядке GENRE_NAMES, внутри — станции."""
+    """Данные для /api/radio: жанры в порядке GENRE_NAMES, внутри - станции."""
     out: list[dict] = []
     for genre_id, genre_name in GENRE_NAMES.items():
         items = [s for s in STATIONS if s.genre == genre_id]

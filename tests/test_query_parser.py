@@ -1,4 +1,4 @@
-"""Тесты ``radio.query_parser`` — разбор запроса (правила + LLM-путь)."""
+"""Тесты ``radio.query_parser`` - разбор запроса (правила + LLM-путь)."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def test_era_decade_and_range():
     assert (_rules("треки 1980-е").year_lo, _rules("треки 1980-е").year_hi) == (1980, 1989)
     assert (_rules("музыка 1985-1995").year_lo, _rules("музыка 1985-1995").year_hi) == (1985, 1995)
     assert (_rules("восьмидесятые").year_lo, _rules("восьмидесятые").year_hi) == (1980, 1989)
-    # «50» без суффикса — это НЕ эра
+    # «50» без суффикса - это НЕ эра
     assert _rules("50 треков").year_lo is None
 
 
@@ -77,7 +77,7 @@ def test_exclusions_classified():
 
 
 def test_include_genre_extracted():
-    """«джаз» — это include-жанр, а «без джаза» — только exclude."""
+    """«джаз» - это include-жанр, а «без джаза» - только exclude."""
     assert _rules("джаз на вечер").genre == "Jazz"
     assert _rules("вечерний джаз").genre == "Jazz"
     assert _rules("рок баллады").genre == "Rock"
@@ -115,7 +115,7 @@ def _fake_llm(monkeypatch, content: str):
 
 
 def test_llm_count_used_when_rules_miss(monkeypatch):
-    # «полусотни» правила не понимают — count берём из ответа LLM (есть счётное слово).
+    # «полусотни» правила не понимают - count берём из ответа LLM (есть счётное слово).
     _fake_llm(monkeypatch, json.dumps({"count": 50, "minutes": 0, "query": "сборник лёгкой музыки"}))
     intent = qp.parse_intent("сборник из полусотни треков", enabled=True)
     assert intent.source == qp.LLM
@@ -124,13 +124,13 @@ def test_llm_count_used_when_rules_miss(monkeypatch):
 
 
 def test_llm_count_one_rejected_for_bare_genre(monkeypatch):
-    # 1.5B любит возвращать count=1 на голый жанр — это не «одна песня».
+    # 1.5B любит возвращать count=1 на голый жанр - это не «одна песня».
     _fake_llm(monkeypatch, json.dumps({"count": 1, "minutes": 0, "query": "джаз"}))
     assert qp.parse_intent("джаз", enabled=True).count is None
 
 
 def test_llm_count_needs_song_noun(monkeypatch):
-    # «музыка 90-х»: число 9 — часть десятилетия, счётного слова нет -> count нет.
+    # «музыка 90-х»: число 9 - часть десятилетия, счётного слова нет -> count нет.
     _fake_llm(monkeypatch, json.dumps({"count": 9, "minutes": 0, "query": "90-х"}))
     intent = qp.parse_intent("музыка 90-х", enabled=True)
     assert intent.count is None
@@ -139,7 +139,7 @@ def test_llm_count_needs_song_noun(monkeypatch):
 
 
 def test_llm_query_rejected_when_content_dropped(monkeypatch):
-    # LLM выбросила «спокойный»/«музыка» — берём исходный смысл из правил.
+    # LLM выбросила «спокойный»/«музыка» - берём исходный смысл из правил.
     _fake_llm(monkeypatch, json.dumps({"count": 0, "minutes": 0, "query": "джаз вечер"}))
     intent = qp.parse_intent("спокойный джаз на вечер", enabled=True)
     assert intent.query == "спокойный джаз на вечер"
@@ -157,7 +157,7 @@ def test_llm_cannot_hallucinate_filters(monkeypatch):
 
 
 def test_llm_translation_rejected_when_rules_miss(monkeypatch):
-    # Правила не нашли размер, а LLM перевела RU→EN — берём исходный текст правил.
+    # Правила не нашли размер, а LLM перевела RU→EN - берём исходный текст правил.
     _fake_llm(monkeypatch, json.dumps({"count": 0, "minutes": 0, "query": "something"}))
     intent = qp.parse_intent("что-нибудь весёлое", enabled=True)
     assert intent.query == "что-нибудь весёлое"
@@ -179,7 +179,7 @@ def test_llm_unavailable_falls_back_to_rules(monkeypatch):
 
 
 def test_llm_foreign_json_falls_back_to_rules(monkeypatch):
-    # Ответ без ключа query (напр. от другого сервиса) — это не Intent.
+    # Ответ без ключа query (напр. от другого сервиса) - это не Intent.
     _fake_llm(monkeypatch, json.dumps({"items": []}))
     intent = qp.parse_intent("50 песен", enabled=True)
     assert intent.source == qp.RULES

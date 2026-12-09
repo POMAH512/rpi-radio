@@ -30,7 +30,7 @@ def test_clean_title_fullwidth_pipes():
 
 
 def test_clean_title_never_empty():
-    # всё — шум: возвращаем исходное, не обнуляем
+    # всё - шум: возвращаем исходное, не обнуляем
     assert metadata.clean_title("(Official Video)") == "(Official Video)"
     assert metadata.clean_title("") == ""
 
@@ -50,7 +50,7 @@ def test_resolve_separator_split_primary_youtube_path():
 
 
 def test_resolve_no_separator_tag_fallback():
-    # имени-разделителя нет — исполнитель из тега, название из имени
+    # имени-разделителя нет - исполнитель из тега, название из имени
     artist, title = metadata.resolve("Какая-то песня", tag_artist="Кино")
     assert artist == "Кино"
     assert title == "Какая-то песня"
@@ -99,7 +99,7 @@ def test_resolve_never_empty_title_falls_back_to_base():
 # --- resolve_file / read_tags ---------------------------------------------
 
 def test_read_tags_missing_or_invalid_file_returns_empty(tmp_path: Path):
-    # нет файла / битый файл / ffprobe отсутствует — не падаем
+    # нет файла / битый файл / ffprobe отсутствует - не падаем
     assert metadata.read_tags(str(tmp_path / "nope.ogg")) == ("", "")
     bad = tmp_path / "bad.ogg"
     bad.write_bytes(b"not audio")
@@ -122,7 +122,7 @@ def test_resolve_file_absolute_and_relative_same():
 # --- скорость: имя с « - » не требует ffprobe ------------------------------
 
 def test_resolve_file_skips_ffprobe_when_filename_has_dash(tmp_path, monkeypatch):
-    """Имя с « - » даёт пару целиком — ffprobe не запускается (иначе минуты)."""
+    """Имя с « - » даёт пару целиком - ffprobe не запускается (иначе минуты)."""
     media = tmp_path / "Artist - Song.ogg"
     media.write_bytes(b"x")
 
@@ -163,7 +163,7 @@ def test_disk_cache_roundtrip(tmp_path, monkeypatch):
     saved = json.loads(cache.read_text(encoding="utf-8"))
     assert len(saved) == 1
 
-    # Имитация рестарта: память пуста, ffprobe запрещён — данные из кэша.
+    # Имитация рестарта: память пуста, ffprobe запрещён - данные из кэша.
     monkeypatch.setattr(metadata, "_CACHE", {})
     metadata.configure_cache(str(cache))
 
@@ -176,7 +176,7 @@ def test_disk_cache_roundtrip(tmp_path, monkeypatch):
 
 
 def test_disk_cache_ignores_changed_file(tmp_path, monkeypatch):
-    """Изменившийся файл (другой размер) — промах кэша, теги читаются заново."""
+    """Изменившийся файл (другой размер) - промах кэша, теги читаются заново."""
     cache = tmp_path / "metadata_cache.json"
     media = tmp_path / "Old.ogg"
     media.write_bytes(b"x")

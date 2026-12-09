@@ -3,9 +3,9 @@
 Живой ffmpeg-поток нельзя перематывать: у него нет ``Content-Length`` и
 ``Accept-Ranges``. Поэтому трек один раз перегоняется в обычный mp3-файл
 (``<base>/cache/transcode/<hash>.mp3``) и дальше отдаётся
-``send_file(conditional=True)`` — браузер видит длительность и умеет Range.
+``send_file(conditional=True)`` - браузер видит длительность и умеет Range.
 
-Первый запрос трека ждёт транскод (~5 с на 4-минутный FLAC), последующие —
+Первый запрос трека ждёт транскод (~5 с на 4-минутный FLAC), последующие -
 мгновенные. Кэш ограничен ``browser.transcode_cache_mb`` (0 = выключить) и
 чистится по LRU. Фоновый прогрев после заказа/загрузки плейлиста прячет
 первую задержку: пока играют mp3, FLAC-и уже перегнаны.
@@ -128,10 +128,10 @@ def _cleanup(root: Path, limit_mb: int) -> None:
 
 
 def ensure_cached(cfg, bcfg, src_path: str, ffmpeg: str | None) -> Path | None:
-    """Вернуть готовый mp3-файл; ``None`` — кэш выключен или транскод не удался.
+    """Вернуть готовый mp3-файл; ``None`` - кэш выключен или транскод не удался.
 
-    Один ffmpeg за раз (``_transcode_lock``). Если файл уже в кэше — отдаём его
-    без блокировки. Ошибка/таймаут — ``None``, вызывающий откатывается на живой
+    Один ffmpeg за раз (``_transcode_lock``). Если файл уже в кэше - отдаём его
+    без блокировки. Ошибка/таймаут - ``None``, вызывающий откатывается на живой
     поток или исходник.
     """
     if _limit_mb(bcfg) <= 0 or not ffmpeg:
@@ -169,7 +169,7 @@ def ensure_cached(cfg, bcfg, src_path: str, ffmpeg: str | None) -> Path | None:
         ]
         started = time.monotonic()
         try:
-            proc = subprocess.run(  # noqa: S603 — путь из резолвера, без shell
+            proc = subprocess.run(  # noqa: S603 - путь из резолвера, без shell
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -210,7 +210,7 @@ def _worker_loop() -> None:
         key, cfg, bcfg, src, ffmpeg = _queue.get()
         try:
             ensure_cached(cfg, bcfg, src, ffmpeg)
-        except Exception:  # noqa: BLE001 — фон не должен ронять процесс
+        except Exception:  # noqa: BLE001 - фон не должен ронять процесс
             logger.exception("transcode cache: ошибка прогрева %s", src)
         finally:
             with _queued_lock:

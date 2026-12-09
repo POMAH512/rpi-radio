@@ -47,28 +47,28 @@ def test_normalize_empty():
 def test_normalize_strips_bracket_noise_and_year():
     """Скобочные группы шума, годы и видео-теги не должны различать один трек."""
     assert normalize_title(
-        "Кристина Орбакайте — Пьяная Вишня (official video 2018 год)"
-    ) == normalize_title("Кристина Орбакайте — Пьяная Вишня (LIVE)") == (
+        "Кристина Орбакайте - Пьяная Вишня (official video 2018 год)"
+    ) == normalize_title("Кристина Орбакайте - Пьяная Вишня (LIVE)") == (
         "кристина орбакайте пьяная вишня"
     )
 
 
 def test_normalize_bracket_year_matches_clean_title():
-    assert normalize_title("Би-2 – Лайки (2016)") == normalize_title("БИ-2 - Лайки")
+    assert normalize_title("Би-2 - Лайки (2016)") == normalize_title("БИ-2 - Лайки")
 
 
 def test_normalize_keeps_meaningful_square_bracket():
     """Консервативные скобки: значимую группу сохраняем (год внутри срезаем).
 
-    Регресс «слишком агрессивной» чистки: ``[Big Love Show 2020]`` — это событие,
+    Регресс «слишком агрессивной» чистки: ``[Big Love Show 2020]`` - это событие,
     а не шум, поэтому его нельзя выбрасывать целиком (иначе разные треки
     схлопывались в один ключ/обнулялись).
     """
-    assert normalize_title("X — Y [Big Love Show 2020]") == "x y big love show"
+    assert normalize_title("X - Y [Big Love Show 2020]") == "x y big love show"
 
 
 def test_normalize_drops_pure_date_square_bracket():
-    assert normalize_title("X — Y [2020]") == "x y"
+    assert normalize_title("X - Y [2020]") == "x y"
 
 
 def test_normalize_noise_only_brackets_not_empty():
@@ -106,7 +106,7 @@ def test_noise_only_title_remains_resolvable():
 # --- normalize_title: паритет с сервером youtubot и aiy-radio -------------
 # Ключ ``normalize_title`` общий с сервером (``youtubot/library.py``) и клиентом
 # RPi3 (``aiy-radio/yt_fetcher.py``). Любое расхождение = «сервер не узнаёт трек
-# и качает его повторно». Кейсы — те же «золотые пары», что в обоих проектах
+# и качает его повторно». Кейсы - те же «золотые пары», что в обоих проектах
 # (замер 24.10.2026: 21 трек из 341 сервер не узнавал).
 
 
@@ -116,7 +116,7 @@ def test_noise_only_title_remains_resolvable():
         # Шумные скобки удаляются целиком.
         ("Kino - Gruppa Krovi (Official Video)", "kino gruppa krovi"),
         ("Песня [Live 2019]", "песня"),
-        # Значимая скобка СОХРАНЯЕТСЯ — иначе дедуп разъезжается с сервером.
+        # Значимая скобка СОХРАНЯЕТСЯ - иначе дедуп разъезжается с сервером.
         ("Песня (Remix)", "песня remix"),
         (
             "Tiësto - In My Memory (DJ Vegas Remix) ｜ Mohib Beats",
@@ -134,13 +134,13 @@ def test_noise_only_title_remains_resolvable():
         ),
         # Скобка в середине: обе части названия остаются.
         ("A (B) C", "a b c"),
-        # Подчёркивание — разделитель слов (сервер делает так же).
+        # Подчёркивание - разделитель слов (сервер делает так же).
         ("Clean_Name", "clean name"),
         # Хвост после •/@ обрезается.
         ("Artik & Asti - Грустный дэнс • Official", "artik asti грустный дэнс"),
-        # Числа и длительности в скобках — шум.
+        # Числа и длительности в скобках - шум.
         ("Song (3:45)", "song"),
-        # Год вне скобок — шум.
+        # Год вне скобок - шум.
         ("HammAli & Navai - Ноты (2018)", "hammali navai ноты"),
         # Непустой результат даже из чистого шума: пустой ключ ломает дедуп.
         ("Official Video", "official video"),
@@ -176,14 +176,14 @@ def test_normalize_title_date_group_follows_canon():
 # --- search_query: чистый поисковый запрос (сид) --------------------------
 
 def test_search_query_keeps_letters_digits_and_case():
-    assert search_query("Кристина Орбакайте — Пьяная Вишня (official video 2018 год)") == (
+    assert search_query("Кристина Орбакайте - Пьяная Вишня (official video 2018 год)") == (
         "Кристина Орбакайте Пьяная Вишня"
     )
     assert search_query("Artist - Track 2020") == "Artist Track 2020"
 
 
 def test_search_query_drops_emoji_symbols_brackets():
-    assert search_query("Artist — Track 🎵🔥 [Official Video] (2018)") == "Artist Track"
+    assert search_query("Artist - Track 🎵🔥 [Official Video] (2018)") == "Artist Track"
     assert search_query("Song_name") == "Song name"       # ``_`` -> пробел
 
 
@@ -251,23 +251,23 @@ def test_match_no_match():
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        ("Лисицын — Глаза твои • skit. Михаил Круг (премьера, высокое качество, 2025)",
-         "Лисицын — Глаза твои"),
+        ("Лисицын - Глаза твои • skit. Михаил Круг (премьера, высокое качество, 2025)",
+         "Лисицын - Глаза твои"),
         ("Lisitsyn - Lilies of the Valley • skit. Mikhail Krug (premiere, high quality, 2026)",
-         "Lisitsyn — Lilies of the Valley"),
-        ("David Bowie - Space Oddity (Official Video)", "David Bowie — Space Oddity"),
-        ("Земфира — ПММЛ (Official Video)", "Земфира — ПММЛ"),
-        ("7Б - Молодые ветра ｜ Official Video ｜ 2001", "7Б — Молодые ветра"),
-        ("MACHETE  - Нежность (Official Music Video)", "MACHETE — Нежность"),
-        ("Би-2 — Я никому не верю (2022)", "Би-2 — Я никому не верю"),
+         "Lisitsyn - Lilies of the Valley"),
+        ("David Bowie - Space Oddity (Official Video)", "David Bowie - Space Oddity"),
+        ("Земфира - ПММЛ (Official Video)", "Земфира - ПММЛ"),
+        ("7Б - Молодые ветра ｜ Official Video ｜ 2001", "7Б - Молодые ветра"),
+        ("MACHETE  - Нежность (Official Music Video)", "MACHETE - Нежность"),
+        ("Би-2 - Я никому не верю (2022)", "Би-2 - Я никому не верю"),
         ("Стас Михайлов, Artik&Asti - Возьми мою руку @StasMihailov",
-         "Стас Михайлов, Artik&Asti — Возьми мою руку"),
-        ("ANNA ASTI — ЦАРИЦА ( Премьера клипа 2023 )", "ANNA ASTI — ЦАРИЦА"),
-        ("Группа «Воскресение» — Один взгляд назад (24 мая 1992 года)",
-         "Группа «Воскресение» — Один взгляд назад"),
-        ("Исполнитель — Песня (29 июня 2019)", "Исполнитель — Песня"),
-        ("Kate Bush — Running Up That Hill — Official Music Video",
-         "Kate Bush — Running Up That Hill"),
+         "Стас Михайлов, Artik&Asti - Возьми мою руку"),
+        ("ANNA ASTI - ЦАРИЦА ( Премьера клипа 2023 )", "ANNA ASTI - ЦАРИЦА"),
+        ("Группа «Воскресение» - Один взгляд назад (24 мая 1992 года)",
+         "Группа «Воскресение» - Один взгляд назад"),
+        ("Исполнитель - Песня (29 июня 2019)", "Исполнитель - Песня"),
+        ("Kate Bush - Running Up That Hill - Official Music Video",
+         "Kate Bush - Running Up That Hill"),
         ("track1.ogg", "track1"),
     ],
 )
@@ -278,20 +278,20 @@ def test_clean_display_strips_noise(raw, expected):
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        ("Би-2 – Молитва (OST «Метро»)", "Би-2 — Молитва"),
-        ("Баста - Выпускной (Медлячок)", "Баста — Выпускной"),
-        ("Мумий Тролль — Дельфины", "Мумий Тролль — Дельфины"),
-        ("Заточка — Человечек (альбом «Как в американском фильме», 2019)",
-         "Заточка — Человечек"),
-        ("Л.В. Бетховен — К Элизе — Beethoven — Fur Elise",
-         "Л.В. Бетховен — К Элизе — Beethoven — Fur Elise"),
-        ("Dan Balan — Hold on love ( Крутое выступление в Казахстане)",
-         "Dan Balan — Hold on love"),
-        ("КРАСАВЦЫ LOVE RADIO — РАНДЕВУ [Big Love Show 2020]",
-         "КРАСАВЦЫ LOVE RADIO — РАНДЕВУ"),
-        ("Кристина Орбакайте — Пьяная Вишня (official video 2018 год)",
-         "Кристина Орбакайте — Пьяная Вишня"),
-        ("(Live)", "(Live)"),                       # только скобка — не обнуляем
+        ("Би-2 - Молитва (OST «Метро»)", "Би-2 - Молитва"),
+        ("Баста - Выпускной (Медлячок)", "Баста - Выпускной"),
+        ("Мумий Тролль - Дельфины", "Мумий Тролль - Дельфины"),
+        ("Заточка - Человечек (альбом «Как в американском фильме», 2019)",
+         "Заточка - Человечек"),
+        ("Л.В. Бетховен - К Элизе - Beethoven - Fur Elise",
+         "Л.В. Бетховен - К Элизе - Beethoven - Fur Elise"),
+        ("Dan Balan - Hold on love ( Крутое выступление в Казахстане)",
+         "Dan Balan - Hold on love"),
+        ("КРАСАВЦЫ LOVE RADIO - РАНДЕВУ [Big Love Show 2020]",
+         "КРАСАВЦЫ LOVE RADIO - РАНДЕВУ"),
+        ("Кристина Орбакайте - Пьяная Вишня (official video 2018 год)",
+         "Кристина Орбакайте - Пьяная Вишня"),
+        ("(Live)", "(Live)"),                       # только скобка - не обнуляем
         ("(KalashnikoFF Eurodance mix)", "(KalashnikoFF Eurodance mix)"),  # не ровно remix
     ],
 )
@@ -302,11 +302,11 @@ def test_clean_display_removes_all_brackets(raw, expected):
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        # ровно (Remix) сохраняется (в т.ч. регистр), прочие скобки — режутся
-        ("Galibri & Mavik — Взгляни на небо (Remix) (Mood Video)",
-         "Galibri & Mavik — Взгляни на небо (Remix)"),
-        ("Исполнитель — Песня (remix)", "Исполнитель — Песня (remix)"),
-        ("Исполнитель — Песня (DJ Remix)", "Исполнитель — Песня"),
+        # ровно (Remix) сохраняется (в т.ч. регистр), прочие скобки - режутся
+        ("Galibri & Mavik - Взгляни на небо (Remix) (Mood Video)",
+         "Galibri & Mavik - Взгляни на небо (Remix)"),
+        ("Исполнитель - Песня (remix)", "Исполнитель - Песня (remix)"),
+        ("Исполнитель - Песня (DJ Remix)", "Исполнитель - Песня"),
         # хэштеги и слова-«годы» убираем, кавычки оставляем
         ('НОВЫЙ хит 2026 года "КАПКАН" #music #lovesong #2026song',
          'НОВЫЙ хит 2026 "КАПКАН"'),
@@ -334,7 +334,7 @@ def test_library_match_one_substring():
 
 
 def test_library_match_one_reverse_substring():
-    # Библиотечное имя — подстрока длинного названия из манифеста (серверный
+    # Библиотечное имя - подстрока длинного названия из манифеста (серверный
     # ``is_known`` фаззи считает такой трек «known» и не качает его).
     names = ["Хали-гали, паратрупер.ogg"]
     assert library_match_one(
@@ -346,7 +346,7 @@ def test_library_match_one_reverse_needs_long_query():
     # Обратное вхождение включается только для длинных запросов (как is_known ≥10).
     names = ["Хит.ogg"]
     assert library_match_one("хит", names) == "Хит.ogg"  # exact
-    assert library_match_one("Мой хит", names) is None   # короткий запрос — без фаззи
+    assert library_match_one("Мой хит", names) is None   # короткий запрос - без фаззи
 
 
 def test_library_match_one_no_match():
@@ -355,7 +355,7 @@ def test_library_match_one_no_match():
 
 
 def test_library_match_one_ignores_tokens_only():
-    # token-матч (как в match_library) здесь НЕ применяется — иначе UI врал бы
+    # token-матч (как в match_library) здесь НЕ применяется - иначе UI врал бы
     names = ["Dire Straits - Brothers In Arms.ogg"]
     assert library_match_one("arms straits", names) is None
 
@@ -387,17 +387,17 @@ def test_alnum_tokens_folds_e_yo_and_empty():
 # --- clean_display: хвосты внутри скобок / непарные скобки ---------------
 
 def test_clean_display_tail_inside_brackets_no_dangling():
-    # ``@`` был внутри ``( … )`` — скобки снимаем ДО обрезки хвоста,
+    # ``@`` был внутри ``( … )`` - скобки снимаем ДО обрезки хвоста,
     # чтобы не осталось висячей ``(LIVE``.
-    assert clean_display("Zivert - ЯТЛ (LIVE @ Авторадио)") == "Zivert — ЯТЛ"
+    assert clean_display("Zivert - ЯТЛ (LIVE @ Авторадио)") == "Zivert - ЯТЛ"
 
 
 def test_clean_display_bullet_inside_brackets():
-    assert clean_display("Artist - Track (X • Y)") == "Artist — Track"
+    assert clean_display("Artist - Track (X • Y)") == "Artist - Track"
 
 
 def test_clean_display_unclosed_bracket_tail_removed():
-    assert clean_display("Artist - Song (LIVE") == "Artist — Song"
+    assert clean_display("Artist - Song (LIVE") == "Artist - Song"
 
 
 def test_clean_display_remix_kept_with_tail():

@@ -12,7 +12,7 @@
 #      схлопнутое cwnd после потерь; свежее соединение стартует чисто).
 # Каскадный рестарт: больше одного раза в 10 минут, чтобы не уйти в цикл.
 #
-# Адрес релея для внешней проверки (необязательно) — в
+# Адрес релея для внешней проверки (необязательно) - в
 #   ~/.config/radio/relay.env   (RELAY_URL=https://host/ , RELAY_AUTH=user:pass)
 # Без него проверяется только локальное приложение и состояние сокета.
 
@@ -63,17 +63,17 @@ restart_unit() {
   reason=$2
   last=$(cat "$LAST_RESTART" 2>/dev/null || echo 0)
   if [ $((NOW - last)) -lt 600 ]; then
-    log "$unit — перезапуск в карантине ($reason), пропускаю"
+    log "$unit - перезапуск в карантине ($reason), пропускаю"
     return 1
   fi
-  log "перезапускаю $unit — $reason"
+  log "перезапускаю $unit - $reason"
   if [ "$CHECK_ONLY" = "1" ]; then
     return 0
   fi
   systemctl --user restart "$unit" && echo "$NOW" > "$LAST_RESTART"
 }
 
-bump() {  # bump FILE — вернуть новое значение счётчика
+bump() {  # bump FILE - вернуть новое значение счётчика
   f=$1
   v=$(cat "$f" 2>/dev/null || echo 0)
   v=$((v + 1))

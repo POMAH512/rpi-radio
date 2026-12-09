@@ -82,12 +82,12 @@ def test_resolve_across_prefers_first_root(tmp_path):
     one.mkdir()
     two.mkdir()
     (two / "a.ogg").write_bytes(b"x")
-    # в первом корне нет — берём второй
+    # в первом корне нет - берём второй
     assert lu.resolve_across([str(one), str(two)], "a.ogg") == (str(two / "a.ogg"), str(two))
-    # появился в первом (приоритетном) — берём его
+    # появился в первом (приоритетном) - берём его
     (one / "a.ogg").write_bytes(b"y")
     assert lu.resolve_across([str(one), str(two)], "a.ogg") == (str(one / "a.ogg"), str(one))
-    # пустой/None-корень пропускается, несуществующий — тоже
+    # пустой/None-корень пропускается, несуществующий - тоже
     assert lu.resolve_across([None, "", str(tmp_path / "nope")], "a.ogg") is None
 
 
@@ -111,7 +111,7 @@ def test_resolve_track_both_roots_ssd_wins(tmp_path):
     (lib / "same.ogg").write_bytes(b"l")
     (arc / "same.ogg").write_bytes(b"a")
     (lib / "only.ogg").write_bytes(b"l")
-    # SSD — master: при наличии в обоих корнях побеждает архив (source="disk")
+    # SSD - master: при наличии в обоих корнях побеждает архив (source="disk")
     assert lu.resolve_track(str(lib), str(arc), "same.ogg") == (
         str(arc / "same.ogg"), "disk",
     )

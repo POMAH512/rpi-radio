@@ -14,7 +14,7 @@ echo "== completion =="
 START=$(date +%s%3N)
 curl -s "http://127.0.0.1:$PORT/completion" -H 'Content-Type: application/json' \
   --data-binary @- <<JSON
-{"prompt":"Разбери музыкальный запрос, верни ТОЛЬКО JSON {count,minutes,query}. count — число песен (0 если нет), minutes — длительность (0 если нет), query — текст без слов про количество (не переводи, сохрани жанр/настроение/исполнителя). Запрос: $QUERY","n_predict":128,"temperature":0.0,"stream":false,"json_schema":$SCHEMA}
+{"prompt":"Разбери музыкальный запрос, верни ТОЛЬКО JSON {count,minutes,query}. count - число песен (0 если нет), minutes - длительность (0 если нет), query - текст без слов про количество (не переводи, сохрани жанр/настроение/исполнителя). Запрос: $QUERY","n_predict":128,"temperature":0.0,"stream":false,"json_schema":$SCHEMA}
 JSON
 END=$(date +%s%3N)
 echo

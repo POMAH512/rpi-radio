@@ -177,22 +177,22 @@ def test_fetcher_substitutes_from_shared_library(cfg):
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
     f.tick()
     assert "A.ogg" in state.get_queue(cfg)
-    assert server.deleted == []               # качать нечего — подставили из Библиотеки
+    assert server.deleted == []               # качать нечего - подставили из Библиотеки
 
 
 def test_fetcher_takes_leftover_files_when_manifest_unmatched(cfg):
-    """Сервер пишет в манифест транслит, а файлы качает кириллицей — сопоставить
+    """Сервер пишет в манифест транслит, а файлы качает кириллицей - сопоставить
     нельзя, но файлы той же волны надо забрать (иначе очередь пустеет)."""
     server = FakeServer(
-        files={"Полина Гагарина - Кукушка.ogg": b"x", "Би-2 – Молитва.ogg": b"y"},
-        manifest="Polina Gagarina - The Cuckoo\nB-2 — Molitva\n",
+        files={"Полина Гагарина - Кукушка.ogg": b"x", "Би-2 - Молитва.ogg": b"y"},
+        manifest="Polina Gagarina - The Cuckoo\nB-2 - Molitva\n",
     )
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
     f.tick()
     q = state.get_queue(cfg)
     assert len(q) == 2
     assert "Полина Гагарина - Кукушка.ogg" in q
-    assert set(server.deleted) == {"Полина Гагарина - Кукушка.ogg", "Би-2 – Молитва.ogg"}
+    assert set(server.deleted) == {"Полина Гагарина - Кукушка.ogg", "Би-2 - Молитва.ogg"}
     # Регресс: забор «несовпавшего» файла должен приписываться пункту манифеста и
     # двигать курсор, иначе пункт залипает на stall и очередь остаётся недобранной.
     assert state.wave(cfg)[2] == 2
@@ -200,7 +200,7 @@ def test_fetcher_takes_leftover_files_when_manifest_unmatched(cfg):
 
 
 def test_fetcher_leftover_advances_cursor_and_fills_target(cfg):
-    """Манифест со смешанными пунктами: часть — из Библиотеки, один скачан сервером
+    """Манифест со смешанными пунктами: часть - из Библиотеки, один скачан сервером
     под несовпадающим (локализованным) именем. Курсор не должен застревать, а очередь
     должна дойти до ``list_target`` за один такт."""
     for stem in ("A", "C", "D"):
@@ -217,7 +217,7 @@ def test_fetcher_leftover_advances_cursor_and_fills_target(cfg):
 
 def test_fetcher_does_not_steal_file_needed_by_later_slot(cfg):
     """Незабранный файл, совпадающий с ПОСЛЕДУЮЩИМ пунктом, нельзя приписывать
-    текущему — иначе последующий пункт останется без файла."""
+    текущему - иначе последующий пункт останется без файла."""
     server = FakeServer(files={"B.ogg": b"x"}, manifest="A English\nB\n")
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
 
@@ -242,7 +242,7 @@ def test_fetcher_waits_fresh_wave_then_skips_unreachable(cfg, monkeypatch):
 
     t[0] += bcfg.wave_stall_seconds + 1
     f.tick()
-    assert state.wave(cfg)[2] == 3            # пусто — пропускаем весь хвост разом
+    assert state.wave(cfg)[2] == 3            # пусто - пропускаем весь хвост разом
 
 
 def test_fetcher_autoplay_requests_when_empty(cfg):
@@ -255,12 +255,12 @@ def test_fetcher_autoplay_requests_when_empty(cfg):
 
 
 def test_fetcher_autoplay_seed_strips_catalogue_path(cfg):
-    """Сид из relpath-ключа — только имя трека, без пути каталога.
+    """Сид из relpath-ключа - только имя трека, без пути каталога.
 
     Регресс (31.10.2026): ключи очереди стали relpath'ами внутри корня, а сид
-    брался как ``splitext(queue[0])[0]`` — в запрос уходил весь путь
+    брался как ``splitext(queue[0])[0]`` - в запрос уходил весь путь
     («music things music yandexmusic …»), и сервер возвращал случайные минусовки.
-    Манифеста нет — сид берётся из головы очереди (см. ``_tail_seed``).
+    Манифеста нет - сид берётся из головы очереди (см. ``_tail_seed``).
     """
     key = "music_things/music/YandexMusic/Party Tyme Karaoke - Señorita.mp3"
     state.set_queue(cfg, [key])
@@ -285,11 +285,11 @@ def test_fetcher_autoplay_seed_from_remembered_key(cfg):
 
 
 def test_fetcher_autoplay_waits_while_wave_not_exhausted(cfg):
-    """На сервере 1 незабранный файл, но волна ещё не пройдена — новую не заказываем.
+    """На сервере 1 незабранный файл, но волна ещё не пройдена - новую не заказываем.
 
     Регресс: раньше условие порога проверяло ``remaining`` только при ``untaken == 0``,
     поэтому один оставшийся файл (сервер ещё качал свежую волну) запускал лишний
-    заказ — «Загружаю волну» висело при полном буфере, а текущая волна заменялась.
+    заказ - «Загружаю волну» висело при полном буфере, а текущая волна заменялась.
     """
     state.set_queue(cfg, ["seed.ogg"])
     state.set_wave(cfg, "s", ["A", "B", "C", "D", "E", "F"])
@@ -303,7 +303,7 @@ def test_fetcher_does_not_order_while_server_file_left(cfg):
     """Последний незабранный файл сервера: новую волну НЕ заказываем.
 
     Регресс: раньше заказ шёл, пока на сервере был 1 файл (порог
-    ``server_refill_at``), а сервер при новой пачке СТИРАЕТ старые файлы —
+    ``server_refill_at``), а сервер при новой пачке СТИРАЕТ старые файлы -
     последний трек исчезал, не попав ни в очередь, ни в Библиотеку.
     """
     state.set_queue(cfg, ["seed.ogg"])
@@ -350,8 +350,8 @@ def test_fetcher_resets_throttle_when_wave_arrives(cfg, monkeypatch):
     assert fe._pending_until == 0.0
     assert fe._last_request_at == 0.0
 
-    # Волна выедена, сервер пуст — заказ уходит сразу (без паузы 300с).
-    # Сид — ПОСЛЕДНИЙ пункт манифеста (``Z``), а не голова очереди.
+    # Волна выедена, сервер пуст - заказ уходит сразу (без паузы 300с).
+    # Сид - ПОСЛЕДНИЙ пункт манифеста (``Z``), а не голова очереди.
     server.files.clear()
     server.manifest = ""
     state.advance(cfg, 2)
@@ -360,10 +360,10 @@ def test_fetcher_resets_throttle_when_wave_arrives(cfg, monkeypatch):
 
 
 def test_fetcher_autoplay_uses_remembered_seed_when_queue_empty(cfg):
-    """Очередь проиграна в ноль и манифеста нет — заказываем по запомненному сиду.
+    """Очередь проиграна в ноль и манифеста нет - заказываем по запомненному сиду.
 
     Регресс: без сида из очереди автопродление молчало и канал залипал на заглушке.
-    Если манифест есть, сид берётся из его последнего пункта (``_tail_seed``) —
+    Если манифест есть, сид берётся из его последнего пункта (``_tail_seed``) -
     запомненный трек нужен, когда волны уже нет (рестарт/GC сессии).
     """
     state.set_queue(cfg, [])
@@ -404,7 +404,7 @@ def test_fetcher_falls_back_to_library_when_wave_stalled(cfg, monkeypatch):
     server = _stalled_server()
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
 
-    f.tick()                                   # окно ожидания — ещё не добираем
+    f.tick()                                   # окно ожидания - ещё не добираем
     assert state.get_queue(cfg) == []
     assert not state.wave(cfg)[0].startswith("local:")
 
@@ -416,18 +416,18 @@ def test_fetcher_falls_back_to_library_when_wave_stalled(cfg, monkeypatch):
     assert cursor == 0                         # ещё не потребляли
     assert state.get_queue(cfg) == []          # install-такт очередь не заполняет
 
-    f.tick()                                   # следующий такт — добор до target
+    f.tick()                                   # следующий такт - добор до target
     q = state.get_queue(cfg)
     assert len(q) == bcfg.list_target          # ровно до list_target
     assert len(set(q)) == len(q)               # без дублей
-    assert set(q).issubset(lib_names)          # source — только локальная Библиотека
+    assert set(q).issubset(lib_names)          # source - только локальная Библиотека
 
 
 def test_incoming_request_timeout_skips_wave(cfg, monkeypatch):
     """Залежавшийся ``request.txt`` не должен стопорить волну навсегда.
 
     Регресс: раньше ``_wave_incoming`` (True лишь из-за наличия ``request.txt``)
-    давал безусловный ``break`` — курсор не доходил до конца, новый заказ не шёл,
+    давал безусловный ``break`` - курсор не доходил до конца, новый заказ не шёл,
     буфер вечно висел пустым. После ``wave_stall_seconds`` пункты пропускаются
     разом (пустой сервер), курсор доходит до конца, добор идёт из Библиотеки.
     """
@@ -443,7 +443,7 @@ def test_incoming_request_timeout_skips_wave(cfg, monkeypatch):
     server.put_request("seed")                        # залежавшийся «входящий» запрос
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
 
-    f.tick()                                         # окно ожидания — ещё не пропускаем
+    f.tick()                                         # окно ожидания - ещё не пропускаем
     assert state.wave(cfg)[2] == 0
     assert len(state.remaining(cfg)) == 6
 
@@ -455,14 +455,14 @@ def test_incoming_request_timeout_skips_wave(cfg, monkeypatch):
     assert state.remaining(cfg) == wave_titles       # remaining = 6 локальных заголовков
     assert len(state.remaining(cfg)) == 6
 
-    f.tick()                                         # следующий такт — добор
+    f.tick()                                         # следующий такт - добор
     q = state.get_queue(cfg)
     assert len(q) == bcfg.list_target                # библиотечный fallback заполнил
     assert set(q).issubset(lib_names)
 
 
 def test_incoming_cleared_before_timeout_waits(cfg, monkeypatch):
-    """Если ``request.txt`` исчез/файлы приехали до таймаута — ждём, без пропуска.
+    """Если ``request.txt`` исчез/файлы приехали до таймаута - ждём, без пропуска.
 
     Порядок манифеста сохраняется: пункты забираются с сервера по порядку.
     """
@@ -476,7 +476,7 @@ def test_incoming_cleared_before_timeout_waits(cfg, monkeypatch):
     f.tick()                                         # взводим окно ожидания
     assert state.get_queue(cfg) == []
 
-    # До таймаута запрос скушен и файлы приехали — ждём, не пропускаем пункты.
+    # До таймаута запрос скушен и файлы приехали - ждём, не пропускаем пункты.
     t[0] += _bcfg().wave_stall_seconds / 2
     server._put.discard("request.txt")
     server.files.update({"X.ogg": b"x", "Y.ogg": b"y", "Z.ogg": b"z"})
@@ -487,7 +487,7 @@ def test_incoming_cleared_before_timeout_waits(cfg, monkeypatch):
 
 
 def test_churning_manifest_still_falls_back(cfg, monkeypatch):
-    """Застрявший сервер переписывает ``playlist.txt`` (новый sig без файлов) —
+    """Застрявший сервер переписывает ``playlist.txt`` (новый sig без файлов) -
     это НЕ новая волна: таймер «голодания» НЕ сбрасывается на каждом чурне, и
     после ``wave_stall_seconds`` буфер добирается из Библиотеки.
 
@@ -510,7 +510,7 @@ def test_churning_manifest_still_falls_back(cfg, monkeypatch):
     f.tick()
     assert state.get_queue(cfg) == ["Head.ogg"]      # реальный трек забран
 
-    # Внутри окна сервер дважды переписал манифест — преждевременного добора нет.
+    # Внутри окна сервер дважды переписал манифест - преждевременного добора нет.
     t[0] += bcfg.wave_stall_seconds / 2 + 1
     server.manifest = "Head\nA1b\nA2b\n"
     f.tick()
@@ -518,7 +518,7 @@ def test_churning_manifest_still_falls_back(cfg, monkeypatch):
     f.tick()
     assert state.get_queue(cfg) == ["Head.ogg"]      # окно ещё не истекло
 
-    # Окно истекло — фиксируется «бан» и ставится локальная волна (сид = Head).
+    # Окно истекло - фиксируется «бан» и ставится локальная волна (сид = Head).
     t[0] = 1_000_000.0 + bcfg.wave_stall_seconds + 1
     server.manifest = "Head\nA1d\nA2d\n"
     f.tick()                                         # такт установки локальной волны
@@ -527,7 +527,7 @@ def test_churning_manifest_still_falls_back(cfg, monkeypatch):
     assert cursor == 0
     assert state.get_queue(cfg) == ["Head.ogg"]      # install-такт очередь не трогает
 
-    # Следующий такт — добор СТРОГО в порядке локальной волны (не случайный L*).
+    # Следующий такт - добор СТРОГО в порядке локальной волны (не случайный L*).
     f.tick()
     q = state.get_queue(cfg)
     assert len(q) == bcfg.list_target
@@ -563,8 +563,8 @@ def test_stale_request_overwritten_by_seed_after_stall(cfg, monkeypatch):
     f.tick()
     assert server.requests == ["Ева власова"]
 
-    # Окно истекло (суммарно > 20с) — перевыставляем заказ поверх stale request.
-    # Сид — последний пункт манифеста (``A2c``): продолжение строится от конца
+    # Окно истекло (суммарно > 20с) - перевыставляем заказ поверх stale request.
+    # Сид - последний пункт манифеста (``A2c``): продолжение строится от конца
     # плейлиста, а не от запомненного трека (``_tail_seed``).
     t[0] += 11.0
     server.manifest = "Head\nA1c\nA2c\n"
@@ -614,7 +614,7 @@ def test_fetcher_normal_delivery_skips_library_fallback(cfg):
 
 
 def test_wave_fetcher_base_fallback_is_noop(cfg):
-    """База (8081) не заполняет из Библиотеки — хук по умолчанию ничего не делает."""
+    """База (8081) не заполняет из Библиотеки - хук по умолчанию ничего не делает."""
     from radio.wave_fetcher import WaveFetcher
 
     w = WaveFetcher(cfg)
@@ -740,7 +740,7 @@ def test_local_wave_seed_is_front(cfg, monkeypatch):
 
 def test_noisy_stem_normalizes_nonempty_and_resolvable(cfg, monkeypatch):
     """Стемы вида «@канал …»/эмодзи больше НЕ обнуляются (непустой фолбэк) и
-    резолвятся в свой файл — иначе пункт волны пропускался и очередь пустела."""
+    резолвятся в свой файл - иначе пункт волны пропускался и очередь пустела."""
     import radio.wave_fetcher as wf
 
     t = [1_000_000.0]
@@ -906,7 +906,7 @@ def test_local_wave_rotation_immediate_when_exhausted(cfg, monkeypatch):
     assert new_sig.startswith("local:") and new_sig != old_sig
     assert cursor_after == 0
     assert state.get_queue(cfg) == []          # install-такт не заполняет
-    f.tick()                                   # следующий такт — refill
+    f.tick()                                   # следующий такт - refill
     assert len(state.get_queue(cfg)) == bcfg.list_target
 
 
@@ -969,12 +969,12 @@ def test_local_wave_empty_pool_no_thrash(cfg, monkeypatch):
     t[0] += 1
     f.tick()
     assert not state.wave(cfg)[0].startswith("local:")
-    # E4 перевыставил сид ровно один раз; сид — последний пункт манифеста.
+    # E4 перевыставил сид ровно один раз; сид - последний пункт манифеста.
     assert server.requests == ["чужой", state.wave(cfg)[1][-1]]
 
 
 def test_local_wave_restart_resilient(cfg, monkeypatch):
-    """После рестарта фетчера локальная волна сохраняется (маркер — ``local:`` sig)."""
+    """После рестарта фетчера локальная волна сохраняется (маркер - ``local:`` sig)."""
     import radio.wave_fetcher as wf
 
     t = [1_000_000.0]
@@ -1042,7 +1042,7 @@ def test_maybe_request_gates_during_local_wave(cfg, monkeypatch):
     assert server.requests == ["чужой"]
 
     # Исчерпали + «голодание»: E4 перевыставляет сид ровно один раз.
-    # Сид — последний пункт локальной волны (``_tail_seed``).
+    # Сид - последний пункт локальной волны (``_tail_seed``).
     state.advance(cfg, 6)
     tail = state.wave(cfg)[1][-1]
     fe._starve_since = t[0] - bcfg.wave_stall_seconds - 1
@@ -1091,7 +1091,7 @@ def test_local_wave_next_tick_no_crawl(cfg, monkeypatch):
     for name in ("Seed.ogg", "M1.mp3", "M2.mp3", "M3.flac", "M4.flac", "M5.mp3"):
         (Path(cfg.paths.library) / name).write_bytes(b"x")
     bcfg = dataclasses.replace(_bcfg(), wave_stall_seconds=10.0, list_target=3)
-    state.set_queue(cfg, ["Seed.ogg"])           # сид — единственный ogg
+    state.set_queue(cfg, ["Seed.ogg"])           # сид - единственный ogg
     server = _blocked_server()
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
     f.tick()
@@ -1119,7 +1119,7 @@ def test_resolve_title_prefers_exact_real_server_name(cfg, monkeypatch):
     fe = f._fetcher("public")
 
     files = ["Song Live.ogg", "Song.ogg"]
-    # С расширением: норм-тир по расширению не совпал бы, точное имя — да.
+    # С расширением: норм-тир по расширению не совпал бы, точное имя - да.
     assert fe._resolve_title("Song.ogg", files) == ("server", "Song.ogg")
     # Без расширения: точное реальное имя выигрывает у норм-тира (он бы взял «Song Live»).
     assert fe._resolve_title("Song", files) == ("server", "Song.ogg")
@@ -1129,7 +1129,7 @@ def test_resolve_title_prefers_exact_real_server_name(cfg, monkeypatch):
 
 def test_wave_item_real_name_resolves_no_fallback(cfg):
     """Пункт волны с реальным (неочищенным) именем файла резолвится, попадает в
-    очередь — курсор не пропускает его, заглушка не включается."""
+    очередь - курсор не пропускает его, заглушка не включается."""
     real = "Artist - Song (Official Video) 🎬.ogg"
     server = FakeServer(files={real: b"x"}, manifest=real[:-4] + "\n")
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
@@ -1139,11 +1139,11 @@ def test_wave_item_real_name_resolves_no_fallback(cfg):
     assert state.wave(cfg)[2] == 1               # пункт пройден, не пропущен
     client = _client(cfg, server)
     data = client.get("/api/browser/queue").get_json()
-    assert data["fallback"] is None              # очередь непуста — заглушки нет
+    assert data["fallback"] is None              # очередь непуста - заглушки нет
 
 
 def test_handler_wave_titles_uses_real_resolution(cfg):
-    """Резолвимость в takeover-обработчике — по РЕАЛЬНОЙ логике (точное all-format
+    """Резолвимость в takeover-обработчике - по РЕАЛЬНОЙ логике (точное all-format
     ИЛИ ``library_match_one`` substring), а не строгим норма-множеством."""
     (Path(cfg.paths.library) / "Dire Straits - Brothers In Arms.ogg").write_bytes(b"x")
     pool = _pool_of(cfg, _bcfg())
@@ -1203,7 +1203,7 @@ def test_local_wave_any_format_off_is_ogg_only(cfg, monkeypatch):
 
 def test_library_substitute_does_not_reset_starve(cfg, monkeypatch):
     """C2: библиотечная подстановка в серверную волну НЕ сбрасывает часы
-    «голодания» — чурн копит треки, но окно истекает и ставится локальная волна."""
+    «голодания» - чурн копит треки, но окно истекает и ставится локальная волна."""
     import radio.wave_fetcher as wf
 
     t = [1_000_000.0]
@@ -1264,14 +1264,14 @@ def test_server_delivery_resets_starve(cfg, monkeypatch):
 
 
 def test_local_wave_twin_ext_single_title(cfg, tmp_path, monkeypatch):
-    """``Twin.ogg`` + ``Twin.mp3`` -> ОДИН титул, резолв — первый (SSD-first)."""
+    """``Twin.ogg`` + ``Twin.mp3`` -> ОДИН титул, резолв - первый (SSD-first)."""
     import radio.wave_fetcher as wf
 
     t = [1_000_000.0]
     monkeypatch.setattr(wf.time, "time", lambda: t[0])
     arc = tmp_path / "archive"
     arc.mkdir()
-    (arc / "Twin.ogg").write_bytes(b"x")         # SSD — первый в пуле
+    (arc / "Twin.ogg").write_bytes(b"x")         # SSD - первый в пуле
     for name in ("Twin.mp3", "L1.ogg", "L2.ogg"):
         (Path(cfg.paths.library) / name).write_bytes(b"x")
     bcfg = dataclasses.replace(_bcfg(), archive_dir=str(arc))
@@ -1361,9 +1361,9 @@ def test_local_wave_deleted_file_bounds_to_one_skip(cfg, monkeypatch):
     (Path(cfg.paths.library) / victim_name).unlink()
     assert fe._resolve_title(victim, []) is None          # файл исчез
 
-    # Ставим курсор на удалённый титул и прокручиваем окно — ротация без зависания.
+    # Ставим курсор на удалённый титул и прокручиваем окно - ротация без зависания.
     # Окон два: первый такт после установки локальной волны перевыставляет сид
-    # серверу (сид — последний пункт волны), и таймер «голодания» стартует заново.
+    # серверу (сид - последний пункт волны), и таймер «голодания» стартует заново.
     state.set_queue(cfg, [])
     state.advance(cfg, 2)
     t[0] += bcfg.wave_stall_seconds + 1
@@ -1408,13 +1408,13 @@ def test_disk_wave_fast_install_on_churn_no_window(cfg, monkeypatch):
     assert fe._sig_changes >= bcfg.local_wave_fast_churn
     assert state.wave(cfg)[0].startswith("local:")
 
-    f.tick()                                       # часы НЕ двигаем — добор сразу
+    f.tick()                                       # часы НЕ двигаем - добор сразу
     assert len(state.get_queue(cfg)) == bcfg.list_target
 
 
 def test_disk_wave_does_not_preempt_fresh_order(cfg, monkeypatch):
     """Свежий заказ (request.txt absent->present) сбрасывает счётчик: сервер
-    остаётся первым — диск-волна не подменяет добросовестную загрузку."""
+    остаётся первым - диск-волна не подменяет добросовестную загрузку."""
     import radio.wave_fetcher as wf
 
     t = [1_000_000.0]
@@ -1681,7 +1681,7 @@ def test_quiet_wedge_uses_backstop_window(cfg, monkeypatch):
 
 
 def test_fetcher_download_health_timestamps(cfg, monkeypatch):
-    """``_after_download`` штампует серверный успех; draw из Библиотеки — fallback."""
+    """``_after_download`` штампует серверный успех; draw из Библиотеки - fallback."""
     import radio.browser.fetcher as bf
 
     t = [5000.0]
@@ -1708,7 +1708,7 @@ def _client(cfg, server):
 
 def _library_files(cfg, *names):
     """Создать реальные файлы пунктов очереди (очередь без файла = «призрак»,
-    такие пункты ``/api/browser/queue`` вычищает — см. 28.10.2026)."""
+    такие пункты ``/api/browser/queue`` вычищает - см. 28.10.2026)."""
     for name in names:
         path = Path(cfg.paths.library) / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1756,7 +1756,7 @@ def test_index_has_audio_and_cache_bust(cfg):
     html = client.get("/").get_data(as_text=True)
     assert 'id="audio"' in html
     assert "browser.js?v=" in html
-    assert 'id="btn-weather"' not in html   # погода/праздники — только Pi
+    assert 'id="btn-weather"' not in html   # погода/праздники - только Pi
 
 
 def test_radio_payload_has_url(cfg):
@@ -1805,7 +1805,7 @@ def test_queue_shows_local_and_wave_tail_and_fallback(cfg):
     wave_titles = [it["title"] for it in data["items"] if it.get("state") == "wave"]
     assert "A.ogg" in ids
     assert "B" in wave_titles and "C" in wave_titles and "A" not in wave_titles
-    # волновые пункты пассивны — не свайпаются (removable=false)
+    # волновые пункты пассивны - не свайпаются (removable=false)
     for it in data["items"]:
         if it.get("state") == "wave":
             assert it.get("removable") is False
@@ -1825,7 +1825,7 @@ def test_queue_wave_tail_source_disk_when_in_library(cfg):
 
 
 def test_queue_local_wave_tail_all_disk(cfg):
-    """Хвост дисковой волны (sig ``local:``) — целиком «с диска», включая mp3/flac.
+    """Хвост дисковой волны (sig ``local:``) - целиком «с диска», включая mp3/flac.
 
     Регресс: подпись считалась ``library_match_one`` (ogg-only), поэтому не-ogg
     титулы локальной волны ошибочно показывались «с сервера».
@@ -1859,7 +1859,7 @@ def test_queue_hides_consumed_wave_items(cfg):
     """Проигранные/забранные пункты волны не должны всплывать в хвосте заново.
 
     Регресс: хвост строился из ВСЕГО манифеста, поэтому при пустой очереди в нём
-    висели уже израсходованные строки — список выглядел полным, хотя играть нечего.
+    висели уже израсходованные строки - список выглядел полным, хотя играть нечего.
     """
     state.set_wave(cfg, "sig", ["A", "B", "C"])
     state.advance(cfg, 3)                       # волна целиком пройдена
@@ -1896,7 +1896,7 @@ def test_advance_consumes_and_returns_next(cfg):
 
 
 def test_remove_from_queue(cfg):
-    # Передний пункт (a.ogg) убрать нельзя — цель свайпа берём не с фронта.
+    # Передний пункт (a.ogg) убрать нельзя - цель свайпа берём не с фронта.
     state.set_queue(cfg, ["a.ogg", "b.ogg"])
     client = _client(cfg, FakeServer())
     data = client.post("/api/browser/remove", json={"items": ["b.ogg"]}).get_json()
@@ -1906,7 +1906,7 @@ def test_remove_from_queue(cfg):
 def test_queue_front_not_removable(cfg):
     """Флаг removable решает сервер: только НЕ передние локальные пункты.
 
-    ``queue[0]`` — текущий/следующий трек (при длине 1 — единственный): его
+    ``queue[0]`` - текущий/следующий трек (при длине 1 - единственный): его
     свайпом убирать нельзя. Волновой хвост по-прежнему ``removable=false``.
     """
     state.set_wave(cfg, "sig", ["X", "Y"])          # хвост волны
@@ -1927,7 +1927,7 @@ def test_queue_front_not_removable(cfg):
 
 
 def test_remove_front_rejected(cfg):
-    """Передний пункт очереди через API убрать нельзя — 400 и без мутации."""
+    """Передний пункт очереди через API убрать нельзя - 400 и без мутации."""
     state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"])
     client = _client(cfg, FakeServer())
     resp = client.post("/api/browser/remove", json={"items": ["a.ogg"]})
@@ -2004,7 +2004,7 @@ def test_order_queues_local_hits_next(cfg):
     data = client.post("/api/browser/order", json={"query": "ак47 александр"}).get_json()
 
     assert data["ok"] and data["queued_local"] == 2
-    # Голова (играющий) на месте, находки — следующими, далее один прежний трек.
+    # Голова (играющий) на месте, находки - следующими, далее один прежний трек.
     assert state.get_queue(cfg) == [
         "cur.ogg",
         "Yandex/АК-47, Триагрутрика - Александр.flac",
@@ -2031,14 +2031,14 @@ def test_order_local_hits_fill_empty_queue(cfg):
 
 
 def test_order_local_hit_in_head_not_duplicated(cfg):
-    """Находка уже в голове очереди — не дублируется, очередь просто обрезана."""
+    """Находка уже в голове очереди - не дублируется, очередь просто обрезана."""
     _catalog_with_ak47(cfg)
     state.set_queue(cfg, ["АК-47 - Александр (2022).ogg", "next.ogg", "tail.ogg"])
     client = _client(cfg, FakeServer())
 
     data = client.post("/api/browser/order", json={"query": "ак 47 александр"}).get_json()
 
-    # Exact-находка «ак 47 александр» уже первый трек — исключена, осталась
+    # Exact-находка «ак 47 александр» уже первый трек - исключена, осталась
     # только token-находка с SSD.
     assert data["ok"] and data["queued_local"] == 1
     assert state.get_queue(cfg) == [
@@ -2049,7 +2049,7 @@ def test_order_local_hit_in_head_not_duplicated(cfg):
 
 
 def test_order_without_local_match_unchanged(cfg):
-    """Нет находок — поведение прежнее: обрезка до двух и pending."""
+    """Нет находок - поведение прежнее: обрезка до двух и pending."""
     state.set_queue(cfg, ["a.ogg", "b.ogg", "c.ogg"])
     client = _client(cfg, FakeServer())
 
@@ -2063,7 +2063,7 @@ def test_order_without_local_match_unchanged(cfg):
 def test_order_busy_when_request_pending(cfg):
     server = FakeServer()
     server._put.add("request.txt")   # сервер занят
-    # С выключенной локальной волной форма ответа — прежняя «чистая busy».
+    # С выключенной локальной волной форма ответа - прежняя «чистая busy».
     bcfg = dataclasses.replace(_bcfg(), local_wave=False)
     client = _client_for(cfg, bcfg, server)
     data = client.post("/api/browser/order", json={"query": "jazz"}).get_json()
@@ -2144,7 +2144,7 @@ def test_queue_ssd_only_track_streams_with_source_disk(cfg, tmp_path):
 
 
 def test_fetcher_uses_ssd_instead_of_redownloading(cfg, tmp_path):
-    """Файл волны уже есть на SSD — не качаем его на SD, ставим SSD-пункт."""
+    """Файл волны уже есть на SSD - не качаем его на SD, ставим SSD-пункт."""
     arc = tmp_path / "archive"
     arc.mkdir()
     (arc / "A.ogg").write_bytes(b"SSD")
@@ -2171,7 +2171,7 @@ def test_fetcher_fill_from_library_includes_ssd(cfg, tmp_path, monkeypatch):
     server = _stalled_server()
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
 
-    f.tick()                                   # окно ожидания — ещё не добираем
+    f.tick()                                   # окно ожидания - ещё не добираем
     assert state.get_queue(cfg) == []
 
     t[0] += bcfg.wave_stall_seconds + 1
@@ -2214,7 +2214,7 @@ def test_state_sessions_are_isolated(cfg):
     assert state.is_pending(cfg, sid="alice") is False
     assert state.is_pending(cfg) is False
 
-    # public пишет в легаси-файл, сессии — в свои
+    # public пишет в легаси-файл, сессии - в свои
     assert (Path(cfg.paths.data) / "browser_state.json").exists()
     assert _session_dir(cfg, "alice").exists()
     assert _session_dir(cfg, "bob").exists()
@@ -2251,7 +2251,7 @@ def test_state_touch_creates_and_lists_sessions(cfg):
 
 
 def test_state_list_sessions_sorted_and_gc_removes_only_old(cfg):
-    state.add_local(cfg, "pub.ogg")                # public — неприкосновенный
+    state.add_local(cfg, "pub.ogg")                # public - неприкосновенный
     for sid in ("zeta", "alpha", "mid"):
         state.add_local(cfg, "t.ogg", sid=sid)
 
@@ -2272,7 +2272,7 @@ def test_state_list_sessions_sorted_and_gc_removes_only_old(cfg):
     assert "public" in remaining                   # легаси-файл не удаляем
     assert (Path(cfg.paths.data) / "browser_state.json").exists()
 
-    # слишком большой ttl — ничего не удаляем
+    # слишком большой ttl - ничего не удаляем
     assert state.gc(cfg, ttl_seconds=10**9) == 0
 
 
@@ -2300,7 +2300,7 @@ def test_fetcher_multiuser_independent_sessions(cfg):
     assert state.get_queue(cfg, sid="bob") == ["Bob - Two.ogg"]
     assert "Alice - One.ogg" in alice.deleted
     assert "Bob - Two.ogg" in bob.deleted
-    # у каждой сессии — свой канал на сервере
+    # у каждой сессии - свой канал на сервере
     assert set(mapping).issubset(set(seen))
     # базовый канал остаётся нетронутым (используется только public)
     assert _scfg(cfg).remote_dir not in mapping
@@ -2382,7 +2382,7 @@ def test_webapp_play_and_remove_use_session(cfg):
     assert state.get_queue(cfg, sid="alice") == ["b.ogg", "a.ogg"]
     assert state.get_queue(cfg) == ["pub.ogg"]           # public не тронут
 
-    # b.ogg теперь передний (играющий) — убираем не с фронта, а a.ogg.
+    # b.ogg теперь передний (играющий) - убираем не с фронта, а a.ogg.
     client.post(
         "/api/browser/remove",
         json={"items": ["a.ogg"]},
@@ -2435,7 +2435,7 @@ def test_order_busy_does_not_trim_or_pend(cfg):
 
     assert data["ok"] and data.get("busy") is True
     assert srv.requests == []
-    # заказ не отправлен — очередь не трогаем и pending не ставим
+    # заказ не отправлен - очередь не трогаем и pending не ставим
     assert state.get_queue(cfg, sid="alice") == ["a.ogg", "b.ogg", "c.ogg"]
     assert state.is_pending(cfg, sid="alice") is False
 
@@ -2561,12 +2561,12 @@ def test_takeover_defo_wave_matches_library_tab(cfg, tmp_path, monkeypatch):
     distractors = [f"Distractor {i:02d}.ogg" for i in range(1, 11)]
     arc = _arc(
         tmp_path,
-        root_names=["the pak — ДЭФО (Official Music Video).ogg", *distractors],
+        root_names=["the pak - ДЭФО (Official Music Video).ogg", *distractors],
         nested=[nested_rel],
     )
     items = [
         {"file": nested_rel, "title": "ДЭФО", "artist": "the pak", "duration_s": 200.0},
-        {"file": "the pak — ДЭФО (Official Music Video).ogg",
+        {"file": "the pak - ДЭФО (Official Music Video).ogg",
          "title": "ДЭФО", "artist": "the pak"},
         *[{"file": n} for n in distractors],
         {"file": "ghost/nowhere - Ghost.ogg", "title": "Ghost"},   # нет на диске
@@ -2588,7 +2588,7 @@ def test_takeover_defo_wave_matches_library_tab(cfg, tmp_path, monkeypatch):
     _sig, W, _c, _s = state.wave(cfg)
     pool = _pool_of(cfg, bcfg)
     assert W[0] == "the pak - ДЭФО"
-    assert "the pak — ДЭФО (Official Music Video)" not in W     # norm-twin dedup
+    assert "the pak - ДЭФО (Official Music Video)" not in W     # norm-twin dedup
     assert W == _norm_dedup_resolvable(L, pool, 6)              # == голова вкладки
     pn = _pool_norms(pool, True)
     assert W and all(titles_mod.normalize_title(w) in pn for w in W)
@@ -2766,7 +2766,7 @@ def test_deferred_sent_on_takeover_timeout(cfg, monkeypatch):
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
 
     f.tick()                                     # seen=t0
-    assert server.requests == []                 # < 180с — ждём
+    assert server.requests == []                 # < 180с - ждём
 
     t[0] += 181.0
     f.tick()                                     # окно истекло -> отправка
@@ -2776,7 +2776,7 @@ def test_deferred_sent_on_takeover_timeout(cfg, monkeypatch):
 
 
 def test_deferred_does_not_preempt_fresh_inflight(cfg, monkeypatch):
-    """Свежий inflight-запрос (<окна) не перебиваем; когда сервер освободился —
+    """Свежий inflight-запрос (<окна) не перебиваем; когда сервер освободился -
     шлём ИМЕННО текст запроса (а не сид)."""
     import radio.wave_fetcher as wf
 
@@ -2790,9 +2790,9 @@ def test_deferred_does_not_preempt_fresh_inflight(cfg, monkeypatch):
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
 
     f.tick()
-    assert server.requests == []                  # запрос в полёте — не трогаем
+    assert server.requests == []                  # запрос в полёте - не трогаем
 
-    # Сервер отдал .ogg (запрос ещё висит) — по-прежнему не отправляем.
+    # Сервер отдал .ogg (запрос ещё висит) - по-прежнему не отправляем.
     t[0] += 5.0
     server.files["A.ogg"] = b"x"
     server.manifest = "A\n"
@@ -3037,7 +3037,7 @@ def test_gc_keeps_old_nonempty_session(cfg):
 
 
 def test_fetcher_skips_empty_session(cfg):
-    """Пустую сессию (touch без заказа) фетчер не обслуживает — без SFTP."""
+    """Пустую сессию (touch без заказа) фетчер не обслуживает - без SFTP."""
     bcfg = BrowserConfig(multiuser=True, channels_root="/tmp/web")
     calls: list[str] = []
 
@@ -3145,7 +3145,7 @@ def test_track_route_rejects_traversal_absolute_and_non_audio(cfg, tmp_path):
     assert client.get("/api/browser/track/disk/missing.ogg").status_code == 404
 
     # Абсолютный путь через HTTP всегда приходит без ведущего «/» (слаг пути),
-    # поэтому защиту от него проверяем на самом резолвере — он же используется
+    # поэтому защиту от него проверяем на самом резолвере - он же используется
     # обоими корнями.
     assert library_util.resolve_in(cfg.paths.library, "/etc/passwd") is None
     assert library_util.resolve_in(str(arc), "/etc/passwd") is None
@@ -3183,7 +3183,7 @@ def _zip_payload(folder, records, fmt=None):
 
 
 def test_export_zip_packages_disk_tracks(cfg, tmp_path):
-    """ZIP: disk-треки переименованы (артист-название), коллизии — ``(2)``,
+    """ZIP: disk-треки переименованы (артист-название), коллизии - ``(2)``,
     не-аудио/битые/выходящие за корень пропущены, есть ``.m3u8``."""
     arc = tmp_path / "archive"
     arc.mkdir()
@@ -3299,7 +3299,7 @@ def test_export_zip_insufficient_storage_returns_507(cfg, tmp_path, monkeypatch)
     bcfg = dataclasses.replace(_playlist_bcfg(tmp_path), export_temp_dir=str(export_dir))
     client = _client_for(cfg, bcfg, FakeServer())
 
-    # Свободного места меньше, чем нужно (+ запас) — срабатывает guard.
+    # Свободного места меньше, чем нужно (+ запас) - срабатывает guard.
     monkeypatch.setattr(
         "radio.browser.export.shutil.disk_usage",
         lambda _path: SimpleNamespace(total=1, used=1, free=1024),
@@ -3317,7 +3317,7 @@ def test_export_zip_insufficient_storage_returns_507(cfg, tmp_path, monkeypatch)
 
 
 def test_export_zip_creates_missing_export_temp_dir(cfg, tmp_path):
-    """Если каталог экспорта отсутствует — он создаётся на лету."""
+    """Если каталог экспорта отсутствует - он создаётся на лету."""
     arc = tmp_path / "archive"
     arc.mkdir()
     (arc / "a.ogg").write_bytes(b"ONE")
@@ -3526,7 +3526,7 @@ def test_playlist_remove_one(cfg, tmp_path):
     ids = [it["id"] for it in data["items"]]
     assert "disk:a.ogg" not in ids
     assert ids == ["internal:b.ogg", "disk:c.ogg"]
-    # оставшиеся пункты — того же shape, что у GET
+    # оставшиеся пункты - того же shape, что у GET
     assert data["items"][0]["url"] == "/api/browser/track/internal/b.ogg"
 
     # файл на диске обновлён, сырая структура сохранена
@@ -3570,10 +3570,10 @@ def test_playlist_remove_unknown_and_malformed_is_noop(cfg, tmp_path):
     assert [it["id"] for it in data["items"]] == [
         "disk:a.ogg", "internal:b.ogg", "disk:c.ogg",
     ]
-    # неизвестный id — действительно no-op: файл побайтово не изменился
+    # неизвестный id - действительно no-op: файл побайтово не изменился
     assert p.read_text(encoding="utf-8") == before
 
-    # отсутствующий/не-список items — тоже no-op
+    # отсутствующий/не-список items - тоже no-op
     for body in ({}, {"items": "disk:a.ogg"}, {"items": None}):
         resp = client.post("/api/browser/playlist/remove", json=body).get_json()
         assert resp["ok"] is True and resp["count"] == 3
@@ -3725,7 +3725,7 @@ def test_playlist_order_count_clamped_to_max(cfg, tmp_path):
                        headers={"X-Client-Id": "alice"}).get_json()
     assert data["count"] == 4
 
-    # нижняя граница — 1 (0/отрицательное не обнуляет подборку)
+    # нижняя граница - 1 (0/отрицательное не обнуляет подборку)
     zero = client.post("/api/browser/playlist/order", json={"query": "рок", "count": 0},
                        headers={"X-Client-Id": "bob"}).get_json()
     assert zero["count"] == 1
@@ -3952,7 +3952,7 @@ def test_wave_arrival_log_reports_breakdown(cfg, caplog):
     assert "пунктов 2" in lines[0]
     assert "с диска 1" in lines[0]
     assert "с сервера 1" in lines[0]
-    # Время ожидания — с допуском: сам такт занимает доли секунды.
+    # Время ожидания - с допуском: сам такт занимает доли секунды.
     match = re.search(r"за (\d+) с", lines[0])
     assert match, lines[0]
     assert 19 <= int(match.group(1)) <= 21
@@ -3977,7 +3977,7 @@ def test_next_interval_backs_off_while_pending(cfg):
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
     fe = f._fetcher("public")
 
-    assert fe.next_interval(30) == 30                   # не ждём — база
+    assert fe.next_interval(30) == 30                   # не ждём - база
     state.set_pending(cfg, True, ttl=300)
     assert fe.next_interval(30) == 30                   # первый опрос сразу
     fe._pending_since = time.time() - 20
@@ -3985,7 +3985,7 @@ def test_next_interval_backs_off_while_pending(cfg):
     fe._pending_since = time.time() - 40
     assert fe.next_interval(30) == 60                   # 40 с >= 30 -> x2, кап 60
     state.set_pending(cfg, False)
-    assert fe.next_interval(30) == 30                   # волна пришла — снова база
+    assert fe.next_interval(30) == 30                   # волна пришла - снова база
     assert fe._pending_since is None
 
 
@@ -4088,7 +4088,7 @@ def test_known_includes_merged_sd_ssd_pool(cfg, tmp_path):
     names = fe._library_names()
     assert "SD Only" in names
     assert "SSD Only" in names
-    assert "Deep SSD" in names                          # вложенный SSD — по basename
+    assert "Deep SSD" in names                          # вложенный SSD - по basename
     assert names.count("Both") == 1                     # дедуп SD+SSD
     assert "@@@" not in names                           # пустая нормализация
 
@@ -4096,7 +4096,7 @@ def test_known_includes_merged_sd_ssd_pool(cfg, tmp_path):
     known_lines = (server.texts.get("known.txt") or "").splitlines()
     assert known_lines[0] == "#v2"                       # маркер контракта v2
     known = set(known_lines)
-    # Строки — НОРМЫ названий (контракт v2), а не показные имена файлов.
+    # Строки - НОРМЫ названий (контракт v2), а не показные имена файлов.
     assert {"sd only", "ssd only", "deep ssd", "both"} <= known
     assert "@@@@" not in known
     assert not any(not line.strip() for line in known_lines)
@@ -4149,7 +4149,7 @@ def test_run_forever_gc_once_at_startup(cfg, monkeypatch):
 
 
 def test_wave_state_logged_on_arrival_not_idle(cfg, caplog):
-    """INFO о волне — на изменение (приход/доставка), не на каждом такте."""
+    """INFO о волне - на изменение (приход/доставка), не на каждом такте."""
     (Path(cfg.paths.library) / "A.ogg").write_bytes(b"x")
     server = CountingServer(files={"B.ogg": b"x"}, manifest="A\nB\n")
     f = BrowserFetcher(cfg, _bcfg(), _scfg(cfg), server_factory=lambda _sc: server)
@@ -4162,7 +4162,7 @@ def test_wave_state_logged_on_arrival_not_idle(cfg, caplog):
     assert "пришло 2" in lines[0]
     assert "pending=False" in lines[0]
 
-    # В простое такта нет вовсе — новых строк не появляется.
+    # В простое такта нет вовсе - новых строк не появляется.
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="radio.browser.fetcher"):
         f.tick()
@@ -4203,7 +4203,7 @@ def test_sleeping_session_tick_has_no_sftp(cfg):
     server = CountingServer(files={}, manifest=manifest)
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
     fe = f._fetcher("public")
-    fe._manifest_seen = True                              # причина — только недобор
+    fe._manifest_seen = True                              # причина - только недобор
 
     f.tick()
 
@@ -4307,7 +4307,7 @@ def test_wave_arrival_resets_pending_drop_counter(cfg):
     f.tick()
 
     assert fe._pending_drop_ticks == 0                   # прогресс сбросил счётчик
-    assert state.is_pending(cfg) is False                # волна пришла — pending снят
+    assert state.is_pending(cfg) is False                # волна пришла - pending снят
 
 
 def test_public_sleeping_without_pending_never_connects(cfg):
@@ -4384,7 +4384,7 @@ def test_service_state_writes_do_not_wake_sleeping_session(cfg):
     fe = f._fetcher("public")
     fe._manifest_seen = True
 
-    # Служебные записи (как это делает фетчер) — mtime свежий, last_seen старый.
+    # Служебные записи (как это делает фетчер) - mtime свежий, last_seen старый.
     state.set_seed(cfg, "Noise")
     state.set_stall(cfg, time.time())
     assert os.path.getmtime(_session_file(cfg)) >= mtime_before
@@ -4428,7 +4428,7 @@ def _stuck_order_fetcher(cfg, limit=3):
     state.set_pending(cfg, False)                        # «Загружаю…» НЕ висит
     state.set_pending_order(cfg, "заточка пол это лава")
     # Пустой манифест + незабранный файл: сервер занят, заказ отправить нельзя,
-    # но очередь полна — прогресса нет.
+    # но очередь полна - прогресса нет.
     server = CountingServer(files={"left.ogg": b"x"}, manifest="")
     f = BrowserFetcher(cfg, bcfg, _scfg(cfg), server_factory=lambda _sc: server)
     fe = f._fetcher("public")
@@ -4459,7 +4459,7 @@ def test_stuck_pending_order_dropped_with_pending_false(cfg, caplog):
     assert "public" in warnings[0]
     assert "заточка пол это лава" in warnings[0]
 
-    # Очередь полна, заказа/pending нет — сеть больше не нужна.
+    # Очередь полна, заказа/pending нет - сеть больше не нужна.
     assert fe.network_needed() is False
     opened, listed = server.opened, server.listed
     f.tick()
@@ -4628,7 +4628,7 @@ def test_track_q_low_streams_large_payload_in_chunks(cfg, tmp_path, monkeypatch)
 
 
 def test_track_q_high_orig_and_lan_return_original(cfg, tmp_path, monkeypatch):
-    """``q=high|orig`` и LAN-клиент без ``q`` — байты файла, ffmpeg не зовём."""
+    """``q=high|orig`` и LAN-клиент без ``q`` - байты файла, ffmpeg не зовём."""
     client, procs = _stream_client(cfg, tmp_path, monkeypatch)
     lan = {"REMOTE_ADDR": "192.168.1.55"}
 
@@ -4709,7 +4709,7 @@ def test_track_low_without_ffmpeg_falls_back_to_original_once(cfg, tmp_path, mon
 
 
 def test_track_q_low_404_stays_404(cfg, tmp_path, monkeypatch):
-    """Резолв пути — прежний: несуществующий файл/чужой корень не транскодятся."""
+    """Резолв пути - прежний: несуществующий файл/чужой корень не транскодятся."""
     client, procs = _stream_client(cfg, tmp_path, monkeypatch)
 
     assert client.get("/api/browser/track/disk/missing.flac?q=low").status_code == 404
@@ -4773,7 +4773,7 @@ def test_track_q_low_cache_serves_seekable_mp3(cfg, tmp_path, monkeypatch):
     assert part.data == b"3CA"
     assert part.headers["Content-Range"] == "bytes 2-4/8"
     assert part.headers["X-Stream"] == "transcode-mp3-cache"
-    assert len(calls) == 1                          # второй раз — кэш, не ffmpeg
+    assert len(calls) == 1                          # второй раз - кэш, не ffmpeg
 
 
 def test_track_q_low_cache_invalidated_when_source_changes(cfg, tmp_path, monkeypatch):
@@ -4857,7 +4857,7 @@ def test_browser_config_external_stream_defaults_and_sanitize():
 
 
 def test_browser_config_transcode_cache_sanitize():
-    """Кэш: дефолт 512 МБ, 0 — выключить, мусор -> 512, излишек -> 8192."""
+    """Кэш: дефолт 512 МБ, 0 - выключить, мусор -> 512, излишек -> 8192."""
     assert BrowserConfig().transcode_cache_mb == 512
     assert BrowserConfig().transcode_cache_dir == ""
     assert BrowserConfig(transcode_cache_mb=0).transcode_cache_mb == 0
@@ -4911,7 +4911,7 @@ def test_clientlog_writes_one_warning_line(cfg, tmp_path, caplog):
     assert "buffered=0.0-12.5" in text
     assert "t=12.5" in text and "source=song" in text
     assert "ua=Mozilla/5.0 (Linux; Android 14)" in text
-    # url обрезан до 200 символов, остальные поля — до 120
+    # url обрезан до 200 символов, остальные поля - до 120
     url_part = text.split("url=")[1].split(" ua=")[0]
     assert len(url_part) == 200
     long_msg = client.post("/api/browser/clientlog", json={

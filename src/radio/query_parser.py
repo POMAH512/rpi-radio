@@ -7,9 +7,9 @@
   но с сохранением жанра, настроения, эпохи и исполнителя);
 * фильтры: ``year_lo/hi``, ``bpm_lo/hi/target_bpm``, ``exclude_genre/artist``.
 
-Основной путь — локальная LLM (``llama.cpp llama-server`` на
+Основной путь - локальная LLM (``llama.cpp llama-server`` на
 ``127.0.0.1:8091``, JSON-схема → детерминированный вывод). Если LLM недоступна,
-вернула мусор или отключена (``QUERY_PARSER=rules``) — используется
+вернула мусор или отключена (``QUERY_PARSER=rules``) - используется
 rule-based fallback. Смысловой ``query`` остаётся на исходном языке: перевод
 RU→EN делает движок подбора (MarianMT), а не мы.
 
@@ -27,9 +27,9 @@ from dataclasses import asdict, dataclass, field
 
 #: Адрес локального LLM-сервера (llama.cpp ``llama-server``).
 QUERY_LLM_URL = os.environ.get("QUERY_LLM_URL", "http://127.0.0.1:8091").rstrip("/")
-#: Необязательный токен (если сервер попросит) — передаётся заголовком.
+#: Необязательный токен (если сервер попросит) - передаётся заголовком.
 QUERY_LLM_TOKEN = os.environ.get("QUERY_LLM_TOKEN", "").strip()
-#: Сколько секунд ждать ответ LLM (короткий таймаут; иначе — rules-fallback).
+#: Сколько секунд ждать ответ LLM (короткий таймаут; иначе - rules-fallback).
 QUERY_LLM_TIMEOUT = float(os.environ.get("QUERY_LLM_TIMEOUT", "5.0"))
 
 RULES = "rules"
@@ -52,7 +52,7 @@ class Intent:
     half_time: bool = False
     exclude_genre: str | None = None
     exclude_artist: str | None = None
-    #: Включаемый жанр (Discogs400 top-level, напр. ``"Jazz"``). None — не
+    #: Включаемый жанр (Discogs400 top-level, напр. ``"Jazz"``). None - не
     #: жанровый запрос; тогда reco ищет только по настроению (как раньше).
     genre: str | None = None
     source: str = RULES
@@ -64,7 +64,7 @@ class Intent:
 
 
 # ---------------------------------------------------------------------------
-# Правила (rule-based fallback) — самодостаточно, без импорта playlist_handler
+# Правила (rule-based fallback) - самодостаточно, без импорта playlist_handler
 # ---------------------------------------------------------------------------
 
 _NUM_WORDS = {
@@ -104,22 +104,22 @@ _MINUTES_RE = re.compile(
     r"|(?P<halfhour>полчаса)(?!\w))",
     re.IGNORECASE,
 )
-#: Число ПЕРЕД счётным словом (сохраняем слова между ними — «50 энергичных песен»).
+#: Число ПЕРЕД счётным словом (сохраняем слова между ними - «50 энергичных песен»).
 _COUNT_FWD_RE = re.compile(
     rf"(?<!\w){_PREP}(?P<num>{_NUM})(?P<mid>(?:\s+(?!\d)[\w\-]+){{0,3}}?)\s+"
     r"(?P<noun>трек\w*|пес\w*|штук\w*|tracks?|songs?|items?)(?!\w)",
     re.IGNORECASE,
 )
-#: Счётное слово ПЕРЕД числом — «энергичных песен 50».
+#: Счётное слово ПЕРЕД числом - «энергичных песен 50».
 _COUNT_REV_RE = re.compile(
     r"(?<!\w)(?P<noun>трек\w*|пес\w*|штук\w*|tracks?|songs?|items?)"
     rf"(?P<mid>(?:\s+(?!\d)[\w\-]+){{0,3}}?)\s+(?P<num>{_NUM})(?!\w)",
     re.IGNORECASE,
 )
 
-_ERA_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2})(?!\d)")
+_ERA_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[---]\s*((?:19|20)\d{2})(?!\d)")
 _ERA_DECADE_RE = re.compile(
-    r"(?<!\w)((?:19|20)\d0|\d0)\s*[-–—]?\s*(?:х|е|ых|ые|s|х-е)(?!\w)", re.IGNORECASE
+    r"(?<!\w)((?:19|20)\d0|\d0)\s*[---]?\s*(?:х|е|ых|ые|s|х-е)(?!\w)", re.IGNORECASE
 )
 _ERA_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _BPM_RE = re.compile(r"(?<!\w)(?P<n>\d{2,3})\s*(?:bpm|бпм|уд/мин)(?!\w)", re.IGNORECASE)
@@ -223,7 +223,7 @@ def _remove_spans(text: str, spans: list[tuple[int, int]]) -> str:
 def _detect_genre(text: str) -> str | None:
     """Найти включаемый жанр в тексте (RU/EN) -> top-level ``genre_top``.
 
-    Границы — только латиница: русские суффиксы («джазовый») допускаем, но
+    Границы - только латиница: русские суффиксы («джазовый») допускаем, но
     «Animal ДжаZ» (латинская Z в конце) не считаем джазом.
     """
     low = (text or "").lower()
@@ -286,7 +286,7 @@ def _rules_intent(query: str) -> Intent:
             m = _COUNT_FWD_RE.search(original)
             if m:
                 count = max(0, int(_num_value(m.group("num"))))
-                # вырезаем только число и счётное слово, слова между ними — оставляем
+                # вырезаем только число и счётное слово, слова между ними - оставляем
                 work = _remove_spans(
                     original, [(m.start("num"), m.end("num")), (m.start("noun"), m.end("noun"))]
                 )
@@ -319,7 +319,7 @@ def _rules_intent(query: str) -> Intent:
             intent.exclude_genre = what
         else:
             intent.exclude_artist = what
-        # «без джаза» — это не запрос джаза: исключённый фрагмент не учитываем.
+        # «без джаза» - это не запрос джаза: исключённый фрагмент не учитываем.
         genre_text = _remove_spans(original, [(m.start(), m.end())])
 
     intent.genre = _detect_genre(genre_text)
@@ -347,9 +347,9 @@ INTENT_JSON_SCHEMA = {
 
 _LLM_SYSTEM = (
     "Ты разбираешь музыкальный запрос для радио. Верни ТОЛЬКО JSON по схеме.\n"
-    "count — сколько песен просят (целое; 0 если не задано).\n"
-    "minutes — длительность в минутах (целое; 0 если не задано).\n"
-    "query — запрос БЕЗ слов про количество/длительность (убери только число и слово "
+    "count - сколько песен просят (целое; 0 если не задано).\n"
+    "minutes - длительность в минутах (целое; 0 если не задано).\n"
+    "query - запрос БЕЗ слов про количество/длительность (убери только число и слово "
     "«песен/треков/штук»), но СОХРАНИ жанр, настроение, эпоху и исполнителя. "
     "НЕ переводи: оставь язык пользователя как есть.\n"
     "Не выдумывай. Число песен НЕ является исполнителем."
@@ -391,7 +391,7 @@ def _as_str(value) -> str | None:
 
 
 def _llm_intent(query: str, endpoint: str, timeout: float) -> Intent | None:
-    """Спросить LLM; вернуть ``Intent`` или ``None`` (тогда — rules-fallback)."""
+    """Спросить LLM; вернуть ``Intent`` или ``None`` (тогда - rules-fallback)."""
     payload = {
         "prompt": _llm_prompt(query),
         "n_predict": 220,
@@ -471,7 +471,7 @@ def _content_tokens(text: str) -> list[str]:
 
 
 def _preserves_content(raw: str, candidate: str) -> bool:
-    """LLM не выбросила ли смысловые слова (иначе — берём правила)."""
+    """LLM не выбросила ли смысловые слова (иначе - берём правила)."""
     raw_tokens = _content_tokens(raw)
     if not raw_tokens:
         return True
@@ -485,16 +485,16 @@ def _preserves_content(raw: str, candidate: str) -> bool:
 
 
 def _merge(llm: Intent, rules: Intent, raw: str) -> Intent:
-    """Собрать итог: литеральные поля — из правил, ``count/minutes/query`` — умно.
+    """Собрать итог: литеральные поля - из правил, ``count/minutes/query`` - умно.
 
     Так 1.5B не может «додумать» эру/BPM/исключения: они берутся только из
-    детерминированного rule-based разбора. ``count`` — правила приоритетны (точные),
-    иначе значение LLM; ``minutes`` — правила, иначе LLM лишь при явном слове-длительности
-    в тексте; ``query`` — правила, если они вообще распознали размер, иначе проверенный
+    детерминированного rule-based разбора. ``count`` - правила приоритетны (точные),
+    иначе значение LLM; ``minutes`` - правила, иначе LLM лишь при явном слове-длительности
+    в тексте; ``query`` - правила, если они вообще распознали размер, иначе проверенный
     ответ LLM.
     """
     out = Intent(source=LLM, raw=raw)
-    # count: правила точнее; LLM — только если правила молчат, число > 1 и в
+    # count: правила точнее; LLM - только если правила молчат, число > 1 и в
     # тексте реально есть счётное слово (иначе 1.5B выдаёт «count=1» на «джаз»).
     out.count = rules.count
     if out.count is None and _SONG_NOUN_RE.search(raw or "") and llm.count and llm.count > 1:
@@ -510,7 +510,7 @@ def _merge(llm: Intent, rules: Intent, raw: str) -> Intent:
     out.half_time = llm.half_time
     out.exclude_genre, out.exclude_artist = rules.exclude_genre, rules.exclude_artist
     out.genre = rules.genre
-    # query: правила, если они распознали размер; иначе LLM — но лишь если она не
+    # query: правила, если они распознали размер; иначе LLM - но лишь если она не
     # выбросила смысловые слова (1.5B склонна терять «спокойный»/«музыка»).
     if rules.count or rules.minutes:
         out.query = rules.query
@@ -557,7 +557,7 @@ def parse_intent(
     """Разобрать запрос в :class:`Intent` (LLM → при неудаче rules).
 
     ``default_count`` оставлен для совместимости с вызывающим кодом (реально
-    используется там же — при пустом размере); ``max_count`` ограничивает
+    используется там же - при пустом размере); ``max_count`` ограничивает
     ``count`` сверху.
     """
     original = query or ""

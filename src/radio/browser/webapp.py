@@ -3,7 +3,7 @@
 Отдаёт своё UI (``browser.html``) и API ``/api/browser/*``. Звук выводит клиент;
 сервер лишь ведёт свою очередь (``browser.state``) и свой канал сервера.
 
-Роуты разбиты на блюпринты (``browser/routes/*``), разделяемое состояние/помощники —
+Роуты разбиты на блюпринты (``browser/routes/*``), разделяемое состояние/помощники -
 в :class:`radio.browser.context.WebContext`. Здесь остаются сборка приложения и
 глобальный токен-гейт мутирующих роутов.
 """
@@ -19,7 +19,7 @@ import time
 from flask import Flask, jsonify, request
 
 from . import metadata
-from .context import (  # noqa: F401 — _handler_wave_titles/_HANDLER_WAVE_LOCK реэкспортируются для тестов
+from .context import (  # noqa: F401 - _handler_wave_titles/_HANDLER_WAVE_LOCK реэкспортируются для тестов
     _HANDLER_WAVE_LOCK,
     _RADIO_DIR,
     WebContext,
@@ -50,7 +50,7 @@ def _start_metadata_warm(ctx) -> None:
             time.sleep(5.0)
             done = ctx.warm_metadata()
             log.info("metadata: кэш тегов прогрет (%d файлов)", done)
-        except Exception:  # noqa: BLE001 — фон не должен ломать приложение
+        except Exception:  # noqa: BLE001 - фон не должен ломать приложение
             log.debug("metadata: прогрев кэша не удался", exc_info=True)
 
     threading.Thread(target=_run, name="metadata-warm", daemon=True).start()
@@ -106,7 +106,7 @@ def create_app(cfg, bcfg, server_cfg, server_factory=None) -> Flask:
         cfg, bcfg, server_cfg, server_factory, admin_token, app.static_folder
     )
     # Теги треков: дисковый кэш + фоновый прогрев. Без кэша список Библиотеки
-    # собирается минутами (ffprobe на файл ≈150 мс, файлов — тысячи).
+    # собирается минутами (ffprobe на файл ≈150 мс, файлов - тысячи).
     metadata.configure_cache(os.path.join(str(cfg.paths.data), "metadata_cache.json"))
     _start_metadata_warm(ctx)
     app.register_blueprint(create_files_bp(ctx))

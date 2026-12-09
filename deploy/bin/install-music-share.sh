@@ -3,7 +3,7 @@
 # на SSD в /media/pi/1TB/Music (только новые файлы, без удаления).
 #
 # Запуск: sudo bash /home/pi/radio/deploy/bin/install-music-share.sh
-# Идемпотентно: повторный запуск не ломает конфиг. Перед правкой smb.conf — бэкап.
+# Идемпотентно: повторный запуск не ломает конфиг. Перед правкой smb.conf - бэкап.
 set -eu
 
 D=$(cd "$(dirname "$0")" && pwd)     # .../deploy/bin
@@ -27,13 +27,13 @@ snippet_path, smb_path = sys.argv[1], sys.argv[2]
 snippet = open(snippet_path, encoding="utf-8").read().strip("\n")
 text = open(smb_path, encoding="utf-8").read()
 if "\n[music]\n" in text or text.startswith("[music]\n"):
-    print("music-share: [music] уже есть — пропуск")
+    print("music-share: [music] уже есть - пропуск")
     sys.exit(0)
 marker = "### FFB_DISABLE_HOMES ###"
 idx = text.find(marker)
 if idx == -1:
     text = text.rstrip("\n") + "\n\n" + snippet + "\n"
-    print("music-share: маркер не найден — добавлено в конец")
+    print("music-share: маркер не найден - добавлено в конец")
 else:
     text = text[:idx] + snippet + "\n\n" + text[idx:]
     print("music-share: [music] добавлен перед FFB_DISABLE_HOMES")

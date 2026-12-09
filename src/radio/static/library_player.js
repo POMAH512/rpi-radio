@@ -1,14 +1,14 @@
 /* ====================================================
-   Библиотека (порт 8082) — ОТДЕЛЬНЫЙ список воспроизведения.
+   Библиотека (порт 8082) - ОТДЕЛЬНЫЙ список воспроизведения.
 
    Читает статичный плейлист GET /api/browser/playlist и играет его в общий
    <audio> браузерного канала (через window.RadioBrowser.player.playPlaylist).
    Полностью изолирован от волны: НЕ вызывает /api/browser/play|advance|remove
-   и никогда не трогает очередь/сид. Навигация «вперёд/назад» — по кругу
+   и никогда не трогает очередь/сид. Навигация «вперёд/назад» - по кругу
    (последний → первый, первый → последний).
 
    Свайп вправо по строке убирает её из плейлиста (JSON-only,
-   POST /api/browser/playlist/remove) — и для записей SSD (disk), и для файлов
+   POST /api/browser/playlist/remove) - и для записей SSD (disk), и для файлов
    РПи (internal). Файлы на диске при этом НЕ трогаются; физического удаления
    из плейлиста нет. Рендер строк с жестами делает общий рендерер browser.js
    (RadioBrowser.renderTracks, источник "playlist").
@@ -26,10 +26,10 @@
     shuffle: false,
     repeat: "off",   // "off" | "all" | "one"
     order: [],       // порядок воспроизведения: индексы в state.items
-    lastQuery: "",   // текст последнего запроса — для имени папки при сохранении
+    lastQuery: "",   // текст последнего запроса - для имени папки при сохранении
   };
 
-  // Настройки режимов — на устройство (localStorage), с защитой от ошибок.
+  // Настройки режимов - на устройство (localStorage), с защитой от ошибок.
   const LS_SHUFFLE = "radio_playlist_shuffle";
   const LS_REPEAT = "radio_playlist_repeat";
   const LS_QUERY = "radio_library_last_query";
@@ -63,7 +63,7 @@
 
   function labelFor(item) { return SOURCE_LABEL[item.source] || ""; }
 
-  // Нижняя строка списка — исполнитель трека, а не источник («с SSD»/«с РПи»).
+  // Нижняя строка списка - исполнитель трека, а не источник («с SSD»/«с РПи»).
   // Источник по-прежнему показываем только как подпись плеера (``labelFor``).
   // Если artist пуст, сохраняем уже осмысленный subtitle.
   function decorated(items) {
@@ -131,7 +131,7 @@
     setVisible("library-empty", false);
     setVisible("library-list-container", true);
 
-    // Содержимое изменилось — пересобираем порядок, сохраняя текущий трек
+    // Содержимое изменилось - пересобираем порядок, сохраняя текущий трек
     // (при включённом перемешивании).
     buildOrder();
     if (state.shuffle) moveCurrentToFront(currentIndex());
@@ -150,7 +150,7 @@
 
   /* ---------- Порядок воспроизведения (перемешивание) ---------- */
 
-  // Естественный порядок [0..n-1] либо перестановка (Fisher–Yates).
+  // Естественный порядок [0..n-1] либо перестановка (Fisher-Yates).
   function buildOrder() {
     const n = state.items.length;
     const arr = [];
@@ -198,7 +198,7 @@
     const n = state.items.length;
     const i = ((index % n) + n) % n; // wrap-around
     const item = state.items[i];
-    // Нижняя строка плеера: исполнитель, при отсутствии — прежняя подпись источника.
+    // Нижняя строка плеера: исполнитель, при отсутствии - прежняя подпись источника.
     b.player.playPlaylist(item, (item.artist || "").trim() || item.subtitle || labelFor(item));
   }
 
@@ -208,7 +208,7 @@
     return indexOf(b.getNow().track_id);
   }
 
-  // auto=true — трек закончился сам (onEnded); auto=false — нажата «вперёд».
+  // auto=true - трек закончился сам (onEnded); auto=false - нажата «вперёд».
   function next(auto) {
     const b = bridge();
     if (!b || !state.items.length) return;
@@ -223,7 +223,7 @@
       return;
     }
 
-    if (pos < 0) {                 // не знаем текущий — начинаем с начала порядка
+    if (pos < 0) {                 // не знаем текущий - начинаем с начала порядка
       playIndex(state.order[0]);
       return;
     }
@@ -233,22 +233,22 @@
     }
 
     // Дошли до конца порядка.
-    if (state.shuffle) {           // перемешивание зациклено — новый порядок
+    if (state.shuffle) {           // перемешивание зациклено - новый порядок
       reshuffleAvoiding(cur);
       playIndex(state.order[0]);
       return;
     }
-    if (state.repeat === "all") {  // повтор всех — в начало
+    if (state.repeat === "all") {  // повтор всех - в начало
       playIndex(state.order[0]);
       return;
     }
     // repeat === "off" и перемешивание выключено → конец плейлиста без повтора.
-    // Включаем заглушку (Европа Плюс) вместо тишины; если она не настроена —
+    // Включаем заглушку (Европа Плюс) вместо тишины; если она не настроена -
     // оставляем прежнее поведение (трек просто заканчивается).
     if (state.repeat === "off" && b.player && typeof b.player.playFallback === "function" && b.player.playFallback()) return;
   }
 
-  // «Назад»: на шаг назад по порядку, с начала — к последнему (список зациклен,
+  // «Назад»: на шаг назад по порядку, с начала - к последнему (список зациклен,
   // как и раньше).
   function prev() {
     if (!state.items.length) return;
@@ -298,7 +298,7 @@
   async function remove(id, title, btn) {
     const b = bridge();
     if (!b) return;
-    // Последний трек не убираем — иначе список (и цикл next/prev) опустеет.
+    // Последний трек не убираем - иначе список (и цикл next/prev) опустеет.
     if (state.items.length <= 1) {
       b.toast("Нельзя убрать последний трек", "info");
       if (btn) {
@@ -316,7 +316,7 @@
       state.signature = state.items.map((it) => it.id).join("|");
       b.toast("Убрано", "success");
       render();
-      // Если убирали играющий трек — сразу переходим к следующему по кругу
+      // Если убирали играющий трек - сразу переходим к следующему по кругу
       // (idx уже указывает на следующий, на конце списка сработает wrap-around).
       if (wasPlaying) playIndex(idx);
     } catch (_e) {
@@ -357,7 +357,7 @@
           const items = decorated(data.items);
           state.items = items;
           state.signature = items.map((it) => it.id).join("|");
-          // Запоминаем текст запроса — из него возьмём имя папки при
+          // Запоминаем текст запроса - из него возьмём имя папки при
           // сохранении подборки на флешку.
           state.lastQuery = query;
           saveQuery();
@@ -384,7 +384,7 @@
      именем из текста запроса и упаковывает всё в один ZIP (+ ``.m3u8``).
      Формат не передаём -> сервер по умолчанию отдаёт MP3: не-mp3 треки
      перекодируются ffmpeg, mp3 копируются как есть (магнитола играет только MP3).
-     Браузер скачивает ZIP обычным окном «Сохранить как» — никакого .cmd и
+     Браузер скачивает ZIP обычным окном «Сохранить как» - никакого .cmd и
      PowerShell. Файлы РПи (``internal``) в подборку не попадают. */
 
   function diskTracks() {
@@ -414,12 +414,12 @@
 
   // Собрать подборку из disk-треков и скачать её одним ZIP: сервер сам
   // переименует и упакует файлы (+ .m3u8), а браузер покажет обычное окно
-  // «Сохранить как». Никакого .cmd/.PowerShell — только стандартное скачивание.
+  // «Сохранить как». Никакого .cmd/.PowerShell - только стандартное скачивание.
   function savePodborka() {
     const b = bridge();
     const disk = diskTracks();
     if (!disk.length) {
-      if (b) b.toast("В подборке нет треков с SSD — нечего копировать", "info");
+      if (b) b.toast("В подборке нет треков с SSD - нечего копировать", "info");
       return;
     }
     const records = disk.map((it) => ({

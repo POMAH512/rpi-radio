@@ -45,7 +45,7 @@ def _entries(cfg: Config, key: str | None = None) -> list[dict]:
 
 
 def test_sync_scans_ssd_recursively_and_sd_top_level(env):
-    """SSD обходится рекурсивно, SD — только верхний уровень; не-аудио мимо."""
+    """SSD обходится рекурсивно, SD - только верхний уровень; не-аудио мимо."""
     cfg, bcfg = env
     _make(cfg.paths.library, "root.ogg")
     _make(cfg.paths.library, "sub/nested.ogg")          # SD: подкаталог не читаем
@@ -139,7 +139,7 @@ def test_lookup_unknown_key_self_heals_index(env):
 
 
 def test_lookup_returns_none_when_file_exists_nowhere(env):
-    """Если файла нет нигде — ``None`` и записей не появляется."""
+    """Если файла нет нигде - ``None`` и записей не появляется."""
     cfg, bcfg = env
     _make(cfg.paths.library, "a.ogg")
     media_index.sync(cfg, bcfg)
@@ -174,7 +174,7 @@ def test_resolve_by_title_matches_noisy_suffix_and_prefers_ssd(env):
 
 
 def test_resolve_by_title_without_match_or_empty_title(env):
-    """Пустое/несовпадающее название — ``None``."""
+    """Пустое/несовпадающее название - ``None``."""
     cfg, bcfg = env
     _make(cfg.paths.library, "Artist - Song.ogg")
     media_index.sync(cfg, bcfg)
@@ -184,12 +184,12 @@ def test_resolve_by_title_without_match_or_empty_title(env):
 
 
 def test_known_titles_sorted_unique_stems_without_empties(env):
-    """``known_titles`` — сортированные уникальные stem'ы, без пустых."""
+    """``known_titles`` - сортированные уникальные stem'ы, без пустых."""
     cfg, bcfg = env
     _make(cfg.paths.library, "b.ogg")
     _make(cfg.paths.library, "a.ogg")
-    _make(bcfg.archive_dir, "a.ogg")                    # двойник — один stem
-    _make(bcfg.archive_dir, "!!!.ogg")                  # норма пустая — мимо
+    _make(bcfg.archive_dir, "a.ogg")                    # двойник - один stem
+    _make(bcfg.archive_dir, "!!!.ogg")                  # норма пустая - мимо
     _make(bcfg.archive_dir, "folder/c.ogg")
     media_index.sync(cfg, bcfg)
 
@@ -346,7 +346,7 @@ def test_match_query_keys_real_case_ssd_flac(env):
     assert keys == [
         "Yandex/АК-47, Триагрутрика, Витя АК, VibeTGK, Jahmal TGK - Александр.flac"
     ]
-    # «Картель» не содержит «александр» — не подходит (нужны ВСЕ токены).
+    # «Картель» не содержит «александр» - не подходит (нужны ВСЕ токены).
     assert media_index.match_query_keys(cfg, "картель") == [
         "АК-47, Триагрутрика - Картель.ogg"
     ]
@@ -387,7 +387,7 @@ def test_match_query_keys_dedupe_prefers_ssd_then_ext(env):
     })
 
     assert media_index.match_query_keys(cfg, "песня") == ["Песня.ogg"]
-    # SSD-flac выигрывает у SD-mp3 (master — архив):
+    # SSD-flac выигрывает у SD-mp3 (master - архив):
     media_index.save(cfg, {
         "schema": 1,
         "built_at": 1.0,

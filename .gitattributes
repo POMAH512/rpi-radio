@@ -1,2 +1,2 @@
-# Shell-скрипты деплоятся на Linux (Pi) и запускаются bash — держим LF.
+# Shell-скрипты деплоятся на Linux (Pi) и запускаются bash - держим LF.
 *.sh text eol=lf

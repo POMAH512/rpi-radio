@@ -1,7 +1,7 @@
 """Сборка ``library_playlist.json`` для отдельного плеера библиотеки (8082).
 
-Перечисляет аудио в двух корнях на Pi — внутренней библиотеке
-(``/home/pi/radio/library``) и архиве на SSD (``/media/pi/1TB/Music``) —
+Перечисляет аудио в двух корнях на Pi - внутренней библиотеке
+(``/home/pi/radio/library``) и архиве на SSD (``/media/pi/1TB/Music``) -
 выбирает N треков ``disk`` и N ``internal`` (без повторов) и атомарно
 записывает JSON в ``/home/pi/radio/data/library_playlist.json``.
 
@@ -10,7 +10,7 @@
     {"id": "internal:<file>", "source": "internal|disk", "file": "<file>",
      "title": "...", "artist": "...", "cover": true|false, "duration": null}
 
-Секреты — только из окружения (``RPI_IP``/``RPI_USER``/``RPI_PASS``); в
+Секреты - только из окружения (``RPI_IP``/``RPI_USER``/``RPI_PASS``); в
 репозиторий не попадают. Запуск (Windows)::
 
     $env:RPI_PASS="..."; python tools/build_library_playlist.py

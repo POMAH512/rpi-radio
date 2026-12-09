@@ -1,19 +1,19 @@
 """Наполнение браузерной очереди из своего канала сервера.
 
 Тонкая обёртка над общим :class:`radio.wave_fetcher.WaveFetcher`: очередь и
-курсор волны живут в ``browser.state`` (свой файл на сессию), канал сервера —
+курсор волны живут в ``browser.state`` (свой файл на сессию), канал сервера -
 ``<channels_root>/<sid>``. Файлы качаются в ОБЩУЮ ``library/`` (её ведёт 8081),
 поэтому браузерный канал отдаёт и уже скачанное.
 
-Дополнительно — простое самопродление: когда очередь/сервер пустеют, шлём
-``request.txt`` с сидом. Сид — первый трек очереди, а если очередь пуста (всё
-прослушали, новой волны ещё нет) — последний запомненный трек (см.
-``state.set_seed``). Признак «сервер занят» — висящий ``request.txt``; тогда просто
+Дополнительно - простое самопродление: когда очередь/сервер пустеют, шлём
+``request.txt`` с сидом. Сид - первый трек очереди, а если очередь пуста (всё
+прослушали, новой волны ещё нет) - последний запомненный трек (см.
+``state.set_seed``). Признак «сервер занят» - висящий ``request.txt``; тогда просто
 ждём (клиент в это время играет fallback).
 
 В многопользовательском режиме (``browser.multiuser``) у каждой сессии ``sid``
 свой канал ``<channels_root>/<sid>`` и своя очередь; ``tick()`` обходит все
-активные сессии (:func:`state.list_sessions`). ``"public"`` — легаси-канал.
+активные сессии (:func:`state.list_sessions`). ``"public"`` - легаси-канал.
 
 Политики (самопродление и локальная волна/fallback) вынесены в
 :mod:`radio.browser.fetcher_policies` и смешиваются в ``_BrowserWaveFetcher``;
@@ -33,7 +33,7 @@ from ..server_client import MusicServer
 from ..wave_fetcher import AUDIO_EXT, WaveFetcher
 from . import state
 from .config import session_server_cfg
-from .fetcher_policies import (  # noqa: F401 — реэкспорт для тестов/роутов (fetcher.merged_audio_names и т.п.)
+from .fetcher_policies import (  # noqa: F401 - реэкспорт для тестов/роутов (fetcher.merged_audio_names и т.п.)
     AutoplayPolicy,
     LocalWavePolicy,
     merged_audio_names,
@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 
 
 def _rel_key(cfg: Config, bcfg, abs_path: str) -> str:
-    """Ключ трека — posix-relpath внутри СВОЕГО корня (SSD приоритетнее)."""
+    """Ключ трека - posix-relpath внутри СВОЕГО корня (SSD приоритетнее)."""
     for root in (getattr(bcfg, "archive_dir", "") or "", cfg.paths.library):
         if not root:
             continue
@@ -60,9 +60,9 @@ def reconcile_queue(cfg: Config, bcfg, sid: str = "public") -> list[str]:
 
     Единственная точка сверки состояния с диском. Делает три вещи:
 
-    * вычищает «призраков» — пункты, чьего файла больше нет (файлы исчезают
+    * вычищает «призраков» - пункты, чьего файла больше нет (файлы исчезают
       снаружи: ночная выкладка SD→SSD, чистка дублей, правки по шаре);
-    * переводит старые ключи (basename) в позиционные relpath'ы внутри корня —
+    * переводит старые ключи (basename) в позиционные relpath'ы внутри корня -
       это убирает неоднозначность «два файла с одним именем» и делает «где
       лежит» данными каталога, а не догадкой;
     * схлопывает дубли по ключу.
@@ -97,7 +97,7 @@ def reconcile_queue(cfg: Config, bcfg, sid: str = "public") -> list[str]:
     if dropped or remapped:
         state.set_queue(cfg, out, sid=sid)
         if dropped:
-            # Имена в логе — единственный след, если файл убрал кто-то снаружи.
+            # Имена в логе - единственный след, если файл убрал кто-то снаружи.
             log.info(
                 "browser queue[sid=%s]: вычищено исчезнувших файлов: %d (%s)",
                 sid,
@@ -118,10 +118,10 @@ def reconcile_queue(cfg: Config, bcfg, sid: str = "public") -> list[str]:
 _GC_INTERVAL = 3600.0
 #: Как часто (сек) пересобираем каталог медиа ПОЛНЫМ обходом.
 #:
-#: Полный обход — 7700 файлов на HDD, а меняется библиотека только ночью (перенос
+#: Полный обход - 7700 файлов на HDD, а меняется библиотека только ночью (перенос
 #: SD→SSD в 03:00 + чистка дублей) и по мере скачивания с сервера. Скачивание и
 #: удаление обновляют каталог ТОЧЕЧНО (`add`/`remove`), пропавшие файлы ловит
-#: самолечение при первом обращении, поэтому частый полный скан не нужен — он тут
+#: самолечение при первом обращении, поэтому частый полный скан не нужен - он тут
 #: только страховка от «тихих» изменений снаружи (руками по шаре, мимо радио).
 _INDEX_INTERVAL = 6 * 3600.0
 #: Пустые сессии (нет очереди/волны/pending) удаляем раньше общего TTL.
@@ -132,7 +132,7 @@ DEFAULT_WATCHDOG_SECONDS = 300.0
 #: Пороги (сек) ожидания волны и множители периода опроса.
 #:
 #: Пока сессия ждёт волну (``pending``), опрашивать сервер каждые
-#: ``poll_interval`` незачем: первый опрос — сразу, дальше период растёт с
+#: ``poll_interval`` незачем: первый опрос - сразу, дальше период растёт с
 #: временем ожидания (30 → 45 → 60 с при базе 30). Растёт по ВРЕМЕНИ, а не по
 #: числу тактов: флаг ``pending`` гаснет, как только сервер съел ``request.txt``,
 #: и счётчик тактов на этом сбрасывался (замер 26.10.2026 на RPi3).
@@ -147,11 +147,11 @@ class Watchdog:
 
     Фетчер (см. :meth:`BrowserFetcher.run_forever`) зовёт :meth:`beat` в начале
     каждого такта. Если удар запаздывает дольше ``timeout`` секунд, значит цикл
-    завис (напр. SFTP-вызов без прогресса) — :func:`check_watchdog` принудительно
+    завис (напр. SFTP-вызов без прогресса) - :func:`check_watchdog` принудительно
     завершает процесс, чтобы systemd перезапустил сервис (``Restart=on-failure``).
     ``timeout <= 0`` отключает watchdog.
 
-    ``clock`` инъектируется (по умолчанию :func:`time.monotonic`) — для тестов.
+    ``clock`` инъектируется (по умолчанию :func:`time.monotonic`) - для тестов.
     """
 
     def __init__(self, timeout: float, clock=time.monotonic):
@@ -184,19 +184,19 @@ def check_watchdog(watchdog: Watchdog, exit_func=os._exit) -> bool:
     """При зависании фетчера дампнуть стек и аварийно выйти.
 
     Возвращает ``True``, если watchdog сработал (процесс завершается аварийно).
-    ``exit_func`` инъектируется — тесты подменяют :func:`os._exit`, чтобы не
+    ``exit_func`` инъектируется - тесты подменяют :func:`os._exit`, чтобы не
     убить pytest.
     """
     if not watchdog.stale():
         return False
     log.error(
-        "watchdog: heartbeat протух (%.0fs без удара, лимит %.0fs) — выход для рестарта",
+        "watchdog: heartbeat протух (%.0fs без удара, лимит %.0fs) - выход для рестарта",
         watchdog.elapsed(),
         watchdog.timeout,
     )
     try:
         faulthandler.dump_traceback()
-    except Exception:  # noqa: BLE001 — дамп не должен мешать аварийному выходу
+    except Exception:  # noqa: BLE001 - дамп не должен мешать аварийному выходу
         pass
     exit_func(1)
     return True
@@ -206,7 +206,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     """Фетчер ОДНОЙ сессии браузерного канала (``sid``).
 
     Политики (``LocalWavePolicy``/``AutoplayPolicy``) дают локальную волну/fallback
-    и самопродление; здесь — привязка к сессии/серверу и хуки хранилища.
+    и самопродление; здесь - привязка к сессии/серверу и хуки хранилища.
     """
 
     label = "browser fetch"
@@ -221,14 +221,14 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         self._server_cfg = server_cfg
         self._sid = sid
         self._server_factory = server_factory
-        # Троттлинг самопродления — на сессию.
+        # Троттлинг самопродления - на сессию.
         self._last_request_at = 0.0
         self._pending_until = 0.0
         #: Когда заметили «голодание» (очередь < target, а волна не отдаёт
-        #: файлы из-за сбоя сервера). Через ``wave_stall_seconds`` — fallback.
+        #: файлы из-за сбоя сервера). Через ``wave_stall_seconds`` - fallback.
         self._starve_since: float | None = None
         #: Свежий листинг ``.ogg`` сервера за текущий такт (для чурн-гварда
-        #: ``_set_wave``): пока файлов нет — локальную волну не вытесняем.
+        #: ``_set_wave``): пока файлов нет - локальную волну не вытесняем.
         self._tick_files: list[str] = []
         #: Счётчик «сервер чурнит без доставки»: смена sig'а playlist.txt без .ogg.
         self._last_server_sig: str = ""
@@ -240,7 +240,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         #: Момент (time.time()), с которого сессия ждёт волну: от него считается
         #: backoff опроса сервера (``next_interval``).
         self._pending_since: float | None = None
-        #: Читался ли серверный манифест хотя бы раз в этой сессии. ``False`` —
+        #: Читался ли серверный манифест хотя бы раз в этой сессии. ``False`` -
         #: первый такт всегда идёт в сеть (иначе не узнать, есть ли волна).
         self._manifest_seen: bool = False
         #: Счётчик тактов «pending_order ждёт волну» (для снятия залипшего pending).
@@ -253,7 +253,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         self._stuck_snapshot: tuple | None = None
         #: Последнее состояние волны/очереди для INFO-лога (не спамим в простое).
         self._last_wave_log: tuple | None = None
-        #: Длина очереди в начале такта — «сколько треков пришло» за такт.
+        #: Длина очереди в начале такта - «сколько треков пришло» за такт.
         self._queue_len_before_tick: int = 0
 
     # --- сервер -----------------------------------------------------------
@@ -268,7 +268,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     def is_active(self) -> bool:
         """Была ли ПОЛЬЗОВАТЕЛЬСКАЯ активность за ``browser.session_active_seconds``.
 
-        Признак — ``state.last_seen``, который обновляет только ``state.touch``
+        Признак - ``state.last_seen``, который обновляет только ``state.touch``
         (HTTP-действия пользователя: заказ, advance, правка очереди). Служебные
         записи фетчера его НЕ трогают: иначе окно активности не истекало бы
         (замер 27.10.2026: sid с записью каждые ~19 с держал ~190-200 SFTP/ч).
@@ -281,7 +281,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             return state.is_active(
                 self._cfg, self._sid, float(self._b.session_active_seconds)
             )
-        except Exception:  # noqa: BLE001 — неизвестность не должна глушить сессию
+        except Exception:  # noqa: BLE001 - неизвестность не должна глушить сессию
             return True
 
     # --- гейт «сеть не нужна» --------------------------------------------
@@ -290,10 +290,10 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
 
         Сеть нужна, если хотя бы одно:
 
-        * ``pending`` — ждём волну/ответ сервера;
+        * ``pending`` - ждём волну/ответ сервера;
         * в канале висит ``request.txt`` (``_request_present`` из прошлого
-          листинга — без нового соединения);
-        * сессия АКТИВНА и очередь меньше ``list_target`` — нужен добор
+          листинга - без нового соединения);
+        * сессия АКТИВНА и очередь меньше ``list_target`` - нужен добор
           (у спящей неполная очередь сама по себе сеть не будит);
         * есть отложенный пользовательский заказ (``pending_order``);
         * серверный манифест ещё ни разу не читался в этой сессии.
@@ -311,22 +311,22 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             if state.get_pending_order(self._cfg, self._sid):
                 return True
             return not self._manifest_seen
-        except Exception:  # noqa: BLE001 — состояние может быть недоступно
+        except Exception:  # noqa: BLE001 - состояние может быть недоступно
             # Неизвестность трактуем как «сеть нужна» (лучше лишний опрос, чем
             # залипшая очередь).
             return True
 
     def tick(self) -> None:
-        """Такт сессии: в сеть — только если сессия активна и сеть нужна.
+        """Такт сессии: в сеть - только если сессия активна и сеть нужна.
 
         Спящая сессия (``last_seen`` старше ``session_active_seconds``) не
-        открывает SFTP и не пишет state — ноль ``connect()``/``list_files()``.
+        открывает SFTP и не пишет state - ноль ``connect()``/``list_files()``.
         Активная, но насыщенная сессия тоже не ходит в сеть (см.
         ``network_needed``).
         """
         if not self.is_active():
             log.debug(
-                "%s: сессия спит (sid=%s, last_seen старше %.0f с) — без SFTP",
+                "%s: сессия спит (sid=%s, last_seen старше %.0f с) - без SFTP",
                 self.label,
                 self._sid,
                 float(self._b.session_active_seconds),
@@ -334,7 +334,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             return
         if not self.network_needed():
             log.debug(
-                "%s: сеть не нужна (sid=%s) — локальный такт",
+                "%s: сеть не нужна (sid=%s) - локальный такт",
                 self.label,
                 self._sid,
             )
@@ -344,12 +344,12 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             super().tick()
         finally:
             # Счётчик залипания ведём и при сбое такта (сеть/SFTP): «сетевой
-            # такт без прогресса» — это ровно наш случай. Хук сам ловит ошибки.
+            # такт без прогресса» - это ровно наш случай. Хук сам ловит ошибки.
             self._track_stuck_pending()
         # Манифест прочитан в этой сессии: дальше при насыщенной очереди сеть
         # можно не трогать (см. ``network_needed``).
         self._manifest_seen = True
-        # Сервер ответил в этом такте (листинг/манифест прошли) — «здоровье»
+        # Сервер ответил в этом такте (листинг/манифест прошли) - «здоровье»
         # обновляем сразу, а не только при скачивании трека: иначе после одного
         # локального фолбэка флаг ``down`` висел часами, хотя SFTP работал
         # (замер 27.10.2026: ``download.state=down`` при живом канале).
@@ -357,14 +357,14 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             state.set_download_health(
                 self._cfg, self._sid, last_server_ok_ts=time.time()
             )
-        except Exception:  # noqa: BLE001 — здоровье не должно ронять такт
+        except Exception:  # noqa: BLE001 - здоровье не должно ронять такт
             log.debug("%s: download_health не обновился", self.label, exc_info=True)
 
     def _capture_tick_start(self) -> None:
         """Запомнить очередь до такта (для «пришло N» в INFO-логе)."""
         try:
             self._queue_len_before_tick = len(self._queue_files())
-        except Exception:  # noqa: BLE001 — снимок не должен мешать такту
+        except Exception:  # noqa: BLE001 - снимок не должен мешать такту
             self._queue_len_before_tick = 0
 
     def _reset_pending_drop(self) -> None:
@@ -379,13 +379,13 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         Счётчик живёт в ПАМЯТИ фетчера (per-sid) и сознательно не зависит от
         записей state: ``_save`` из ``set_pending``/``set_wave``/``set_stall``/
         ``set_seed``/``set_queue`` его НЕ сбрасывает (иначе счётчик обнулялся в
-        том же такте и заказ висел вечно — дефект 27.10.2026).
+        том же такте и заказ висел вечно - дефект 27.10.2026).
 
         На каждом СЕТЕВОМ такте: если ``pending_order`` непустой и прогресса нет
         (sig волны не сменился, очередь не выросла, пользователь не трогал
-        сессию, ``pending`` не снимался) — ``+1``. При
+        сессию, ``pending`` не снимался) - ``+1``. При
         ``browser.pending_drop_ticks`` подряд снимаем ``pending``, чистим заказ
-        и пишем WARNING с sid/текстом. ``0`` — выключено.
+        и пишем WARNING с sid/текстом. ``0`` - выключено.
         """
         try:
             limit = int(self._b.pending_drop_ticks)
@@ -412,7 +412,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
                     # Новый заказ пользователя: отсчёт с нуля, этот такт не
                     # штрафуем (заказ поставлен только что).
                     return
-                # Первый раз видим заказ — текущий такт уже идёт в счёт.
+                # Первый раз видим заказ - текущий такт уже идёт в счёт.
             else:
                 prev = self._stuck_snapshot
                 progressed = prev is not None and (
@@ -433,14 +433,14 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             state.clear_pending_order(self._cfg, self._sid)
             self._reset_pending_drop()
             log.warning(
-                "%s[sid=%s]: pending висит %d тактов без прогресса — снимаю "
+                "%s[sid=%s]: pending висит %d тактов без прогресса - снимаю "
                 "pending_order (запрос=%r)",
                 self.label,
                 self._sid,
                 limit,
                 query,
             )
-        except Exception:  # noqa: BLE001 — сброс не должен ломать такт
+        except Exception:  # noqa: BLE001 - сброс не должен ломать такт
             log.debug("%s: не удалось отследить pending", self.label, exc_info=True)
 
     # --- хуки: очередь/волна в browser.state (на сессию) ------------------
@@ -448,13 +448,13 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         srv.ensure_dir()
         try:
             raw = srv.list_files()
-        except Exception:  # noqa: BLE001 — листинг внешнего сервера
+        except Exception:  # noqa: BLE001 - листинг внешнего сервера
             # fail-closed: ошибка листинга = «чурн» -> локальную волну НЕ вытесняем.
             # Поля счётчика НЕ трогаем (сохраняем прошлое свидетельство).
             self._tick_files = []
             self._tick_listing = None
             return
-        # Листинг такта — один на такт (его же переиспользует ``tick``/автозаказ).
+        # Листинг такта - один на такт (его же переиспользует ``tick``/автозаказ).
         self._tick_listing = raw
         # Свежий снимок серверных .ogg: используется чурн-гвардом в ``_set_wave``.
         self._tick_files = [n for n in raw if n.lower().endswith(AUDIO_EXT)]
@@ -485,31 +485,31 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         """Период опроса ЭТОЙ сессии: растёт, пока волна в пути.
 
         Пока ``pending`` поднят, сервер обычно отвечает за секунды-десятки
-        секунд; спешить каждые ``poll_interval`` незачем. Первый опрос — сразу
+        секунд; спешить каждые ``poll_interval`` незачем. Первый опрос - сразу
         ``base``, затем множитель по времени ожидания
-        (:data:`PENDING_BACKOFF_AFTER` → :data:`PENDING_BACKOFF_STEPS`), потолок —
+        (:data:`PENDING_BACKOFF_AFTER` → :data:`PENDING_BACKOFF_STEPS`), потолок -
         :data:`IDLE_POLL_INTERVAL`.
 
         Считаем по ВРЕМЕНИ, а не по числу тактов: ``_set_pending(False)`` гасит
         флаг, как только сервер съел ``request.txt``, и счётчик тактов сбрасывался.
 
-        Если сеть сессии не нужна (очередь полна, волны/заказа нет), период —
+        Если сеть сессии не нужна (очередь полна, волны/заказа нет), период -
         :data:`IDLE_POLL_INTERVAL` (60 с), иначе ``base``. Спящая сессия тоже
         опрашивается редко: пока её не тронут, SFTP не нужен.
         """
         if not self.is_active():
-            # Сессия спит: такт всё равно ничего не сделает — не будим цикл.
+            # Сессия спит: такт всё равно ничего не сделает - не будим цикл.
             self._pending_since = None
             return int(max(base, IDLE_POLL_INTERVAL))
         try:
             pending = self._is_pending()
-        except Exception:  # noqa: BLE001 — состояние может быть недоступно
+        except Exception:  # noqa: BLE001 - состояние может быть недоступно
             return base
         if not pending:
             self._pending_since = None
             try:
                 needed = self.network_needed()
-            except Exception:  # noqa: BLE001 — гейт не должен ломать цикл
+            except Exception:  # noqa: BLE001 - гейт не должен ломать цикл
                 return base
             return base if needed else int(max(base, IDLE_POLL_INTERVAL))
         now = time.time()
@@ -542,7 +542,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     def _add_local(self, name: str) -> bool:
         ok = state.add_local(self._cfg, name, self._sid)
         if ok:
-            # Каталог — единая правда «что и где лежит»: пополняем сразу, не
+            # Каталог - единая правда «что и где лежит»: пополняем сразу, не
             # дожидаясь планового sync.
             hit = library_util.resolve_track(
                 self._cfg.paths.library, self._b.archive_dir, name
@@ -555,7 +555,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
                 self._cfg, os.path.splitext(os.path.basename(name))[0], self._sid
             )
             # ВАЖНО: таймер «голодания» здесь НЕ сбрасываем. Библиотечная
-            # подстановка (сервер не привёз файл) — не прогресс сервера; иначе
+            # подстановка (сервер не привёз файл) - не прогресс сервера; иначе
             # чурн-манифест с одним резолвимым титулом вечно сбрасывал бы часы.
             # Часы снимает реальная доставка (``_take_from_server``) и полный
             # буфер (``_drain_when_full``).
@@ -571,7 +571,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     def _recent_norms(self) -> set[str]:
         """Нормы треков, игравших в окне антиповтора этой сессии.
 
-        Окно — ``browser.repeat_guard_minutes`` (``0``/``<=0`` — выключено).
+        Окно - ``browser.repeat_guard_minutes`` (``0``/``<=0`` - выключено).
         История живёт в файле сессии (``state.played``), её пишут HTTP-действия
         пользователя и ``note_head``.
         """
@@ -583,23 +583,23 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             return set()
         try:
             return state.recent_norms(self._cfg, self._sid, minutes)
-        except Exception:  # noqa: BLE001 — антиповтор не должен ломать такт
+        except Exception:  # noqa: BLE001 - антиповтор не должен ломать такт
             log.debug("%s: не удалось прочитать историю прослушиваний", self.label, exc_info=True)
             return set()
 
     def _tail_seed(self) -> str:
-        """Сид новой волны — ПОСЛЕДНИЙ пункт текущего манифеста (плейлиста).
+        """Сид новой волны - ПОСЛЕДНИЙ пункт текущего манифеста (плейлиста).
 
-        Продолжение строим от конца плейлиста: доиграли до последнего трека —
+        Продолжение строим от конца плейлиста: доиграли до последнего трека -
         новая волна вокруг него. Раньше сидом был трек, случайно игравший в
         момент, когда хвост опустел (на 1-2 трека раньше конца). Если у пункта
-        есть подсказка «это наш файл» — сидом идёт настоящее имя файла (а не
+        есть подсказка «это наш файл» - сидом идёт настоящее имя файла (а не
         локализованный заголовок из микса).
         """
         try:
             _sig, titles_list, _cursor, _stall = self._wave()
             ids, hints = state.wave_meta(self._cfg, self._sid)
-        except Exception:  # noqa: BLE001 — сид не должен ломать заказ
+        except Exception:  # noqa: BLE001 - сид не должен ломать заказ
             log.debug("%s: не удалось прочитать хвост для сида", self.label, exc_info=True)
             return ""
         for title in reversed(list(titles_list)):
@@ -624,7 +624,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     ) -> bool:
         # Чурн-счётчик: новый СЕРВЕРНЫЙ sig без единого .ogg = свидетельство
         # «сервер застыл». Любая доставка .ogg обнуляет счётчик. Манифест v2 с
-        # подсказками — тоже реальная работа сервера: плейлист из 6 может целиком
+        # подсказками - тоже реальная работа сервера: плейлист из 6 может целиком
         # состоять из треков, которые у нас уже есть (скачивать нечего, .ogg в
         # канале нет), и это НЕ «застрявший сервер».
         real_wave = bool(self._tick_files) or bool(hints)
@@ -636,7 +636,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             self._last_server_sig = sig
         # Чурн-гвард: застрявший сервер переписывает манифест (новый sig) без
         # единого .ogg. Пока установлена ЛОКАЛЬНАЯ волна, такой серверный sig её
-        # не вытесняет — ротация только при реальной доставке (``_tick_files``
+        # не вытесняет - ротация только при реальной доставке (``_tick_files``
         # непуст). Fail-closed: ошибка листинга оставляет локальную волну живой.
         cur_sig = state.wave(self._cfg, self._sid)[0]
         if (
@@ -647,13 +647,13 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
             return False
         # Косметический «чурн» застрявшего сервера (новый ``playlist.txt`` каждые
         # ~30-45с без единого ``.ogg``) НЕ новая волна: сбрасывать здесь таймер
-        # «голодания» нельзя — он не успеет истечь, и локальное восстановление
+        # «голодания» нельзя - он не успеет истечь, и локальное восстановление
         # (fallback/перезаказ) будет недостижимо. Часы снимает только реальный
         # прогресс: добавленный трек (``_add_local``), полный буфер
         # (``_drain_when_full``) или успешный добор. Сброс ``cursor``/
         # ``stall_since`` в ``state.set_wave`` (для настоящих волн) не трогаем.
         # ``ids``/``hints`` (контракт v2) пишутся только для новой волны; у
-        # локальной волны их нет — прежние подсказки не «протекают».
+        # локальной волны их нет - прежние подсказки не «протекают».
         return state.set_wave(
             self._cfg, sig, titles, sid=self._sid, ids=ids, hints=hints
         )
@@ -670,7 +670,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     def _set_pending(self, pending: bool, ttl: float | None = None) -> None:
         state.set_pending(self._cfg, pending, ttl=ttl, sid=self._sid)
         if not pending:
-            # Волна пришла (или добор сдвинулся) — снимаем внутренние гейты
+            # Волна пришла (или добор сдвинулся) - снимаем внутренние гейты
             # самопродления. Иначе после выдачи волны сессия ещё ждёт
             # ``pending_until`` (pending_seconds) и ``cooldown`` и залипает на
             # последнем треке/заглушке, хотя сервер уже свободен и буфер пуст.
@@ -714,7 +714,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
                 request,
                 arrived,
             )
-        except Exception:  # noqa: BLE001 — лог не должен ломать такт
+        except Exception:  # noqa: BLE001 - лог не должен ломать такт
             log.debug("%s: не удалось описать состояние волны", self.label, exc_info=True)
 
     def _after_download(self, name: str) -> None:
@@ -724,9 +724,9 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
     def _library_names(self) -> list[str]:
         """``known.txt``: всё, что у нас ЕСТЬ (SD-стейджинг + SSD-архив).
 
-        Источник — каталог ``media_index``: единая правда «что и где лежит».
+        Источник - каталог ``media_index``: единая правда «что и где лежит».
         Отдаём stems (без расширения), дедуплицированные по
-        ``normalize_title`` — ровно тот вид, который ждёт серверный
+        ``normalize_title`` - ровно тот вид, который ждёт серверный
         ``known.txt``. Каталог синкается на старте и по расписанию; если он пуст
         (первый запуск, сбой записи), пересобираем прямо здесь.
         """
@@ -739,7 +739,7 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
 
         ЛОКАЛЬНАЯ волна + флаг all-format: сопоставляем ВСЕ аудиоформаты, но
         ТОЛЬКО точным совпадением нормализованного имени (титул построен из stem'а
-        этого же кандидата — exact гарантирован). Серверная волна (или флаг off) —
+        этого же кандидата - exact гарантирован). Серверная волна (или флаг off) -
         базовый ogg-only путь без изменений.
         """
         if self._b.local_wave_any_format and state.wave(self._cfg, self._sid)[0].startswith("local:"):
@@ -753,9 +753,9 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
         return super()._library_match(title)
 
     def _take_from_server(self, srv: MusicServer, name: str) -> bool:
-        """Забрать волновой файл; если он уже есть на SSD — не качать на SD.
+        """Забрать волновой файл; если он уже есть на SSD - не качать на SD.
 
-        SSD — master: трек, найденный в архиве, ставим в очередь из архива
+        SSD - master: трек, найденный в архиве, ставим в очередь из архива
         (``source=disk``), а серверный файл удаляем, чтобы канал не тянул его
         повторно. На SD качаем только то, чего нет на SSD.
         """
@@ -768,14 +768,14 @@ class _BrowserWaveFetcher(LocalWavePolicy, AutoplayPolicy, WaveFetcher):
                 self._add_local(queue_name)
             try:
                 srv.delete(name)
-            except Exception:  # noqa: BLE001 — сервер внешний
+            except Exception:  # noqa: BLE001 - сервер внешний
                 log.debug("%s: не удалось удалить %s (есть на SSD)", self.label, name, exc_info=True)
-            # Реальная доставка (SSD-substitute) — прогресс: часы сбрасываем.
+            # Реальная доставка (SSD-substitute) - прогресс: часы сбрасываем.
             self._starve_since = None
             return True
         ok = super()._take_from_server(srv, name)
         if ok:
-            # Реальная доставка серверного файла — прогресс: часы сбрасываем.
+            # Реальная доставка серверного файла - прогресс: часы сбрасываем.
             self._starve_since = None
         return ok
 
@@ -808,17 +808,17 @@ class BrowserFetcher:
     def run_forever(self, heartbeat=None) -> None:
         """Бесконечно крутить :meth:`tick` с паузой ``poll_interval``.
 
-        ``heartbeat`` (если задан) вызывается в НАЧАЛЕ каждой итерации — по нему
+        ``heartbeat`` (если задан) вызывается в НАЧАЛЕ каждой итерации - по нему
         watchdog понимает, что цикл жив. Зовём ДО ``tick``: даже если сам такт
-        зависнет в сетевом вызове, удар уже отправлен, а следующий не придёт —
+        зависнет в сетевом вызове, удар уже отправлен, а следующий не придёт -
         watchdog сработает по таймауту.
         """
         self._stop = False
-        # Каталог медиа — на старте до первого такта: от него зависят known.txt,
+        # Каталог медиа - на старте до первого такта: от него зависят known.txt,
         # резолв треков и очередей.
         self._sync_index(force=True)
         # Гигиена на старте: мусорные сессии (``sim-diag-*``, старые UUID) не
-        # должны переживать первый такт. Дальше — раз в ``_GC_INTERVAL``.
+        # должны переживать первый такт. Дальше - раз в ``_GC_INTERVAL``.
         self._maybe_gc()
         while not self._stop:
             if heartbeat is not None:
@@ -838,13 +838,13 @@ class BrowserFetcher:
 
         Одна сессия, ждущая волну, не должна тормозить остальные: берём
         минимальный период среди активных фетчеров. Если сети не ждёт НИ ОДНА
-        сессия — спим :data:`IDLE_POLL_INTERVAL` (60 с); новая сессия появится
+        сессия - спим :data:`IDLE_POLL_INTERVAL` (60 с); новая сессия появится
         из HTTP-запроса и попадёт в следующий такт.
         """
         base = max(2, int(self._b.poll_interval or 10))
         try:
             intervals = [f.next_interval(base) for f in list(self._fetchers.values())]
-        except Exception:  # noqa: BLE001 — backoff не должен ломать цикл
+        except Exception:  # noqa: BLE001 - backoff не должен ломать цикл
             log.debug("browser fetch: не удалось посчитать интервал", exc_info=True)
             return base
         if not intervals:
@@ -872,7 +872,7 @@ class BrowserFetcher:
                     self._fetcher(sid).tick()
                 except Exception:
                     log.exception("browser fetch tick failed for sid %s", sid)
-        # GC сессий — НЕЗАВИСИМО от режима. В single-user ``tick`` раньше выходил
+        # GC сессий - НЕЗАВИСИМО от режима. В single-user ``tick`` раньше выходил
         # ДО этого вызова, поэтому ``browser_sessions/`` никогда не чистились
         # (утечка sid-хранилищ). Теперь уборка идёт на каждом такте во всех режимах.
         self._maybe_gc()
@@ -884,14 +884,14 @@ class BrowserFetcher:
         self._last_gc = now
         try:
             removed = state.gc(self._cfg, self._b.session_ttl_seconds, empty_ttl=_EMPTY_TTL)
-        except Exception:  # noqa: BLE001 — уборка не должна ронять цикл
+        except Exception:  # noqa: BLE001 - уборка не должна ронять цикл
             log.debug("browser sessions gc failed", exc_info=True)
             return
         # Записи RAM-фетчеров удалённых сессий больше не нужны: иначе ``_fetchers``
         # копит ``sim-diag-*``/старые UUID (и они участвуют в расчёте интервала).
         try:
             live = set(state.list_sessions(self._cfg))
-        except Exception:  # noqa: BLE001 — список сессий не критичен
+        except Exception:  # noqa: BLE001 - список сессий не критичен
             live = set(self._fetchers)
         if not self._b.multiuser:
             # Легаси-канал обслуживается всегда, даже если файла состояния ещё нет.
@@ -909,7 +909,7 @@ class BrowserFetcher:
     def _sync_index(self, force: bool = False) -> None:
         """Плановая пересборка каталога медиа (``media_index``).
 
-        Каталог — единственная правда «что и где лежит»: ``known.txt`` на сервер,
+        Каталог - единственная правда «что и где лежит»: ``known.txt`` на сервер,
         резолв треков плеером, сверка очередей. Диск меняется снаружи (ночная
         выкладка SD→SSD, чистка дублей, правки по шаре), поэтому полный sync идёт
         регулярно, а не только на старте. Ошибка не должна ронять такт.
@@ -921,7 +921,7 @@ class BrowserFetcher:
         try:
             media_index.sync(self._cfg, self._b)
             st = media_index.stats(self._cfg)
-        except Exception:  # noqa: BLE001 — каталог вторичен относительно волны
+        except Exception:  # noqa: BLE001 - каталог вторичен относительно волны
             log.exception("media_index: не удалось пересобрать каталог")
             return
         log.info(

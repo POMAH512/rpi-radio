@@ -5,12 +5,12 @@
 Корень трека выбирает сервер (SSD-архив → SD-Библиотека).
 
 У ``track`` есть переключатель качества ``?q=low|high|orig``: ``low`` отдаёт тот
-же трек mp3 (~192 кбит/с) из кэша ``transcode_cache`` — обычный файл, поэтому
+же трек mp3 (~192 кбит/с) из кэша ``transcode_cache`` - обычный файл, поэтому
 работает Range/перемотка. Первый запрос ждёт транскод, дальше кэш; при сбое
-ffmpeg — живой поток (без Range), как раньше. ``high``/``orig`` — байты файла.
+ffmpeg - живой поток (без Range), как раньше. ``high``/``orig`` - байты файла.
 Без ``q`` внешний клиент (обратный SSH-туннель на релей, для Pi это
 ``remote_addr`` 127.0.0.1) получает mp3 по ``browser.external_stream``, а
-LAN-клиент — исходник (FLAC не трогаем).
+LAN-клиент - исходник (FLAC не трогаем).
 """
 
 from __future__ import annotations
@@ -38,19 +38,19 @@ from ..export import _ffmpeg_bin
 logger = logging.getLogger(__name__)
 
 #: Адреса, с которых приходят запросы через обратный SSH-туннель на релей: для
-#: Pi TCP-соединение локальное, но клиент за ним — внешний (LTE, чужой Wi-Fi).
+#: Pi TCP-соединение локальное, но клиент за ним - внешний (LTE, чужой Wi-Fi).
 _TUNNEL_ADDRS = frozenset({"127.0.0.1", "::1"})
 
 #: Явный ``q``, требующий транскода; ``high``/``orig`` = исходный файл.
 _QUALITY_LOW = "low"
 
-#: Кусок mp3-потока: крупнее — заметный старт-ап, мельче — лишние итерации.
+#: Кусок mp3-потока: крупнее - заметный старт-ап, мельче - лишние итерации.
 _CHUNK_SIZE = 64 * 1024
 
 #: Битрейт транскода: 192 кбит/с хватает для телефона, FLAC-источник жмётся в ~7 раз.
 _MP3_BITRATE = transcode_cache.MP3_BITRATE
 
-#: Предупреждение об отсутствии ffmpeg — один раз на процесс (иначе каждый
+#: Предупреждение об отсутствии ffmpeg - один раз на процесс (иначе каждый
 #: трек внешнего клиента писал бы в журнал одно и то же).
 _no_ffmpeg_warned = False
 
@@ -93,7 +93,7 @@ def _warn_no_ffmpeg() -> None:
         return
     _no_ffmpeg_warned = True
     logger.warning(
-        "transcode: ffmpeg не найден — отдаю исходные файлы "
+        "transcode: ffmpeg не найден - отдаю исходные файлы "
         "(проверьте browser.ffmpeg_path или PATH)"
     )
 
@@ -133,7 +133,7 @@ def _transcode_response(bcfg, path: str):
         "-c:a", "libmp3lame", "-b:a", _MP3_BITRATE, "-f", "mp3", "-",
     ]
     try:
-        proc = subprocess.Popen(  # noqa: S603 — путь пришёл из резолвера, без shell
+        proc = subprocess.Popen(  # noqa: S603 - путь пришёл из резолвера, без shell
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -141,11 +141,11 @@ def _transcode_response(bcfg, path: str):
             bufsize=0,  # unbuffered: читаем то, что уже готово (без задержки)
         )
     except (OSError, ValueError) as exc:
-        logger.warning("transcode: ffmpeg не запустился (%s) — отдаю исходник", exc)
+        logger.warning("transcode: ffmpeg не запустился (%s) - отдаю исходник", exc)
         return None
 
     out = proc.stdout
-    if out is None:  # pragma: no cover — с ``stdout=PIPE`` поток есть всегда
+    if out is None:  # pragma: no cover - с ``stdout=PIPE`` поток есть всегда
         try:
             proc.kill()
             proc.wait()
@@ -218,9 +218,9 @@ def create_files_bp(ctx) -> Blueprint:
     def api_track(source: str, rel: str):
         """Стримить аудио из корня источника (Range); иначе 404.
 
-        Качество — ``?q=low|high|orig`` (см. ``_requested_quality``). ``low`` —
-        mp3 192 кбит/с из кэша (Range работает); при сбое кэша — живой поток
-        (без Range). Остальное — байты файла как раньше. Уже-.mp3 не
+        Качество - ``?q=low|high|orig`` (см. ``_requested_quality``). ``low`` -
+        mp3 192 кбит/с из кэша (Range работает); при сбое кэша - живой поток
+        (без Range). Остальное - байты файла как раньше. Уже-.mp3 не
         транскодируем: те же байты, но бесплатно по CPU.
         """
         root = ctx.root_for(source)

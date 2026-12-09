@@ -66,7 +66,7 @@ def _push_known_before_request(ctx, srv) -> bool:
     Формат манифеста сервер выбирает по маркеру ``#v2`` в ``known.txt``. Если
     заказ уйдёт раньше (новый канал: фетчер ещё не сделал свой такт), воркер
     прочитает канал без ``known.txt``, скачает всю выборку и выложит старый
-    манифест — только реальные имена файлов, без ``id`` и без подсказок «этот
+    манифест - только реальные имена файлов, без ``id`` и без подсказок «этот
     трек у нас уже есть». Ровно так 11.11.2026 первая волна пришла в формате v1.
     """
     try:
@@ -74,7 +74,7 @@ def _push_known_before_request(ctx, srv) -> bool:
         text = "\n".join(known_ids.snapshot_lines(ctx.cfg, names))
         srv.put_text(ctx.bcfg.known_name, text)
         return True
-    except Exception as exc:  # noqa: BLE001 — служебный файл не блокирует заказ
+    except Exception as exc:  # noqa: BLE001 - служебный файл не блокирует заказ
         logger.warning("order: known.txt не выложен: %s", exc)
         return False
 
@@ -94,7 +94,7 @@ def create_order_bp(ctx) -> Blueprint:
         """Убрать треки из плейлиста ТЕКУЩЕГО sid по ``id`` и вернуть остаток.
 
         Правится только JSON владельца; физические файлы не трогаются. При
-        отсутствии/битом файле — пустой ответ (HTTP 200, без 500).
+        отсутствии/битом файле - пустой ответ (HTTP 200, без 500).
         """
         data = request.get_json(silent=True) or request.form.to_dict()
         raw = data.get("items")
@@ -114,7 +114,7 @@ def create_order_bp(ctx) -> Blueprint:
         query = str(data.get("query", "")).strip()
         if not query:
             return jsonify({"ok": False, "error": "Пустой запрос"}), 400
-        # Размер запрошенной подборки: из тела (JSON/form), иначе — дефолт; clamp.
+        # Размер запрошенной подборки: из тела (JSON/form), иначе - дефолт; clamp.
         raw_count = data.get("count")
         try:
             count = int(raw_count) if raw_count not in (None, "") else ctx.bcfg.default_playlist_size
@@ -157,7 +157,7 @@ def create_order_bp(ctx) -> Blueprint:
         """Сервер занят/недоступен: чтим заказ ЛОКАЛЬНО, отправку откладываем.
 
         Всегда сохраняем отложенный заказ (его отправит фетчер, когда канал
-        освободится/перестанет чурнить). Если разрешено — сразу ставим
+        освободится/перестанет чурнить). Если разрешено - сразу ставим
         query-подобранную локальную волну (`local:`), чтобы пользователь не ждал
         молча. ``set_pending`` НЕ трогаем (серверных файлов ещё нет).
         """
@@ -185,7 +185,7 @@ def create_order_bp(ctx) -> Blueprint:
                         result.get("tracks") or [], pool, queue,
                         ctx.bcfg.local_wave_any_format, ctx.bcfg.local_wave_size,
                     )
-                except Exception as exc:  # noqa: BLE001 — заказ не должен падать
+                except Exception as exc:  # noqa: BLE001 - заказ не должен падать
                     logger.warning("takeover handler: %s", exc)
                     titles_ = []
                 finally:
@@ -220,21 +220,21 @@ def create_order_bp(ctx) -> Blueprint:
             with ctx.server(sid) as srv:
                 srv.ensure_dir()
                 if srv.exists(ctx.bcfg.request_name):
-                    # Сервер занят (чужой/наш запрос уже висит) — чтим заказ
+                    # Сервер занят (чужой/наш запрос уже висит) - чтим заказ
                     # локально и откладываем отправку (а не молча роняем).
                     return _order_takeover(sid, query)
                 _push_known_before_request(ctx, srv)
                 srv.put_request(query)
-        except Exception as exc:  # noqa: BLE001 — сервер внешний
+        except Exception as exc:  # noqa: BLE001 - сервер внешний
             logger.warning("browser order: %s", exc)
-            # SFTP мёртв — всё равно чтим заказ локально (раньше был 502-drop).
+            # SFTP мёртв - всё равно чтим заказ локально (раньше был 502-drop).
             return _order_takeover(sid, query)
 
-        # Запрос реально отправлен — только теперь меняем очередь и волну.
+        # Запрос реально отправлен - только теперь меняем очередь и волну.
         # Как ``place_order_now`` на 8081: сперва ищем совпадения в СВОЁМ
         # каталоге (SD+SSD, все форматы) и ставим их следующими после текущего.
         # Трек, который уже есть у клиента, сервер в манифест не кладёт
-        # (контракт known.txt) — без локальной подстановки заказ молча
+        # (контракт known.txt) - без локальной подстановки заказ молча
         # пропадал, и вместо него играла случайная волна.
         hits: list[str] = []
         try:
@@ -245,7 +245,7 @@ def create_order_bp(ctx) -> Blueprint:
             hits = media_index.match_query_keys(
                 ctx.cfg, query, limit=ORDER_LOCAL_MAX, exclude_norms=exclude
             )
-        except Exception as exc:  # noqa: BLE001 — матчинг не должен ронять заказ
+        except Exception as exc:  # noqa: BLE001 - матчинг не должен ронять заказ
             logger.warning("order local match failed: %s", exc)
         state.apply_order(ctx.cfg, hits, sid=sid)
         if hits:

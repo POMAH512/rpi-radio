@@ -2,9 +2,9 @@
 
 Вынесены из ``browser/fetcher.py`` (SRP), чтобы разгрузить ``_BrowserWaveFetcher``:
 
-* :class:`AutoplayPolicy` — заказ-сид/отложенный заказ, троттлинг и перевыставление
+* :class:`AutoplayPolicy` - заказ-сид/отложенный заказ, троттлинг и перевыставление
   заказа при «голодании» (``_maybe_request``/``_request_stale``);
-* :class:`LocalWavePolicy` — синтетическая «локальная волна» из Библиотеки и добор
+* :class:`LocalWavePolicy` - синтетическая «локальная волна» из Библиотеки и добор
   при сбое сервера (``_fallback_fill``/``_ensure_local_wave``/``_fill_from_library``).
 
 Политики смешиваются в ``_BrowserWaveFetcher`` (``LocalWavePolicy, AutoplayPolicy,
@@ -33,9 +33,9 @@ log = logging.getLogger(__name__)
 def merged_audio_names(library: str, archive: str) -> list[str]:
     """Кандидаты из ОБОИХ корней: SSD-архив (master), затем SD-Библиотека.
 
-    Дедуп — по разрешённому пути (SSD приоритетнее): трек, уже лежащий на SSD,
+    Дедуп - по разрешённому пути (SSD приоритетнее): трек, уже лежащий на SSD,
     из SD не добавляем. В результат идёт «голое» basename (в т.ч. для вложенных
-    SSD-треков) — его резолвит :func:`library_util.resolve_track`.
+    SSD-треков) - его резолвит :func:`library_util.resolve_track`.
     """
     out: list[str] = []
     seen_paths: set[str] = set()
@@ -55,7 +55,7 @@ def merged_audio_names(library: str, archive: str) -> list[str]:
     for name in library_util.library_files(library):
         hit = library_util.resolve_track(library, archive, name)
         if hit is not None and hit[1] == "disk":
-            continue  # SSD — master: в очередь пойдёт SSD-вариант
+            continue  # SSD - master: в очередь пойдёт SSD-вариант
         _add(name, hit[0] if hit is not None else os.path.join(library, name))
     return out
 
@@ -76,8 +76,8 @@ def select_local_wave_titles(
 ) -> list[str]:
     """Собрать титулы локальной волны: query-матчи -> сид -> случайный добор.
 
-    Титулы — ЧИСТЫЕ стемы. Дедуп по нормализованному названию (первый побеждает),
-    стемы/нормы уже стоящих в очереди исключаются. При ``query == ""`` — ровно
+    Титулы - ЧИСТЫЕ стемы. Дедуп по нормализованному названию (первый побеждает),
+    стемы/нормы уже стоящих в очереди исключаются. При ``query == ""`` - ровно
     сегодняшнее поведение (сид + случайный добор).
     """
     # (stem, norm, fold) в порядке пула; сравнение запроса идёт по fold.
@@ -121,7 +121,7 @@ def select_local_wave_titles(
                 if pred(norm_fold):
                     _take(stem, norm)
 
-    # Добор до ``size``: сид (если резолвится) первым — как голова серверной
+    # Добор до ``size``: сид (если резолвится) первым - как голова серверной
     # волны (present-skip дальше его пропустит), затем случайные.
     seed_norm = titles.normalize_title(seed_stem) if seed_stem else ""
     if seed_stem and seed_norm in seen and seed_norm not in chosen_norms:
@@ -168,9 +168,9 @@ class AutoplayPolicy:
         return max(0.0, time.time() - self._last_request_at)
 
     def _tail_seed(self) -> str:
-        """Сид новой волны — последний пункт манифеста (``""`` — нет подсказки).
+        """Сид новой волны - последний пункт манифеста (``""`` - нет подсказки).
 
-        База — пусто: конкретный сид знает только браузерный фетчер
+        База - пусто: конкретный сид знает только браузерный фетчер
         (``_BrowserWaveFetcher._tail_seed``, там же подсказки контракта v2).
         """
         return ""
@@ -178,7 +178,7 @@ class AutoplayPolicy:
     def _maybe_request(self, srv=None) -> None:
         """Отправить запрос-сид/отложенный заказ, если канал исчерпан.
 
-        ``srv`` — уже открытая сессия такта (её даёт ``WaveFetcher.tick``).
+        ``srv`` - уже открытая сессия такта (её даёт ``WaveFetcher.tick``).
         Тогда второй SSH не открывается; без неё заводим свою сессию и закрываем.
         """
         now = time.time()
@@ -189,19 +189,19 @@ class AutoplayPolicy:
 
         # «Голодание» с истёкшим окном: добор не помог (или выключен), а на
         # сервере залежался ``request.txt`` (застрявший сервер). Разрешаем
-        # перевыставить заказ поверх него — ``put_request`` перезаписывает файл,
+        # перевыставить заказ поверх него - ``put_request`` перезаписывает файл,
         # так что чужой stale-запрос не блокирует восстановление навсегда.
         stalled = (
             self._starve_since is not None
             and now - self._starve_since >= max(1.0, float(self._stall_seconds()))
         )
 
-        # Сид — ПОСЛЕДНИЙ пункт текущего плейлиста (манифеста): продолжение
-        # строится от конца, как и задумано. Если манифеста нет — первый трек
+        # Сид - ПОСЛЕДНИЙ пункт текущего плейлиста (манифеста): продолжение
+        # строится от конца, как и задумано. Если манифеста нет - первый трек
         # очереди (что слушается/будет слушаться), а при пустой очереди (всё
-        # прослушали, новой волны ещё нет) — последний запомненный трек, иначе
+        # прослушали, новой волны ещё нет) - последний запомненный трек, иначе
         # автопродление навсегда застревало бы на заглушке.
-        # ВАЖНО: ключи очереди — relpath внутри корня каталога, поэтому сид берём
+        # ВАЖНО: ключи очереди - relpath внутри корня каталога, поэтому сид берём
         # как ``basename_no_ext``: иначе в запрос уходил весь путь
         # («music things music yandexmusic …») и сервер возвращал мусор.
         queue = state.get_queue(self._cfg, self._sid)
@@ -213,14 +213,14 @@ class AutoplayPolicy:
                 state.get_seed(self._cfg, self._sid)
             )
         # Сид отправляем как ЧИСТЫЙ поисковый запрос (буквы/цифры/пробелы, без
-        # эмодзи/символов/хвостов) — сервер ищет на YouTube именно по этому тексту.
+        # эмодзи/символов/хвостов) - сервер ищет на YouTube именно по этому тексту.
         # Пустой после чистки сид (один мусор) отправлять нельзя: ``put_request``
         # бросает ValueError на пустой запрос.
         seed_query = titles.search_query(seed) if seed else ""
 
         threshold = max(0, int(self._b.server_refill_at))
         remaining = len(state.remaining(self._cfg, self._sid))
-        # Сессия такта уже открыта (``WaveFetcher.tick`` передал её) — свою не заводим.
+        # Сессия такта уже открыта (``WaveFetcher.tick`` передал её) - свою не заводим.
         server_ctx = nullcontext(srv) if srv is not None else self._server()
         with server_ctx as server:
             # Переиспользуем листинг такта (ОДИН ``list_files`` на такт); вне
@@ -235,7 +235,7 @@ class AutoplayPolicy:
             # их в очередь (`_replenish`/страховочный забор), только затем заказ.
             if untaken > 0:
                 return
-            # Отложенный пользовательский заказ — приоритетнее сида. Отправляем,
+            # Отложенный пользовательский заказ - приоритетнее сида. Отправляем,
             # только когда канал свободен (нет request.txt) ИЛИ висящий запрос
             # залежавшийся/сервер чурнит (put_request перезаписывает файл).
             order = state.get_pending_order(self._cfg, self._sid)
@@ -247,25 +247,25 @@ class AutoplayPolicy:
                     self._request_seen_since = now
                     self._last_request_at = now
                     self._pending_until = now + float(self._b.pending_seconds)
-                    # Локальная (диск) волна уже играет — «Загружаю волну…» не
+                    # Локальная (диск) волна уже играет - «Загружаю волну…» не
                     # подделываем: музыку пользователь и так слышит.
                     if not state.wave(self._cfg, self._sid)[0].startswith("local:"):
                         state.set_pending(
                             self._cfg, True, ttl=self._b.pending_seconds, sid=self._sid
                         )
-                return  # ещё небезопасно — ждём следующий такт
+                return  # ещё небезопасно - ждём следующий такт
             # Сид-путь: без чистого сида заказывать нечего (проверяем ПОСЛЕ
-            # отложенного заказа — он приоритетнее сида).
+            # отложенного заказа - он приоритетнее сида).
             if not seed_query:
                 return
-            # Текущая волна ещё не исчерпана — не заменяем её зря. Но при
+            # Текущая волна ещё не исчерпана - не заменяем её зря. Но при
             # подтверждённом «голодании» (окно истекло, файлов нет) перевыставляем
             # заказ даже поверх неисчерпанного манифеста.
             if remaining > threshold and not stalled:
                 return
             # Залежавшийся ``request.txt`` в норме означает «сервер занят». При
             # «голодании» считаем его чужым/stale и перезаписываем (put_request
-            # truncate) своим сидом — иначе восстановление невозможно.
+            # truncate) своим сидом - иначе восстановление невозможно.
             if server.exists(self._b.request_name) and not stalled:
                 return
             server.put_request(seed_query)
@@ -273,7 +273,7 @@ class AutoplayPolicy:
         self._last_request_at = now
         self._pending_until = now + float(self._b.pending_seconds)
         state.set_pending(self._cfg, True, ttl=self._b.pending_seconds, sid=self._sid)
-        # Заказ перевыставлен — «голодание» отработано, таймер снимаем.
+        # Заказ перевыставлен - «голодание» отработано, таймер снимаем.
         self._starve_since = None
         log.info("browser autoplay: отправлен запрос-сид %r (sid=%s)", seed_query, self._sid)
 
@@ -288,7 +288,7 @@ class LocalWavePolicy:
     """
 
     def _candidate_names(self) -> list[str]:
-        """Кандидаты из ОБОИХ корней (SSD-first + SD) — см. merged_audio_names."""
+        """Кандидаты из ОБОИХ корней (SSD-first + SD) - см. merged_audio_names."""
         return merged_audio_names(self._cfg.paths.library, self._b.archive_dir)
 
     def _library_match_names(self) -> list[str]:
@@ -296,7 +296,7 @@ class LocalWavePolicy:
         return self._candidate_names()
 
     def _drain_when_full(self, srv, available: list[str]) -> None:
-        """Буфер полон — «голодания» нет: снимаем устаревший таймер.
+        """Буфер полон - «голодания» нет: снимаем устаревший таймер.
 
         Иначе застрявший таймер позже мог бы ложно «сработать» и заставить
         ``_maybe_request`` перевыставить заказ при уже заполненной очереди.
@@ -309,7 +309,7 @@ class LocalWavePolicy:
         Срабатывает только когда сервер не в силах доставить волну:
 
         * на старте такта на сервере НЕ было ни одного ``.ogg`` (иначе сервер
-          работает — не подменяем) — ``available`` пуст;
+          работает - не подменяем) - ``available`` пуст;
         * и либо висит незавершённый запрос/``pending`` (``_wave_incoming``) дольше
           ``wave_stall_seconds`` (сервер застрял на bot-check и оставил
           ``request.txt``), либо манифест уже исчерпан без доставленных файлов.
@@ -317,27 +317,27 @@ class LocalWavePolicy:
         Флаг ``browser.fallback_to_library`` отключает только сам добор; таймер
         «голодания» ведётся независимо, чтобы заказ-сид всё равно мог перебить
         залежавшийся ``request.txt`` (см. ``_maybe_request``). Возвращает число
-        добавленных треков (source — ``internal``).
+        добавленных треков (source - ``internal``).
         """
         if need <= 0:
             self._starve_since = None
             return 0
         server_files = [n for n in (available or []) if n.lower().endswith(AUDIO_EXT)]
         if server_files:
-            # Сервер отдал (или ещё может отдать) файлы — fallback не нужен.
+            # Сервер отдал (или ещё может отдать) файлы - fallback не нужен.
             self._starve_since = None
             return 0
 
         _sig, titles, cursor, _stall = self._wave()
 
         # A. Ротация локальной волны: текущая ЛОКАЛЬНАЯ волна уже исчерпана
-        # (курсор в конце), а сервер по-прежнему пуст — перегенерируем НЕМЕДЛЕННО,
+        # (курсор в конце), а сервер по-прежнему пуст - перегенерируем НЕМЕДЛЕННО,
         # без окна ``wave_stall_seconds`` (окно платится один раз при установке).
         if _sig.startswith("local:") and cursor >= len(titles):
             self._ensure_local_wave()
             return 0
 
-        # A2. Быстрый переход на диск-волну: сервер «застыл» — манифест чурнит без
+        # A2. Быстрый переход на диск-волну: сервер «застыл» - манифест чурнит без
         # .ogg N раз подряд. Ставим локальную волну сразу, не платя wave_stall_seconds.
         # ``_starve_since`` НЕ трогаем: при реальной доставке .ogg счётчик обнулится
         # и серверная волна вернётся штатным путём (revert).
@@ -359,24 +359,24 @@ class LocalWavePolicy:
                 return 0
             # Окно истекло, а сервер за это время так и не отдал файлов.
             if not self._b.fallback_to_library:
-                # Добор выключен — таймер НЕ снимаем: ``_maybe_request`` должен
+                # Добор выключен - таймер НЕ снимаем: ``_maybe_request`` должен
                 # успеть перевыставить заказ поверх залежавшегося ``request.txt``.
                 return 0
-            # B. Бан сервера подтверждён — ставим синтетическую локальную волну.
+            # B. Бан сервера подтверждён - ставим синтетическую локальную волну.
             # ``_starve_since`` НЕ чистим: реальный прогресс (следующий такт ->
             # ``_replenish`` -> ``_add_local``) снимет его сам.
             if self._ensure_local_wave():
                 return 0
             added = self._fill_from_library(need)
             if added:
-                # Буфер подпёрли локально — «голодания» больше нет.
+                # Буфер подпёрли локально - «голодания» больше нет.
                 self._starve_since = None
-            # Если не добрали (``added == 0``) — таймер оставляем по той же
+            # Если не добрали (``added == 0``) - таймер оставляем по той же
             # причине: перевыставление заказа в ``_maybe_request`` ещё нужно.
             return added
 
         if not exhausted:
-            # Волна ещё может приехать (манифест не исчерпан) — ждём такт.
+            # Волна ещё может приехать (манифест не исчерпан) - ждём такт.
             self._starve_since = None
             return 0
 
@@ -408,7 +408,7 @@ class LocalWavePolicy:
             if self._add_local(name):
                 added += 1
         if added > 0:
-            # Волну не отдали — отметили откат в Библиотеку.
+            # Волну не отдали - отметили откат в Библиотеку.
             state.set_download_health(self._cfg, self._sid, last_fallback_ts=time.time())
         return added
 
@@ -418,7 +418,7 @@ class LocalWavePolicy:
         Тот же формат хранения, что и у серверной волны (``state.titles``/
         ``cursor`` через ``self._set_wave``), поэтому дальнейший конвейер
         (``_replenish`` -> буфер, ``state.remaining`` -> хвост) работает без
-        изменений. Заголовки — ЧИСТЫЕ показные стемы (без ``.ogg``/relpath);
+        изменений. Заголовки - ЧИСТЫЕ показные стемы (без ``.ogg``/relpath);
         первым идёт сид (как у серверной волны), он проходит present-skip и не
         дублируется в очереди.
 
@@ -434,7 +434,7 @@ class LocalWavePolicy:
         if not seed_stem:
             s = state.get_seed(self._cfg, self._sid)
             seed_stem = library_util.basename_no_ext(s) if s else ""
-        # Резолвимость сида — по тому же (формат-фильтрованному) пулу.
+        # Резолвимость сида - по тому же (формат-фильтрованному) пулу.
         pool_norms = {
             titles.normalize_title(library_util.basename_no_ext(c))
             for c in pool
@@ -448,7 +448,7 @@ class LocalWavePolicy:
         titles_list = select_local_wave_titles(
             pool, "", queue, self._b.local_wave_size, self._b.local_wave_any_format, seed_ok
         )
-        # ANTI-THRASH: волна из одного сида (или пустая) запрещена — иначе чурн.
+        # ANTI-THRASH: волна из одного сида (или пустая) запрещена - иначе чурн.
         if not [t for t in titles_list if t != seed_ok]:
             return False
         sig = "local:" + hashlib.sha256(
@@ -457,7 +457,7 @@ class LocalWavePolicy:
         ok = self._set_wave(sig, titles_list)
         if ok:
             # Переключились на диск-волну: «Загружаю серверную…» и «сервер жив»
-            # больше не соответствуют реальности — снимаем pending и метим
+            # больше не соответствуют реальности - снимаем pending и метим
             # откат в Библиотеку (здоровье станет 'down'/красным).
             state.set_pending(self._cfg, False, sid=self._sid)
             state.set_download_health(

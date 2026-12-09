@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 _LIMIT = 60
 _WINDOW = 3600.0
 
-#: Длина полей в логе: url — адрес трека, остальное — короткие значения.
+#: Длина полей в логе: url - адрес трека, остальное - короткие значения.
 _URL_MAX = 200
 _FIELD_MAX = 120
 
@@ -86,7 +86,7 @@ def create_clientlog_bp(ctx) -> Blueprint:
     @bp.post("/api/browser/clientlog")
     def api_clientlog():
         # ``force=True``: sendBeacon может прислать Blob без корректного
-        # Content-Type — тело всё равно пробуем разобрать как JSON.
+        # Content-Type - тело всё равно пробуем разобрать как JSON.
         data = request.get_json(silent=True, force=True)
         if isinstance(data, dict) and _allowed():
             _log_payload(data)

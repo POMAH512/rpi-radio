@@ -1,7 +1,7 @@
 """Blueprint ``queue``: очередь сессии и управление воспроизведением.
 
 Роуты: ``GET /api/browser/queue``, ``POST /api/browser/play|advance|remove``.
-Все stateful — читают ``X-Client-Id`` (пусто → ``public``).
+Все stateful - читают ``X-Client-Id`` (пусто → ``public``).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def create_queue_bp(ctx) -> Blueprint:
         # остаётся «текущим», клиент получает ``source: null`` и play молчит
         # (см. ``fetcher.prune_missing``).
         queue = reconcile_queue(ctx.cfg, ctx.bcfg, sid)
-        # «Что играет сейчас» — в историю прослушиваний (антиповтор волны).
+        # «Что играет сейчас» - в историю прослушиваний (антиповтор волны).
         # Пишем только при смене головы очереди: опрос идёт каждые несколько
         # секунд и без этого переписывал бы файл сессии в простое.
         state.note_head(ctx.cfg, sid)
@@ -34,19 +34,19 @@ def create_queue_bp(ctx) -> Blueprint:
         for name in queue:
             view = ctx.song_view(name)
             if view.get("source") is None:
-                # Файл есть, но не резолвится (неподдерживаемый формат и т.п.) —
+                # Файл есть, но не резолвится (неподдерживаемый формат и т.п.) -
                 # неиграемый пункт не отдаём.
                 continue
             view["removable"] = bool(items)
             items.append(view)
-        # Хвост — только ЕЩЁ НЕ забранные пункты волны (от курсора), как на 8081.
+        # Хвост - только ЕЩЁ НЕ забранные пункты волны (от курсора), как на 8081.
         # Если показывать весь манифест, уже проигранные/забранные пункты всплывают
-        # в хвосте заново — список выглядит полным, хотя очередь пуста.
+        # в хвосте заново - список выглядит полным, хотя очередь пуста.
         local_norms = [titles.normalize_title(ctx.basename(it["id"])) for it in items]
         library_names = ctx.library_files()
-        # Дисковая волна (sig ``local:``) целиком собрана из Библиотеки — её хвост
+        # Дисковая волна (sig ``local:``) целиком собрана из Библиотеки - её хвост
         # по определению «с диска» (в т.ч. mp3/flac, которые ``library_match_one``,
-        # зеркалящий серверный ogg-контракт, не видит). Серверная волна — как раньше.
+        # зеркалящий серверный ogg-контракт, не видит). Серверная волна - как раньше.
         local_wave = state.wave(ctx.cfg, sid)[0].startswith("local:")
         for i, title in enumerate(state.remaining(ctx.cfg, sid)):
             want = titles.normalize_title(title)
@@ -71,7 +71,7 @@ def create_queue_bp(ctx) -> Blueprint:
                 # свайп-подложку «Убрать» (и она просвечивала через opacity волны).
                 "removable": False,
             })
-        # Пока играет локальная (диск) волна — «Загружаю волну…» не показываем:
+        # Пока играет локальная (диск) волна - «Загружаю волну…» не показываем:
         # пользователь уже слышит музыку, а серверный pending истечёт по TTL.
         pending = state.is_pending(ctx.cfg, sid) and not local_wave
         fallback = None
@@ -133,7 +133,7 @@ def create_queue_bp(ctx) -> Blueprint:
         data = request.get_json(silent=True) or request.form.to_dict()
         name = str(data.get("id", "")).strip()
         if name:
-            # Трек дослушан — в историю антиповтора (до удаления из очереди).
+            # Трек дослушан - в историю антиповтора (до удаления из очереди).
             state.note_played(ctx.cfg, name, sid)
             state.remove_items(ctx.cfg, [name], sid)
         queue = state.get_queue(ctx.cfg, sid)
@@ -148,10 +148,10 @@ def create_queue_bp(ctx) -> Blueprint:
             raw = [raw]
         if not isinstance(raw, list) or not raw:
             return jsonify({"ok": False, "error": "Не выбраны треки"}), 400
-        # Серверный guard: первый пункт очереди — играющий/следующий (а при
-        # длине 1 — единственный/последний) трек. По свайпу его убирать нельзя,
+        # Серверный guard: первый пункт очереди - играющий/следующий (а при
+        # длине 1 - единственный/последний) трек. По свайпу его убирать нельзя,
         # иначе очередь/волна теряют «текущий». Отбрасываем его из запроса; если
-        # ничего не осталось — 400 и НЕ трогаем состояние (трек-энд идёт через
+        # ничего не осталось - 400 и НЕ трогаем состояние (трек-энд идёт через
         # отдельный api_advance, там снятие переднего легально).
         requested = [str(x) for x in raw]
         queue = state.get_queue(ctx.cfg, sid)

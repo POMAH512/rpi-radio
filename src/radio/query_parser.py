@@ -117,9 +117,9 @@ _COUNT_REV_RE = re.compile(
     re.IGNORECASE,
 )
 
-_ERA_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[---]\s*((?:19|20)\d{2})(?!\d)")
+_ERA_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2})(?!\d)")
 _ERA_DECADE_RE = re.compile(
-    r"(?<!\w)((?:19|20)\d0|\d0)\s*[---]?\s*(?:х|е|ых|ые|s|х-е)(?!\w)", re.IGNORECASE
+    r"(?<!\w)((?:19|20)\d0|\d0)\s*[-–—]?\s*(?:х|е|ых|ые|s|х-е)(?!\w)", re.IGNORECASE
 )
 _ERA_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _BPM_RE = re.compile(r"(?<!\w)(?P<n>\d{2,3})\s*(?:bpm|бпм|уд/мин)(?!\w)", re.IGNORECASE)

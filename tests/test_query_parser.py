@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from radio import query_parser as qp
 
 
@@ -62,6 +64,20 @@ def test_era_decade_and_range():
     assert (_rules("восьмидесятые").year_lo, _rules("восьмидесятые").year_hi) == (1980, 1989)
     # «50» без суффикса - это НЕ эра
     assert _rules("50 треков").year_lo is None
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2014"])
+def test_era_range_dash_variants(dash):
+    text = f"музыка 1985{dash}1995"
+    intent = _rules(text)
+    assert (intent.year_lo, intent.year_hi) == (1985, 1995)
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2014"])
+def test_era_decade_dash_variants(dash):
+    text = f"музыка 90{dash}х"
+    intent = _rules(text)
+    assert (intent.year_lo, intent.year_hi) == (1990, 1999)
 
 
 def test_bpm_extraction():

@@ -252,22 +252,22 @@ def test_match_no_match():
     "raw,expected",
     [
         ("Лисицын - Глаза твои • skit. Михаил Круг (премьера, высокое качество, 2025)",
-         "Лисицын - Глаза твои"),
+         "Лисицын — Глаза твои"),
         ("Lisitsyn - Lilies of the Valley • skit. Mikhail Krug (premiere, high quality, 2026)",
-         "Lisitsyn - Lilies of the Valley"),
-        ("David Bowie - Space Oddity (Official Video)", "David Bowie - Space Oddity"),
-        ("Земфира - ПММЛ (Official Video)", "Земфира - ПММЛ"),
-        ("7Б - Молодые ветра ｜ Official Video ｜ 2001", "7Б - Молодые ветра"),
-        ("MACHETE  - Нежность (Official Music Video)", "MACHETE - Нежность"),
-        ("Би-2 - Я никому не верю (2022)", "Би-2 - Я никому не верю"),
+         "Lisitsyn — Lilies of the Valley"),
+        ("David Bowie - Space Oddity (Official Video)", "David Bowie — Space Oddity"),
+        ("Земфира - ПММЛ (Official Video)", "Земфира — ПММЛ"),
+        ("7Б - Молодые ветра ｜ Official Video ｜ 2001", "7Б — Молодые ветра"),
+        ("MACHETE  - Нежность (Official Music Video)", "MACHETE — Нежность"),
+        ("Би-2 - Я никому не верю (2022)", "Би-2 — Я никому не верю"),
         ("Стас Михайлов, Artik&Asti - Возьми мою руку @StasMihailov",
-         "Стас Михайлов, Artik&Asti - Возьми мою руку"),
-        ("ANNA ASTI - ЦАРИЦА ( Премьера клипа 2023 )", "ANNA ASTI - ЦАРИЦА"),
+         "Стас Михайлов, Artik&Asti — Возьми мою руку"),
+        ("ANNA ASTI - ЦАРИЦА ( Премьера клипа 2023 )", "ANNA ASTI — ЦАРИЦА"),
         ("Группа «Воскресение» - Один взгляд назад (24 мая 1992 года)",
-         "Группа «Воскресение» - Один взгляд назад"),
-        ("Исполнитель - Песня (29 июня 2019)", "Исполнитель - Песня"),
+         "Группа «Воскресение» — Один взгляд назад"),
+        ("Исполнитель - Песня (29 июня 2019)", "Исполнитель — Песня"),
         ("Kate Bush - Running Up That Hill - Official Music Video",
-         "Kate Bush - Running Up That Hill"),
+         "Kate Bush — Running Up That Hill"),
         ("track1.ogg", "track1"),
     ],
 )
@@ -278,20 +278,20 @@ def test_clean_display_strips_noise(raw, expected):
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        ("Би-2 - Молитва (OST «Метро»)", "Би-2 - Молитва"),
-        ("Баста - Выпускной (Медлячок)", "Баста - Выпускной"),
-        ("Мумий Тролль - Дельфины", "Мумий Тролль - Дельфины"),
+        ("Би-2 - Молитва (OST «Метро»)", "Би-2 — Молитва"),
+        ("Баста - Выпускной (Медлячок)", "Баста — Выпускной"),
+        ("Мумий Тролль - Дельфины", "Мумий Тролль — Дельфины"),
         ("Заточка - Человечек (альбом «Как в американском фильме», 2019)",
-         "Заточка - Человечек"),
+         "Заточка — Человечек"),
         ("Л.В. Бетховен - К Элизе - Beethoven - Fur Elise",
-         "Л.В. Бетховен - К Элизе - Beethoven - Fur Elise"),
+         "Л.В. Бетховен — К Элизе — Beethoven — Fur Elise"),
         ("Dan Balan - Hold on love ( Крутое выступление в Казахстане)",
-         "Dan Balan - Hold on love"),
+         "Dan Balan — Hold on love"),
         ("КРАСАВЦЫ LOVE RADIO - РАНДЕВУ [Big Love Show 2020]",
-         "КРАСАВЦЫ LOVE RADIO - РАНДЕВУ"),
+         "КРАСАВЦЫ LOVE RADIO — РАНДЕВУ"),
         ("Кристина Орбакайте - Пьяная Вишня (official video 2018 год)",
-         "Кристина Орбакайте - Пьяная Вишня"),
-        ("(Live)", "(Live)"),                       # только скобка - не обнуляем
+         "Кристина Орбакайте — Пьяная Вишня"),
+        ("(Live)", "(Live)"),                       # только скобка — не обнуляем
         ("(KalashnikoFF Eurodance mix)", "(KalashnikoFF Eurodance mix)"),  # не ровно remix
     ],
 )
@@ -304,9 +304,9 @@ def test_clean_display_removes_all_brackets(raw, expected):
     [
         # ровно (Remix) сохраняется (в т.ч. регистр), прочие скобки - режутся
         ("Galibri & Mavik - Взгляни на небо (Remix) (Mood Video)",
-         "Galibri & Mavik - Взгляни на небо (Remix)"),
-        ("Исполнитель - Песня (remix)", "Исполнитель - Песня (remix)"),
-        ("Исполнитель - Песня (DJ Remix)", "Исполнитель - Песня"),
+         "Galibri & Mavik — Взгляни на небо (Remix)"),
+        ("Исполнитель - Песня (remix)", "Исполнитель — Песня (remix)"),
+        ("Исполнитель - Песня (DJ Remix)", "Исполнитель — Песня"),
         # хэштеги и слова-«годы» убираем, кавычки оставляем
         ('НОВЫЙ хит 2026 года "КАПКАН" #music #lovesong #2026song',
          'НОВЫЙ хит 2026 "КАПКАН"'),
@@ -319,6 +319,16 @@ def test_clean_display_remix_hashtags_yearwords(raw, expected):
 def test_clean_display_empty():
     assert clean_display("") == ""
     assert clean_display("   ") == ""
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2014"])
+def test_clean_display_strips_edge_dashes(dash):
+    assert clean_display(f"{dash} Song {dash}") == "Song"
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2014"])
+def test_clean_display_normalizes_spaced_dash(dash):
+    assert clean_display(f"Artist {dash} Track") == "Artist \u2014 Track"
 
 
 # --- library_match_one ---------------------------------------------------
@@ -389,15 +399,15 @@ def test_alnum_tokens_folds_e_yo_and_empty():
 def test_clean_display_tail_inside_brackets_no_dangling():
     # ``@`` был внутри ``( … )`` - скобки снимаем ДО обрезки хвоста,
     # чтобы не осталось висячей ``(LIVE``.
-    assert clean_display("Zivert - ЯТЛ (LIVE @ Авторадио)") == "Zivert - ЯТЛ"
+    assert clean_display("Zivert - ЯТЛ (LIVE @ Авторадио)") == "Zivert — ЯТЛ"
 
 
 def test_clean_display_bullet_inside_brackets():
-    assert clean_display("Artist - Track (X • Y)") == "Artist - Track"
+    assert clean_display("Artist - Track (X • Y)") == "Artist — Track"
 
 
 def test_clean_display_unclosed_bracket_tail_removed():
-    assert clean_display("Artist - Song (LIVE") == "Artist - Song"
+    assert clean_display("Artist - Song (LIVE") == "Artist — Song"
 
 
 def test_clean_display_remix_kept_with_tail():

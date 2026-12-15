@@ -61,7 +61,7 @@ _BRACKET_NOISE_RE = re.compile(
 _PIPE_RE = re.compile(r"[|｜]")
 _YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 _WS_RE = re.compile(r"\s+")
-_EDGE_JUNK = " ---·•_|/\\\t"
+_EDGE_JUNK = " -–—·•_|/\\\t"
 
 
 def read_tags(path: str) -> tuple[str, str]:

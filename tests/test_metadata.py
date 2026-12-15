@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from radio.browser import metadata
 
 
@@ -37,6 +39,11 @@ def test_clean_title_never_empty():
 
 def test_clean_title_keeps_meaningful_pipe_segments():
     assert metadata.clean_title("Intro | Main Theme") == "Intro Main Theme"
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2014"])
+def test_clean_title_strips_edge_dashes(dash):
+    assert metadata.clean_title(f"{dash} Song {dash}") == "Song"
 
 
 # --- resolve: два пути -----------------------------------------------------

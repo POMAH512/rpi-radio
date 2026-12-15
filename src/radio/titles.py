@@ -74,7 +74,7 @@ _MONTHS = frozenset({
 _YEAR_WORDS = frozenset({"год", "года", "году", "годов", "годы", "лет", "г", "гг"})
 _RE_DOTTED_DATE = re.compile(r"\d{1,2}[.\-/]\d{1,2}(?:[.\-/]\d{2,4})?")
 _RE_SPACED_DASH = re.compile(r"\s+[\-\u2013\u2014]+\s+")
-_RE_EDGE_JUNK = " ----•|@,.;:"
+_RE_EDGE_JUNK = " —-–—•|@,.;:"
 
 
 def _is_noise_token(token: str) -> bool:
@@ -198,9 +198,9 @@ def clean_display(name: str) -> str:
     dash_parts = [p for p in _RE_SPACED_DASH.split(text) if p.strip()]
     kept = [p for p in dash_parts if not _is_noise_group(p)]
     if kept:
-        text = " - ".join(kept)
+        text = " — ".join(kept)
 
-    text = _RE_SPACED_DASH.sub(" - ", text)
+    text = _RE_SPACED_DASH.sub(" — ", text)
     # Непарная открывающая скобка в хвосте (битый/обрезанный источник) - срезаем.
     text = _RE_UNCLOSED_TAIL.sub("", text)
     text = _RE_SPACES.sub(" ", text).strip(_RE_EDGE_JUNK)
